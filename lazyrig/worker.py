@@ -480,7 +480,23 @@ class ProcessWorker:
                     memory_guard.check()
 
                 if model.get('_image_operation') == klein_profile.MULTI_OPERATION:
-                    model, self._placement_view = klein_profile.prepare_text_view(model, preparation_checkpoint)
+                    if model.get("lora", {}).get("strength"):
+                        from .klein_view import prepare_klein_view
+                        from contextlib import ExitStack
+                        model, lora_view = prepare_klein_view(model, preparation_checkpoint)
+                        views = self._placement_view = ExitStack()
+                        if lora_view is not None:
+                            views.callback(lora_view.close)
+                        try:
+                            model, text_view = klein_profile.prepare_text_view(model, preparation_checkpoint)
+                        except BaseException as exc:
+                            if getattr(exc, "placement_view", None) is not None:
+                                views.callback(exc.placement_view.close)
+                            raise
+                        if text_view is not None:
+                            views.callback(text_view.close)
+                    else:
+                        model, self._placement_view = klein_profile.prepare_text_view(model, preparation_checkpoint)
                 elif model.get('pipeline') == 'image' and model.get('lora'):
                     from .klein_view import prepare_klein_view
                     model, self._placement_view = prepare_klein_view(model, preparation_checkpoint)

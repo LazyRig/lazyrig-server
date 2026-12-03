@@ -90,5 +90,5 @@ class DashboardLaunchTests(unittest.TestCase):
             busy.listen()
             with self.server('--open-browser') as proc:
                 self.assertNotEqual(proc.wait(timeout=15), 0)
-            self.assertIn('Cannot open port', (self.root / 'server.log').read_text())
+            self.assertIn(f'Port {self.port} is already in use', (self.root / 'server.log').read_text())
         self.assertFalse(self.record.with_suffix('.attempt').exists())

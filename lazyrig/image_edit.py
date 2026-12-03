@@ -44,7 +44,7 @@ def capabilities(model):
     if kind == 'flux2-klein' and klein_profile.enabled_for(model):
         limit = klein_profile.REFERENCE_LIMIT
         reason = 'Klein multi-reference preview. Single-image edits still use stock GenAI.'
-    elif kind == 'flux2-klein' and model.get('klein_multi_reference') and not model.get('lora'):
+    elif kind == 'flux2-klein' and model.get('klein_multi_reference'):
         reason = 'Multi-reference preview requires a compatible distilled Klein 4B or 9B export, a single CPU or Intel GPU, and the automatic scheduler.'
     return {'available': kind is not None, 'kind': kind, 'max_input_images': limit,
             'supports_strength': kind == 'img2img', 'supports_mask': False,

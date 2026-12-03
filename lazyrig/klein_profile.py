@@ -116,7 +116,6 @@ def enabled_for(model):
         or not model.get("path")
         or (device != "CPU" and device.split(".", 1)[0] != "GPU")
         or len(placement.get("devices", [])) > 1
-        or model.get("lora")
         or scheduler.get("config")
         or scheduler.get("type", "AUTO") != "AUTO"
     ):

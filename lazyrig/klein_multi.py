@@ -75,6 +75,7 @@ class KleinMultiEdit:
         self.text_path = model.get("_klein_text_path", root / "text_encoder")
         self.device = device
         self.props = props
+        self.model = model
         self.staged = os.environ.get("LAZYRIG_KLEIN_STAGE_COMPONENTS") == "1"
         self.encoder = self.transformer = self.vae = None
         if not self.staged:
@@ -87,7 +88,13 @@ class KleinMultiEdit:
         return genai.Qwen3TextEncoder(self.text_path, self.device, **self.props)
 
     def _load_transformer(self):
-        return genai.Flux2Transformer2DModel(self.root / "transformer", self.device, **self.props)
+        props = dict(self.props)
+        if self.model.get("lora", {}).get("strength"):
+            from .image_lora import check_files
+            config = genai.AdapterConfig(genai.AdapterConfig.Mode.MODE_STATIC)
+            config.add(genai.Adapter(check_files(self.model)), self.model["lora"]["strength"])
+            props["adapters"] = config
+        return genai.Flux2Transformer2DModel(self.root / "transformer", self.device, **props)
 
     def _load_vae(self, decoder_only=False):
         decoder = self.root / "vae_decoder"
@@ -190,6 +197,8 @@ class KleinMultiEdit:
             "total_image_tokens": rows * cols + refs.shape[1],
             "guidance_scale": guidance_scale,
             "classifier_free_guidance": False,
+            **({"lora": {"strength": self.model["lora"]["strength"], "applied": bool(self.model["lora"]["strength"]),
+                        "mode": "static" if self.model["lora"]["strength"] else "off"}} if self.model.get("lora") else {}),
             "timings": {
                 "text_encoder_ms": round((text_end - start) * 1000, 3),
                 "reference_prepare_and_encode_ms": round((refs_end - text_end) * 1000, 3),

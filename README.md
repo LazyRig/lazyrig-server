@@ -68,7 +68,9 @@ or AMD GPU backend. See [device and memory settings](docs/MODEL-SETTINGS.md).
 
 In LazyRig Chat, the portrait is the base image and the second picture supplies the pullover hoodie. The optional multi-reference preview can run with a compatible distilled FLUX.2 [klein] 4B export on Intel Iris Xe, as shown here.
 
-![LazyRig Chat showing a two-image Klein 4B pullover hoodie edit on Intel Iris Xe](docs/images/tutorial/v042-klein-4b-hoodie-dashboard.png)
+![LazyRig Chat showing the hoodie edit request and both reference images](docs/images/tutorial/v042-04-klein-hoodie-edit-request.png)
+
+[See the full example in Getting started](docs/GETTING-STARTED.md#request-an-edit-in-chat).
 
 ### Furnish a room from four pictures
 
@@ -76,7 +78,7 @@ The base room, sofa, coffee table and floor lamp were supplied as four ordered i
 
 ![LazyRig dashboard showing the completed four-image Qwen Image 2.1 Turbo room edit on Arc Pro B60](docs/images/tutorial/v042-qwen-b60-room-dashboard.png)
 
-[Try a cottage scene with Blender MCP](docs/MCP.md#try-it-with-a-blender-scene) to see a Blender viewport screenshot returned inline in Chat. For adapters, see [Create a named Klein LoRA preset](docs/IMAGE-SETTINGS.md#named-klein-lora-presets).
+For adapters, see [Create a named Klein LoRA preset](docs/IMAGE-SETTINGS.md#named-klein-lora-presets).
 
 ## Use MCP tools in Chat
 
@@ -85,7 +87,11 @@ Chat’s MCP client is included in normal LazyRig setup. Open the plug button in
 import a JSON configuration or `.mcpb` bundle. Click **Connect**, then select
 the connection for the conversation.
 Tool calls ask for approval by default. The [MCP guide](docs/MCP.md) covers
-connection setup, bundle imports, permissions and a Blender example.
+connection setup, bundle imports and permissions.
+
+![Blender MCP returning a cottage viewport screenshot inside LazyRig Chat](docs/images/tutorial/v042-03-blender-view-check-result.png)
+
+[See the Blender request and result](docs/MCP.md#blender-example-request-and-result).
 
 ## Connect another application
 

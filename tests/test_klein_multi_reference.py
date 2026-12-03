@@ -49,7 +49,13 @@ class KleinReferenceTests(unittest.TestCase):
                 self.assertEqual(capabilities(model)["max_input_images"], 4)
                 self.assertEqual(worker_operation(model, [object()]), "edit")
                 self.assertEqual(worker_operation(model, [object()] * 4), MULTI_OPERATION)
-                for overrides in [{"lora": {"strength": 1}}, {"diffusion_scheduler": {"type": "OTHER"}},
+                for strength in [0, 1]:
+                    preset = {**model, "lora": {"path": "adapter.safetensors", "strength": strength}}
+                    self.assertEqual(capabilities(preset)["max_input_images"], 4)
+                    self.assertEqual(worker_operation(preset, [object()]), "edit")
+                    self.assertEqual(worker_operation(preset, [object(), object()]), MULTI_OPERATION)
+                    self.assertEqual(capabilities({**preset, "klein_multi_reference": False})["max_input_images"], 1)
+                for overrides in [{"diffusion_scheduler": {"type": "OTHER"}},
                                   {"placement": {"devices": ["GPU.0", "GPU.1"]}}]:
                     self.assertEqual(capabilities({**model, **overrides})["max_input_images"], 1)
                 model["klein_multi_reference"] = False
@@ -76,3 +82,32 @@ class KleinReferenceTests(unittest.TestCase):
             self.assertEqual(validate_dimensions(klein, {"width":512,"height":336}), (512,336))
             with self.assertRaises(ValueError):
                 validate_dimensions(klein, {"width":512,"height":337})
+
+
+class KleinAdapterLoaderTests(unittest.TestCase):
+    def test_multi_transformer_passes_static_adapter_only_at_nonzero_strength(self):
+        from unittest.mock import patch
+        try:
+            from lazyrig import klein_multi
+        except ModuleNotFoundError as e:
+            self.skipTest("Native GenAI runtime unavailable: " + str(e))
+        multi = klein_multi.KleinMultiEdit.__new__(klein_multi.KleinMultiEdit)
+        multi.root, multi.device, multi.props = Path("test-root"), "GPU.1", {"NUM_STREAMS": 1}
+        for strength in [0.0, 0.75]:
+            multi.model = {"lora": {"path": "test.safetensors", "strength": strength}}
+            with patch("lazyrig.image_lora.check_files", return_value="test.safetensors") as check:
+                with patch.object(klein_multi.genai, "AdapterConfig") as adapter_config:
+                    adapter_config.Mode.MODE_STATIC = "static"
+                    with patch.object(klein_multi.genai, "Adapter", return_value="adapter"):
+                        with patch.object(klein_multi.genai, "Flux2Transformer2DModel") as transformer:
+                            multi._load_transformer()
+            kwargs = transformer.call_args.kwargs
+            self.assertEqual(kwargs["NUM_STREAMS"], 1)
+            if strength:
+                check.assert_called_once_with(multi.model)
+                adapter_config.assert_called_once_with("static")
+                adapter_config.return_value.add.assert_called_once_with("adapter", strength)
+                self.assertIs(kwargs["adapters"], adapter_config.return_value)
+            else:
+                check.assert_not_called()
+                self.assertNotIn("adapters", kwargs)

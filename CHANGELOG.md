@@ -2,7 +2,9 @@
 
 ## v0.42
 
-Build `20261203.5`, compared with the published v0.41 release.
+Build `20261203.7`, compared with the published v0.41 release.
+
+Build `20261203.7` adds compatible Klein LoRA presets to the multi-reference preview. Existing presets can opt in from their General settings.
 
 ### MCP tools in Chat
 
@@ -28,7 +30,7 @@ Build `20261203.5`, compared with the published v0.41 release.
 - Save the producing model, operation, seed, size, runtime, reference count and ordered source hashes in image artifacts. These records identify the request and inputs; they do not measure visual fidelity.
 - Preview inputs, outputs and tool images at a larger size. Mark up a copy with pen, circle or arrow, with color, width and undo, then reattach it without changing the original.
 - Group image download, copy, reuse and edit actions. Preserve the producing model on saved images even if its label changes, and recover it for older images from the associated job when available.
-- Make a separate Klein model/API alias with a compatible local Diffusers transformer LoRA and adjustable scale, without duplicating base weights. Presets are managed separately and do not support the multi-reference preview.
+- Make a separate Klein model/API alias with a compatible local Diffusers transformer LoRA and adjustable scale, without duplicating base weights. Presets are managed separately. On a compatible distilled export, enable the multi-reference preview on the preset to combine the adapter with up to four total inputs. Strength 0 bypasses adapter loading on that path.
 - Keep recognized Qwen/Turbo and Klein generation defaults through registration and conversion. Restore model defaults where supported; honor overrides and reject fractional values for integer controls.
 - Explain the runtime requirement for Qwen multi-reference edits: a compatible OpenVINO GenAI build, at least `2026.5.1.0.dev20261116`. **Retry edit** can reuse the same request after the runtime is updated. Requesting the edit does not install a runtime.
 - Keep each Qwen source's dimensions for native conditioning, expand the automatic token allowance for visual inputs, and respect explicit limits. Include the device and output size in native VAE shape errors.
