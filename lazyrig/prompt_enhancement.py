@@ -8,7 +8,7 @@ import time
 from functools import lru_cache
 from pathlib import Path
 
-from .image_sizes import constraints, validate_dimensions
+from .image_sizes import constraints, image_architecture, reference_dimensions, validate_dimensions
 from .mtp import request_options as mtp_request
 from .reasoning import split_reasoning
 from .request_options import template_model
@@ -48,7 +48,7 @@ def response_format(editing):
                        'required': names, 'additionalProperties': False}}}
 
 
-def parse(text, editing):
+def parse(text, editing, source_count=1):
     def unique(pairs):
         result = {}
         for key, value in pairs:
@@ -66,8 +66,9 @@ def parse(text, editing):
     if not 1 <= len(value['rewritten_prompt'].strip()) <= 8000:
         raise ValueError('Enhanced prompt must contain 1–8000 characters')
     ratio, follow = value['wh_ratio'], value.get('ratio_follow', '')
-    if bool(ratio) == bool(follow) or (follow and (not editing or follow != '<image1>')):
-        raise ValueError('Enhanced dimensions need one aspect ratio or ratio_follow=<image1> for an edit')
+    valid_sources = {f'<image{i}>' for i in range(1, source_count + 1)} if editing else set()
+    if bool(ratio) == bool(follow) or (follow and follow not in valid_sources):
+        raise ValueError('Enhanced dimensions need one aspect ratio or a ratio_follow referencing a supplied image')
     if ratio and not re.fullmatch(r'[1-9][0-9]{0,4}:[1-9][0-9]{0,4}', ratio):
         raise ValueError('Enhanced aspect ratio must be positive integers in W:H format')
     if editing and any(c in value['rewritten_prompt'] for c in '\r\n'):
@@ -81,7 +82,9 @@ def dimensions(model, params, result, fixed_size=False):
         return params['width'], params['height']
     info = constraints(model)
     if result.get('ratio_follow'):
-        source = params['input_images'][0]
+        source = params['input_images'][int(result['ratio_follow'][6:-1]) - 1]
+        if image_architecture(model) == 'Flux2KleinPipeline':
+            return reference_dimensions(model, source)
         ratio = source['width']/source['height']
         area = source['width']*source['height']
         try:
@@ -135,8 +138,11 @@ def run(service, job, image_model, llm, prompt, params, editing, fixed_size, can
             content = ('User’s latest request (preserve its explicit requirements):\n'+job['prompt']+
                        '\n\nResolved image task from the conversation:\n'+prompt)
         if editing:
-            content = [{'type': 'text', 'text': content}, {'type': 'image_url', 'image_url': {
-                'url': 'lazyrig-input:'+params['input_images'][0]['sha256']}}]
+            content = [{'type': 'text', 'text': content}]
+            for index, reference in enumerate(params['input_images'], 1):
+                if len(params['input_images']) > 1:
+                    content.append({'type': 'text', 'text': f'Picture {index}'})
+                content.append({'type': 'image_url', 'image_url': {'url': 'lazyrig-input:' + reference['sha256']}})
         messages = [{'role': 'system', 'content': instructions(editing)}, {'role': 'user', 'content': content}]
         budget = min(2048, int(llm['context_limit']))
         prepared = service.tokens.prepare(model, messages, budget, False, add_system=False)
@@ -174,7 +180,8 @@ def run(service, job, image_model, llm, prompt, params, editing, fixed_size, can
             raise ValueError('Prompt enhancement worker returned no result')
         if final.get('generated_tokens', 0) >= budget:
             raise ValueError('Prompt enhancement reached its output limit; no image was generated')
-        rewritten = parse(split_reasoning(final['text'], prepared.get('thinking_open', False), final=True)['content'], editing)
+        rewritten = parse(split_reasoning(final['text'], prepared.get('thinking_open', False), final=True)['content'],
+                          editing, len(params.get('input_images', [])))
         width, height = dimensions(image_model, params, rewritten, fixed_size)
         effective = {**params, 'width': width, 'height': height}
         record.update(rewritten, status='completed', width=width, height=height, explicit_size=fixed_size,

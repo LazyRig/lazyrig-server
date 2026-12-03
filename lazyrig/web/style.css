@@ -9,8 +9,8 @@
 .device-picker>summary::after{content:"";width:6px;height:6px;border-right:1px solid var(--muted);border-bottom:1px solid var(--muted);transform:rotate(45deg);flex:none;margin:0 2px 4px}
 .device-picker[open]>summary{border-color:var(--amber)}
 .device-picker>summary>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.device-picker-menu{position:fixed;z-index:140;width:min(370px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto;white-space:normal;background:var(--panel);border:1px solid #53606b;border-radius:6px;padding:16px;box-shadow:0 8px 30px #0007}
-.device-picker-menu>label,.device-picker-menu>.field{margin:0 0 14px}
+
+
 .device-picker-choices{margin:0;padding:0;border:0;min-width:0}
 .device-picker-choices legend{font-size:12px;color:var(--muted);padding:0 0 6px}
 .device-picker-choices>.checkbox{margin:0;padding:8px 0;align-items:center}
@@ -18,7 +18,7 @@
 .device-picker-choices .field-label{white-space:normal;overflow-wrap:anywhere;line-height:1.45}
 .device-picker-note{margin:10px 0 0;line-height:1.5}
 .device-picker-note:empty{display:none}
-.device-picker-menu>.actions{margin-top:14px;justify-content:flex-end;gap:8px}
+
 .device-picker-menu .primary,.device-picker-menu .secondary{font-size:12px;padding:6px 12px}
 .model-placement{margin:18px 0 22px}
 .placement-heading{display:flex;gap:14px;align-items:center;max-width:660px}
@@ -40,7 +40,7 @@
 .placement-share-value{display:flex;align-items:center;gap:6px;color:var(--muted)}
 .placement-share-value input{padding:7px;margin:0;width:62px;text-align:right;font-size:13px}
 .placement-share-hint{margin:12px 0 0}
-@media(max-width:750px){.placement-share{grid-template-columns:minmax(0,1fr) 84px;gap:8px 12px}.placement-share-name{grid-column:1/-1}.placement-heading{gap:10px}.device-picker-menu{padding:14px}.device-picker-menu input,.device-picker-menu select,.placement-share-value input{font-size:16px}}
+@media(max-width:750px){.placement-share{grid-template-columns:minmax(0,1fr) 84px;gap:8px 12px}.placement-share-name{grid-column:1/-1}.placement-heading{gap:10px}.device-picker-menu input,.device-picker-menu select,.placement-share-value input{font-size:16px}}
 
 .key-actions{margin-top:10px}
 
@@ -100,9 +100,9 @@ body{font-size:15px}a{color:inherit}button,input,textarea,select{font-family:inh
 @media(pointer:coarse){.field .help-button{width:28px;height:28px;min-width:28px}.help-button::before{inset:7px}}
 
 #connection{font-size:12px}
-#model-form>.panel-heading{margin-bottom:20px}
-#model-form>h2{margin-top:25px;padding-top:20px;border-top:1px solid var(--line)}
-#model-form>.actions:last-child{margin-top:24px;padding-top:20px;border-top:1px solid var(--line)}
+
+
+
 .grid>.field-actions{display:flex;align-items:flex-end}
 .device-form>.grid{margin-top:22px}
 .device-form>.actions{margin-top:19px}
@@ -298,24 +298,10 @@ body.chat-open{height:100dvh;display:grid;grid-template-rows:74px minmax(0,1fr)}
 .history-folder.is-drop-target>.history-folder-row,.history-unfiled.is-drop-target{background:var(--selected-bg);color:var(--amber)}
 .history-folder.is-drop-target>.history-folder-row .history-folder-toggle{color:var(--amber)}
 
-/* One scrollbar treatment for pages, history, messages, panels and form fields. */
-:root{--scrollbar-thumb:#3d454c;--scrollbar-thumb-hover:#66717a}
-*{scrollbar-width:thin;scrollbar-color:var(--scrollbar-thumb) transparent}
-@supports selector(::-webkit-scrollbar){
-  /* Native thin/color properties otherwise override these Chromium/WebKit rules. */
-  *{scrollbar-width:auto;scrollbar-color:auto}
-  *::-webkit-scrollbar{width:6px;height:6px;background:transparent}
-  *::-webkit-scrollbar-track{background:transparent}
-  *::-webkit-scrollbar-thumb{background:var(--scrollbar-thumb);border-radius:999px}
-  *::-webkit-scrollbar-thumb:hover{background:var(--scrollbar-thumb-hover)}
-  *::-webkit-scrollbar-button{display:none;width:0;height:0}
-  *::-webkit-scrollbar-corner{background:transparent}
-}
-
 /* Separate inspection feedback, expanded options and adjacent form grids. */
 .model-inspection{margin-bottom:20px}
 .model-inspection .fine:not(:empty){margin-top:12px}
-form details>summary+*{margin-top:16px}
+form details:not(.device-picker)>summary+*{margin-top:16px}
 form>.grid+.grid{margin-top:18px}
 .download-row>.fine:not(:empty)+.fine:not(:empty){margin-top:8px}
 #restart-note:not(:empty){display:block;margin-top:12px}
@@ -329,3 +315,12 @@ dialog #toast{position:sticky;top:0;bottom:auto;left:auto;transform:none;max-wid
 .cpu-runtime>.fine{margin:16px 0}
 
 @media(max-width:380px){.chat-toolbar .actions{gap:6px}.chat-toolbar .actions button{font-size:11px;padding:6px 7px}#chat-new{gap:6px}#chat-new-destination{padding-left:6px}#chat-new-destination svg{display:none}}
+
+#runtime-update-dialog{max-height:88dvh;overflow-y:auto}
+#runtime-update-dialog h3{font-size:15px;margin:15px 0 8px}
+.runtime-channel{display:inline-flex;align-items:center;gap:8px;margin:0}
+.runtime-channel input{width:16px;height:16px;margin:0;accent-color:var(--amber)}
+.message-images figcaption{flex-wrap:wrap;align-items:center}
+#chat-qwen-runtime{font-size:12px;color:var(--amber);line-height:1.5;padding:4px 0 7px}
+#chat-qwen-runtime button{font-size:inherit;text-decoration:underline}
+.artifact-reference-count{font-size:11px;color:var(--muted)}

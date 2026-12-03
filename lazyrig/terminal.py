@@ -16,6 +16,7 @@ FAILURE_REASONS = {
     'request_timeout': 'request_timeout (request deadline exceeded)',
     'gpu_resource_error': 'gpu_resource_error (GPU recovery exhausted)',
     'gpu_kernel_build_failed': 'gpu_kernel_build_failed (OpenCL kernel compilation failed; run diagnose-gpu.bat)',
+    'gpu_sparse_layout_unavailable': 'gpu_sparse_layout_unavailable (GPU could not select a PagedAttention layout during sparse model loading)',
     'storage_failure': 'storage_failure (result persistence failed)',
     'host_memory_pressure': 'host_memory_pressure (model loading stopped to preserve system RAM)',
     'manual_split_rejected': 'manual_split_rejected (requested model split could not be loaded)',
@@ -123,6 +124,7 @@ class Reporter:
                       'host_memory_pressure': 'system RAM headroom reached',
                       'split_inference_failed': 'split inference check failed',
                       'gpu_kernel_build_failed': 'GPU kernel compilation failed',
+                      'gpu_sparse_layout_unavailable': 'GPU PagedAttention layout unavailable',
                       'native_load_rejected': 'native load rejected'}.get(data.get('reason_code'))
             self.write(f'{model} | automatic device fallback' + (f' | {reason}' if reason else '') +
                        f' | trying {data.get("to_target", data.get("device", "next placement"))}')
@@ -173,7 +175,13 @@ class Reporter:
             self.write(message)
         elif kind == 'loaded':
             elapsed = self.clock() - self.loads.pop(model, self.clock())
-            self.write(f'{model} | loaded in {elapsed:.2f}s')
+            message = f'{model} | loaded in {elapsed:.2f}s'
+            cache = data.get('scheduler_config', {})
+            if type(cache.get('enable_prefix_caching')) is bool:
+                message += ' | prefix reuse ' + ('enabled' if cache['enable_prefix_caching'] else 'disabled')
+            if type(cache.get('max_num_batched_tokens')) is int:
+                message += f" | scheduler step {cache['max_num_batched_tokens']:,} tokens"
+            self.write(message)
         elif kind in {'unloading', 'unloaded', 'unload_failed'}:
             self.write(f'{model} | {kind.replace("_", " ")}')
         elif kind == 'generation_stopped' and data.get('worker_retained'):
@@ -199,14 +207,24 @@ class Reporter:
         self.last_text = now
         timings = timings or {}
         native = timings.get('x_openvino_metrics', {})
-        rate = native.get('tokens_per_second', timings.get('predicted_per_second'))
-        basis = 'native' if 'tokens_per_second' in native else 'worker clock'
+        rate = timings.get('predicted_per_second')
         ttft = native.get('ttft_ms', timings.get('prompt_ms'))
+        ttft_basis = 'native' if 'ttft_ms' in native else 'worker'
         prompt_rate = timings.get('prompt_per_second')
+        rate_tokens = timings.get('x_prompt_rate_tokens')
+        prompt_tokens = timings.get('prompt_n')
+        if (timings.get('x_prompt_rate_basis') == 'uncached_prompt_tokens'
+                and type(rate_tokens) is int and type(prompt_tokens) is int):
+            prompt_basis = f'{rate_tokens:,} new / worker TTFT, {prompt_tokens - rate_tokens:,} cached'
+        elif timings.get('x_prompt_rate_basis') == 'total_prompt_tokens' and type(prompt_tokens) is int:
+            count_status = 'cache count unavailable' if final else 'cache count pending'
+            prompt_basis = f'{prompt_tokens:,} total / worker TTFT, {count_status}'
+        else:
+            prompt_basis = 'TTFT estimate'
         self.write(f'{self.model} | {self.stage} {"generation complete" if final else "generating"} | '
-                   f'prompt {number(prompt_rate, " t/s")} (TTFT estimate) | '
-                   f'output {context["generated_tokens"]:,} | decode {number(rate, " t/s")} ({basis}) | '
-                   f'TTFT {number(ttft, " ms")} | {context_label(context)}')
+                   f'prompt {number(prompt_rate, " t/s")} ({prompt_basis}) | '
+                   f'output {context["generated_tokens"]:,} | decode {number(rate, " t/s")} (worker clock) | '
+                   f'TTFT {number(ttft, " ms")} ({ttft_basis}) | {context_label(context)}')
 
     def start_image(self, model):
         self.image_model = model

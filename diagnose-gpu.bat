@@ -2,7 +2,7 @@
 setlocal DisableDelayedExpansion
 cd /d "%~dp0"
 if not exist ".venv\Scripts\python.exe" (
-  echo LazyRig runtime is missing. Run setup-windows.bat first.
+  echo LazyRig runtime is missing. Run start-server.bat once to install the runtime.
   pause
   exit /b 1
 )

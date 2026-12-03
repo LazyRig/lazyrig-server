@@ -19,9 +19,9 @@ A supported model architecture or conversion profile means technical support;
 it is not a legal review or permission to use the model. If terms are unclear or
 missing, contact the publisher before relying on a particular permission.
 
-For gated repositories, complete the publisher's access process. LazyRig's current
-URL importer has no authenticated Hugging Face token flow. Obtain a permitted
-compatible export separately and register its local folder if needed.
+For gated repositories, complete the publisher's access process on Hugging Face.
+Download the permitted checkpoint, then select its local folder in Imports to
+convert it. A compatible OpenVINO export can also be registered directly.
 
 ## Qwen Image 2.1 prompt enhancers
 
@@ -51,8 +51,9 @@ conversion. ZIP imports also preserve recognized documents outside a single
 enclosing export folder. Existing files are not overwritten; a numbered documents
 folder is used if necessary.
 
-`lazyrig-export.json` records the source URL, resolved revision when available,
-conversion information and paths to preserved documents. It does not declare a
+`lazyrig-export.json` records the source location, the resolved revision when available,
+conversion details and the paths to preserved documents. For HTTP sources, new
+import records and exports omit URL credentials, query strings and fragments. It does not declare a
 model license or certify that every relevant term was found. File-name recognition
 cannot capture every custom license file, external agreement or gated-access term;
 review the original source as well. Existing local exports are not rewritten.

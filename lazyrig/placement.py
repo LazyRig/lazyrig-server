@@ -367,6 +367,8 @@ def load_failure_reason(exc):
     from .gpu_errors import kernel_build_failed
     if getattr(exc, 'error_code', None) == 'attention_cache_budget_exceeded':
         return 'attention_cache_budget_exceeded'
+    if getattr(exc, 'error_code', None) == 'gpu_sparse_layout_unavailable':
+        return 'gpu_sparse_layout_unavailable'
     if isinstance(exc, MemoryPressureError):
         return 'host_memory_pressure'
     # The probe runs after compilation; retain that distinction even when its

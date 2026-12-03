@@ -1,17 +1,26 @@
-# Upgrade to LazyRig Server v0.41
+# Upgrade to LazyRig Server v0.42
 
-1. Stop the server and wait for its model workers to exit.
-2. Back up the application folder and the complete `server-data` directory, including any SQLite companion files. Export important browser conversations separately; they are stored by the browser origin.
-3. Extract `LazyRig_Server_v0.41.zip`. Copy the contents of its `lazyrig-server` folder over the existing application folder, replacing supplied application files. Keep `.venv`, `.runtime`, `server-data`, model directories and your custom configuration files. The release archive contains none of those local data directories.
-4. Start with the existing `start-server.bat` or `start-server.sh`. Run setup again only if the environment is missing or reports a missing/incompatible dependency.
-5. Confirm the dashboard and `/api/state` report **0.41**. Reload the browser tab to receive the updated dashboard assets.
+1. **Stop LazyRig.** Finish or cancel active jobs and tool calls, then stop the server. In a console, press **Ctrl+C**.
+2. **Copy the new files over the old ones.** Extract `LazyRig_Server_v0.42.zip`. Open the extracted `lazyrig-server` folder and copy everything inside it into your **existing** LazyRig installation. Choose **Replace** for matching files. Do not delete the old folder or nest one `lazyrig-server` folder inside another.
+3. **Start as usual.** Run `start-server.bat` on Windows or `./start-server.sh` on Linux, using the same options as before. Refresh the dashboard at the same address. You do not need to run setup again for a working installation.
 
-The update adds default compaction settings to existing configurations. Review them under **API & server → Server settings**. Existing conversations and jobs remain available. Previously recovered client jobs are not automatically moved out of your folders; new recoveries use **Client requests**, and reopening an existing conversation preserves its saved location.
+Your local environment, runtime, models, settings and server data stay in place. If you use custom `--config` or `--data-dir` paths, keep those files and use the same startup options. Keep the same browser profile and dashboard address (including the protocol and port) to see your existing chats. The ZIP does not replace browser data.
 
-The switch inside **Manage folder → Remove folder** is enabled by default. Removing the folder also deletes its browser conversations after confirmation. Switch it off to keep the conversations in the main history list. Active conversations must finish or be stopped before they can be deleted; server jobs and generated files remain available.
+If a previous version left a `setup-windows.bat` file, you can leave it alone. The current launcher uses `setup-windows.ps1` when it needs to prepare an environment; there is no need to run the old batch file.
 
-Loaded models now reload automatically when saved settings require a new pipeline. Sampling, template flags and context/output budgets apply without reloading a compatible worker. A failed reload is recorded in Recent activity with its error; the configuration remains saved for correction.
+**Update runtime** in the dashboard updates OpenVINO, not LazyRig Server. Only use it separately if you want to change the runtime or a feature requires a newer compatible build. See [OpenVINO runtime updates](RUNTIME-UPDATES.md).
 
-The output allowance supplied by a client still takes precedence over model defaults. The server never silently increases it. Automatic context compaction manages input history and cannot fix an answer that runs out of output tokens or repeats indefinitely.
+## Backup and rollback
 
-To roll back, stop v0.41 and restore the backed-up application and complete data directory together. Keep any newer generated artifacts separately before restoring the backup. The older [testing guide](BETA-TEST.md) contains additional platform, device and operational checks.
+For a rollback copy, back up the existing installation and its complete data
+directory while the server is stopped. Include external configuration or data
+paths if you use them. To roll back, stop the new server and restore the old
+application and its matching data copy. Keep newer generated artifacts
+separately before restoring. Browser conversation exports are optional and
+separate from server backups.
+
+## After the upgrade
+
+- For Qwen-Image-2.1 multi-image editing, [check the OpenVINO version requirements](RUNTIME-UPDATES.md#qwen-image-21-multi-image-editing). A compatible runtime already installed does not need to change.
+- The launcher checks for the MCP client automatically. To use it, [connect an MCP server](MCP.md#set-up-and-connect) in Chat. Saved connections start disconnected.
+- Saved prefix-reuse choices are kept. For paged-attention models with no explicit choice, prefix reuse is now enabled by default.

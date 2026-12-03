@@ -2,6 +2,7 @@
 import argparse
 import copy
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -41,7 +42,7 @@ def main():
         thread.start()
         try:
             with sync_playwright() as pw:
-                browser = pw.chromium.launch()
+                browser = pw.chromium.launch(executable_path=os.environ.get('CHROMIUM_EXECUTABLE'))
                 for width, height in ((1440, 1000), (390, 844)):
                     context = browser.new_context(viewport={'width': width, 'height': height})
                     page = context.new_page()
@@ -62,6 +63,7 @@ def main():
                     expect(memory).to_have_value('19.8')
                     form.locator('[name="device"]').select_option('TEST.CPU')
                     expect(memory).to_have_value('48')
+                    form.locator('#register-options summary').click()
                     memory.fill('3.5')
                     page.locator('#register-path').fill(str(root / 'export'))
                     page.locator('#inspect-folder').click()
@@ -78,7 +80,14 @@ def main():
                     page.locator(f'.model-name[data-edit="{alias}"]').click()
                     editor = page.locator('#model-form')
                     expect(editor.locator('[name="memory_gib"]')).to_have_value('3.5')
-                    editor.locator('[name="device"]').select_option('TEST.GPU.1')
+                    expect(editor.locator('[name="gen_max_tokens"]')).to_have_value('')
+                    expect(editor.locator('[name="gen_max_tokens"]')).to_have_attribute('placeholder', '1024')
+                    page.locator('#model-tab-devices').click()
+                    pick = editor.locator('[data-device-picker]')
+                    pick.locator('summary').click()
+                    pick.locator('[data-placement-mode]').select_option('single')
+                    pick.locator('[data-placement-primary]').select_option('TEST.GPU.1')
+                    pick.locator('[data-placement-apply]').click()
                     expect(editor.locator('[name="memory_gib"]')).to_have_value('19.8')
                     editor.locator('[name="memory_gib"]').fill('7')
                     editor.locator('[data-memory-default]').click()
@@ -87,15 +96,25 @@ def main():
                     editor.locator('button[type="submit"]').click()
                     expect(page.locator('#toast')).to_contain_text('Settings saved')
                     assert service.model(alias)['memory_gib'] == 19.8
+                    assert 'max_tokens' not in service.model(alias)['generation']
                     page.reload()
                     expect(page.locator('#connection')).to_have_text('Server online')
                     page.locator(f'.model-name[data-edit="{alias}"]').click()
                     expect(page.locator('#model-form [name="memory_gib"]')).to_have_value('19.8')
-                    page.locator(f'[data-model-device="{alias}"]').select_option('TEST.CPU')
-                    expect(page.locator('#toast')).to_contain_text('Device saved')
+                    page.locator('#close-editor').click()
+                    pick = page.locator(f'[data-model-device="{alias}"]')
+                    pick.locator('summary').click()
+                    pick.locator('[data-placement-primary]').select_option('TEST.CPU')
+                    pick.locator('[data-placement-apply]').click()
+                    expect(page.locator('#toast')).to_contain_text('Settings saved')
                     assert service.model(alias)['memory_gib'] == 48
+                    page.locator(f'.model-name[data-edit="{alias}"]').click()
                     expect(page.locator('#model-form [name="memory_gib"]')).to_have_value('48')
+                    page.locator('#close-editor').click()
 
+                    page.locator('nav [data-view="chat"]').click()
+                    page.locator('#chat-model').select_option(alias)
+                    expect(page.locator('#chat-options [name="max_tokens"]')).to_have_attribute('placeholder', '1024')
                     page.locator('nav [data-view="downloads"]').click()
                     imports = page.locator('#download-form')
                     expect(imports.locator('[name="memory_gib"]')).to_have_value('22')
@@ -125,15 +144,18 @@ def main():
                     # Render other forms touched by the shared spacing rules.
                     page.locator('nav [data-view="models"]').click()
                     page.locator('[data-edit="qwen-image"]').last.click()
+                    page.locator('#model-tab-generation').click()
                     page.locator('#image-size-preset').scroll_into_view_if_needed()
                     shot('image-generation-options')
-                    page.locator('#model-form summary').last.click()
-                    page.locator('#model-form summary').last.scroll_into_view_if_needed()
+                    page.locator('#model-tab-advanced').click()
                     shot('model-advanced-options')
+                    page.locator('#close-editor').click()
                     page.locator('nav [data-view="server"]').click()
+                    page.locator('#server-settings-open').click()
                     page.locator('#server-form summary').first.click()
                     page.locator('#server-form summary').first.scroll_into_view_if_needed()
                     shot('server-options')
+                    page.locator('#server-settings-dialog .close-dialog').first.click()
                     page.locator('nav [data-view="devices"]').click()
                     shot('devices')
                     assert errors == [], errors

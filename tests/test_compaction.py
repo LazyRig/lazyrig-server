@@ -5,11 +5,10 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
 
 from lazyrig.compaction import (ContextCompactor, CompactionError, ContextOverflow, DEFAULTS,
                                 SUMMARY_INSTRUCTION, groups, protected_groups, validate)
-from lazyrig.compat import start_chat, completion, validate_chat
+from lazyrig.compat import start_chat, completion
 from lazyrig.deadlines import DeadlineEvent, deadline_context, RequestDeadline
 from lazyrig.worker import Cancelled, NativeWorkerError
 from support import DEFAULT, TokenizerService, Service, FixtureWorker

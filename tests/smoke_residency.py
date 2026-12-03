@@ -76,7 +76,7 @@ def run(args):
                         assert image.size == (256, 256) and image.format == 'PNG'
                 terminal = output.getvalue()
                 assert ' t/s (native)' in terminal and 'context ' in terminal and 'image step ' in terminal, terminal
-                assert ' t/s (TTFT estimate)' in terminal and 'prompt n/a' not in terminal, terminal
+                assert '/ worker TTFT' in terminal and 'prompt n/a' not in terminal, terminal
                 evidence = {'scope': 'Native CPU/device pipeline and residency; tiny fixtures do not test model quality',
                     'runtime': service.detected, 'device': args.device,
                     'retained_workers': service.scheduler.snapshot()['workers'],

@@ -8,12 +8,200 @@ import tempfile
 import threading
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from queue import Empty, Queue
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from playwright.sync_api import expect, sync_playwright
 from lazyrig.server import handler
 from lazyrig.worker import Cancelled
 from support import DEFAULT, FixtureWorker, Service
+
+REASONING_PROMPT = 'Stream a reasoning trace for the layout test.'
+
+
+def reasoning_events(commands, cancelled):
+    lines = []
+    while not cancelled.is_set():
+        try:
+            count = commands.get(timeout=.1)
+        except Empty:
+            continue
+        if count is None:
+            answer = '\n\n'.join(f'Response paragraph {n}.' for n in range(12))
+            yield {'kind': 'result', 'text': '<think>' + '\n'.join(lines) + '</think>' + answer,
+                   'generated_tokens': len(lines) + 1, 'accuracy': 'estimated-test'}
+            return
+        for _ in range(count):
+            lines.append(f'Trace line {len(lines) + 1}.')
+        yield {'kind': 'text', 'text': '<think>' + '\n'.join(lines),
+               'generated_tokens': len(lines), 'accuracy': 'estimated-test',
+               'timings': {'predicted_per_second': 23.3}}
+    raise Cancelled()
+
+
+def selection_events(commands, cancelled, reasoning):
+    if reasoning:
+        text = 'Select this\ncopper panel and keep reading.'
+    else:
+        text = 'Select this **copper panel** and keep reading.\n\n**Later paragraph'
+    prefix = '<think>' if reasoning else ''
+    for stage in range(5):
+        yield {'kind': 'text', 'text': prefix + text, 'generated_tokens': 40 * (stage + 1),
+               'accuracy': 'estimated-test', 'timings': {'predicted_per_second': 20.5 + stage}}
+        while not cancelled.is_set():
+            try:
+                commands.get(timeout=.1)
+                break
+            except Empty:
+                continue
+        else:
+            raise Cancelled()
+        if not reasoning and stage == 0:
+            text += '**'  # Close a Markdown span outside the selected paragraph.
+        if stage != 2:  # Stage three changes metrics while the text stays the same.
+            text += ''.join(f'\n\nAdditional line {stage + 1}.{i}.' for i in range(18))
+    suffix = '</think>Finished reasoning.' if reasoning else ''
+    yield {'kind': 'result', 'text': prefix + text + suffix, 'generated_tokens': 240,
+           'accuracy': 'estimated-test'}
+
+
+def check_text_selection(page, commands, region, report):
+    page.locator('#chat-prompt').fill(f'Select text during {region}.')
+    page.locator('#chat-send').click()
+    row = page.locator('#chat-messages article.assistant').last
+    body = row.locator('.reasoning-text' if region == 'reasoning' else '.message-body')
+    expect(body).to_contain_text('Select this copper panel')
+    if region == 'reasoning':
+        row.locator('.reasoning summary').click()
+    expect(body).to_be_visible()
+    body.scroll_into_view_if_needed()
+
+    def point(text, offset):
+        # Use the real glyph boundaries, including the answer's inline bold span.
+        return body.evaluate("""(body, [needle, offset]) => {
+            const nodes = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+            for (let node; (node = nodes.nextNode());) {
+                const index = node.data.indexOf(needle);
+                if (index < 0) continue;
+                const r = document.createRange();
+                r.setStart(node, index + offset);
+                r.collapse(true);
+                const box = r.getBoundingClientRect();
+                return [box.x, box.y + box.height / 2];
+            }
+            throw new Error('Missing fixture text: ' + needle);
+        }""", [text, offset])
+
+    def selected():
+        return page.evaluate('() => getSelection().toString()')
+
+    left, right = point('Select this', 0), point('copper panel', 12)
+    if region == 'reasoning':
+        start, middle, end, partial = left, point('Select this', 11), right, 'Select this'
+    else:  # Drag backward across the boundary between the plain and bold runs.
+        start, middle, end, partial = right, point('copper panel', 0), left, 'copper panel'
+    page.mouse.move(*start)
+    page.mouse.down()
+    try:
+        page.mouse.move(*middle, steps=6)
+        assert selected() == partial, (region, selected())
+        commands.put(True)
+        expect(row.locator('.message-metrics')).to_contain_text('Decode 21.5 t/s')
+        assert selected() == partial, (region, 'during drag', selected())
+        if region == 'answer':
+            expect(body.locator('strong', has_text='Later paragraph')).to_have_text('Later paragraph')
+            expect(body).to_contain_text('Additional line 1.17.')
+        page.mouse.move(*end, steps=6)
+    finally:
+        page.mouse.up()
+    phrase = 'Select this\ncopper panel' if region == 'reasoning' else 'Select this copper panel'
+    assert selected() == phrase, (region, 'end of drag', selected())
+    commands.put(True)
+    expect(row.locator('.message-metrics')).to_contain_text('Decode 22.5 t/s')
+    assert selected() == phrase, (region, 'streaming', selected())
+    commands.put(True)
+    expect(row.locator('.message-metrics')).to_contain_text('Decode 23.5 t/s')
+    assert selected() == phrase, (region, 'metrics-only update', selected())
+    page.keyboard.press('Control+c')
+    assert page.evaluate('navigator.clipboard.readText()') == phrase
+    if region == 'reasoning':
+        page.mouse.click(*middle)
+        page.wait_for_function('getSelection().isCollapsed')
+        commands.put(True)
+        expect(body).to_contain_text('Additional line 4.17.')
+        page.wait_for_function('e => e.scrollTop>0 && e.scrollHeight-e.clientHeight-e.scrollTop<=2',
+                               arg=body.element_handle(), timeout=3000)
+        report['checks'].append('Clearing a selection in a previously pinned reasoning pane resumes live following')
+        phrase = 'Additional'
+        page.mouse.move(*point('Additional line 4.17.', 0))
+        page.mouse.down()
+        page.mouse.move(*point('Additional line 4.17.', len(phrase)), steps=6)
+        page.mouse.up()
+        assert selected() == phrase
+    else:
+        commands.put(True)
+        expect(row.locator('.message-metrics')).to_contain_text('Decode 24.5 t/s')
+    commands.put(True)
+    expect(page.locator('#chat-stop')).not_to_be_visible(timeout=15000)
+    assert selected() == phrase, (region, 'completion', selected())
+    # Release the selection with a normal click and check the final rendered text.
+    page.locator('#chat-prompt').click()
+    expect(body).to_contain_text('Additional line 5.17.')
+    report['checks'].append(f'Native {region} selection survives mid-drag streaming, copies exact text, and persists through completion')
+
+
+def check_live_reasoning(page, service, commands, report):
+    container = page.locator('#chat-messages')
+    progress = container.locator('.job-progress')
+    # The preceding test kept this model resident, so there is no intermediate load event.
+    with service.scheduler.lease({'TEST.GPU'}, threading.Event()):
+        page.locator('#chat-prompt').fill(REASONING_PROMPT)
+        page.locator('#chat-send').click()
+        expect(progress).to_have_text('Waiting for device')
+    expect(progress).to_have_text('Processing conversation')
+    commands.put(60)
+    details = container.locator('.reasoning').last
+    body = details.locator('.reasoning-text')
+    expect(body).to_contain_text('Trace line 60.')
+    expect(progress).to_have_text('Generating response')
+    expect(container.locator('.message-metrics').last).to_contain_text('Decode 23.3 t/s')
+    report['checks'].append('A waiting chat on a resident model progresses through prefill to generation with live reasoning and metrics')
+
+    details.locator('summary').click()
+    def at_end():
+        page.wait_for_function('(e) => e.scrollTop>0 && e.scrollHeight-e.clientHeight-e.scrollTop<=2',
+                               arg=body.element_handle(), timeout=3000)
+
+    def read_earlier():
+        body.hover()
+        page.mouse.wheel(0, -180)
+        page.wait_for_function('(e) => e.scrollHeight-e.clientHeight-e.scrollTop>100',
+                               arg=body.element_handle(), timeout=3000)
+        return body.evaluate('e => e.scrollTop')
+
+    at_end()
+    commands.put(22)
+    expect(body).to_contain_text('Trace line 82.')
+    at_end()
+
+    held = read_earlier()
+    commands.put(22)
+    expect(body).to_contain_text('Trace line 104.')
+    assert abs(body.evaluate('e => e.scrollTop') - held) <= 2
+    page.mouse.wheel(0, 100000)
+    at_end()
+    commands.put(22)
+    expect(body).to_contain_text('Trace line 126.')
+    at_end()
+    report['checks'].append('Open reasoning follows incoming lines, pauses on upward scrolling, and resumes at its bottom')
+
+    held = read_earlier()
+    commands.put(None)
+    expect(page.locator('#chat-stop')).not_to_be_visible(timeout=15000)
+    expect(body).to_be_visible()
+    assert abs(body.evaluate('e => e.scrollTop') - held) <= 2
+    assert container.evaluate('e => e.scrollHeight-e.scrollTop-e.clientHeight') <= 2
+    report['checks'].append('Completion preserves the expanded reasoning reading position while the outer chat follows the answer')
 
 
 def main():
@@ -22,6 +210,9 @@ def main():
     args = parser.parse_args()
     report = {'scope': 'Chromium, real HTTP/SSE, deterministic streaming worker', 'checks': []}
     release = threading.Event()
+    json_release = threading.Event()
+    reasoning_commands = Queue()
+    selection_commands = Queue()
     with tempfile.TemporaryDirectory() as root:
         config = copy.deepcopy(DEFAULT)
         config['data_dir'] = root
@@ -34,6 +225,21 @@ def main():
             def run(request, timeout, cancelled):
                 if request['action'] in {'image', 'image_edit'}:
                     yield from original(request, timeout, cancelled)
+                    return
+                prompt = request['prepared']['messages'][-1]['content']
+                if prompt == 'Stream ordinary JSON':
+                    text = '{"status":"streaming"}'
+                    yield {'kind': 'text', 'text': text, 'generated_tokens': 6, 'accuracy': 'estimated-test'}
+                    while not json_release.wait(.05):
+                        if cancelled.is_set():
+                            raise Cancelled()
+                    yield {'kind': 'result', 'text': text, 'generated_tokens': 6, 'accuracy': 'estimated-test'}
+                    return
+                if prompt in ('Select text during reasoning.', 'Select text during answer.'):
+                    yield from selection_events(selection_commands, cancelled, 'reasoning' in prompt)
+                    return
+                if prompt == REASONING_PROMPT:
+                    yield from reasoning_events(reasoning_commands, cancelled)
                     return
                 text = '\n\n'.join(f'Paragraph {n}: A steady reading position while this response continues.' for n in range(45))
                 n = 45
@@ -162,6 +368,21 @@ def main():
                 assert page.evaluate('() => window.historyImage.isConnected'), 'Completion replaced an existing image with a loading placeholder'
                 report['checks'].append('Composer updates and completion preserve the reading position')
                 report['checks'].append('Existing generated images remain mounted through stream completion')
+                check_live_reasoning(page, service, reasoning_commands, report)
+                page.context.grant_permissions(['clipboard-read', 'clipboard-write'])
+                for region in ('reasoning', 'answer'):
+                    check_text_selection(page, selection_commands, region, report)
+                page.locator('#chat-new').click()
+                image_tool = page.locator('#chat-image-tool')
+                if image_tool.get_attribute('aria-pressed') == 'true':
+                    image_tool.click()
+                page.locator('#chat-prompt').fill('Stream ordinary JSON')
+                page.locator('#chat-send').click()
+                expect(page.locator('.message.assistant .message-body')).to_have_text('{"status":"streaming"}')
+                expect(page.locator('#chat-stop')).to_be_visible()
+                json_release.set()
+                expect(page.locator('#chat-stop')).not_to_be_visible(timeout=15000)
+                report['checks'].append('A tool-free chat streams ordinary JSON before completion')
                 page.close()
 
                 # Exercise the native touch-scroll path in a small viewport.
@@ -201,6 +422,10 @@ def main():
                 report['browser'] = browser.version
                 browser.close()
         finally:
+            json_release.set()
+            reasoning_commands.put(None)
+            for _ in range(5):
+                selection_commands.put(True)
             release.set()
             http.shutdown()
             http.server_close()

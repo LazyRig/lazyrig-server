@@ -2,35 +2,35 @@
 
 **From a fresh download to your first local conversation.**
 
-Complete steps **1–3** to start chatting. Vision, image generation and connecting
-another application are optional. These are real **v0.41 beta** screenshots;
-your model names, device numbers and results will depend on your setup.
+Complete steps **1–3** to start chatting. Then try vision, image editing or an external tool. The original chat and cabin examples were captured in v0.41. The instructions below follow the v0.42 dashboard.
 
 The examples use **Qwen3.8-27B-int4-ov** for chat and vision and **Qwen-Image-2.1**
-for image generation. They demonstrate one working setup, not minimum requirements
-or a promise that every export works. Models and GPU drivers are not bundled.
+for image generation. Choose compatible exports that fit your device. Install the device driver and download the model weights separately.
 
 [Install](#1-install-and-start) · [Add a model](#2-add-your-first-model) ·
 [Chat](#3-send-your-first-message) · [Vision](#4-ask-about-an-image) ·
 [Generate images](#5-generate-an-image) · [Edit images](#6-edit-an-image) ·
-[Connect a client](#7-connect-another-application)
+[Use ordered references](#edit-with-ordered-references) · [Connect external tools through MCP](MCP.md#set-up-and-connect) ·
+[Use a Klein LoRA preset](IMAGE-SETTINGS.md#named-klein-lora-presets) · [Connect a client](#7-connect-another-application)
 
 ## 1. Install and start
 
 ### Windows
 
-1. Download **`LazyRig_Server_v0.41.zip`** from the
-   [v0.41 release assets](https://github.com/lazyrig/lazyrig-server/releases/tag/v0.41).
+1. Use the supplied **`LazyRig_Server_v0.42.zip`** package. Published builds are
+   available in [release assets](https://github.com/lazyrig/lazyrig-server/releases).
    Choose this named application download.
 2. Use **Extract All**, then open the extracted **`lazyrig-server`** folder.
    Keep all its files together in a writable location, such as `C:\LazyRig`.
 3. Double-click **`start-server.bat`**. On the first run, it prepares the application
    environment and installs dependencies. This needs internet and may take time.
-4. Leave the console open and visit **http://127.0.0.1:8765** when the address appears.
+4. Leave the console open. When LazyRig is ready, the launcher opens the dashboard
+   in your default browser. You can also use the address printed in the console.
 
 You do not need to install Python manually for the normal Windows setup. The
 launcher uses a compatible environment or prepares a private Python runtime.
-The browser does not open automatically. An empty model list is expected.
+On a fresh installation, choose **Choose a local folder** or **Import a model**
+on the empty Models page. For a headless launch, use `start-server.bat --no-browser`.
 
 On later starts, use the same `start-server.bat`. Press **Ctrl+C** in its console
 to stop LazyRig. For installer choices and repairs, see [Windows setup](WINDOWS-SETUP.md).
@@ -48,8 +48,9 @@ chmod +x setup.sh start-server.sh
 ```
 
 Linux setup installs dependencies into a local environment; it does not install
-Python or GPU drivers. Later starts only need `./start-server.sh`. Open
-**http://127.0.0.1:8765** and stop the server with **Ctrl+C**.
+Python or GPU drivers. Later starts only need `./start-server.sh`. On a desktop,
+the launcher opens your browser. Use `./start-server.sh --no-browser` for a
+headless server. Press **Ctrl+C** to stop it.
 
 **Ready:** the top right of the dashboard says **Server online**.
 
@@ -64,14 +65,14 @@ a better first choice if your available memory is limited.
 1. Open **Models → Add local model**.
 2. Enter or browse to the model's **export folder**, then select **Inspect folder**.
    Choose the folder containing the complete export, not an individual XML/BIN file.
-3. Check the detected pipeline. Choose a unique **API model alias**, display name
-   and device. Use a context limit supported by the model and your memory.
+3. Check the detected export, its **API model alias**, and the selected device.
+   **Advanced options** contains the display name, memory reservation, text context limit and pipeline override.
 4. Select **Register model**.
 
 ![Registering the chat and vision export after inspecting its folder](images/tutorial/02-add-chat-model.png)
 
-The screenshot's path and alias are examples. Use your own folder; the Windows
-account running LazyRig must be able to read it. **Browse** shows folders on the
+The screenshot shows an example alias. Choose a folder that the Windows
+account running LazyRig can read. **Browse** shows folders on the
 server computer. Folder inspection checks the export's structure; loading checks
 runtime compatibility.
 
@@ -89,27 +90,40 @@ You can also use its **Load** button to check loading explicitly.
 <summary>No local export yet? Download or convert a supported model</summary>
 
 1. Open **Imports**, or use the download icon on **Models**.
-2. Paste the Hugging Face repository URL into **Source URL** and choose a new or
-   empty output folder on the server computer.
-3. Use **Automatic · convert if needed**, or **Download existing exports only**
-   for a repository that already contains a compatible OpenVINO export.
-4. Keep **Register automatically when ready** enabled, choose an alias and device,
-   and select **Download and prepare model**.
+2. In **Source URL or folder on server**, paste a repository URL or browse to the
+   downloaded model on the server computer. For a local checkpoint, choose the folder
+   containing `config.json` or `model_index.json`. Hugging Face cache snapshots and
+   model cache folders are also supported.
+3. Choose a separate, new or empty output folder. **Automatic · convert if needed**
+   converts source weights. **Use existing OpenVINO exports only** imports a ready export.
+4. With **INT4** selected, open **Revision and conversion options** to set the
+   **INT4 weight ratio**. Leave it blank for the exporter preset. Enter `0.8` to
+   target about 80% of eligible weight parameters for INT4, or `1` for all eligible
+   weights. Other weights may use INT8 or remain floating point.
+5. Keep **Register automatically when ready** enabled, choose an alias and device,
+   and select **Import model**. Changing the source updates the suggested output
+   and API alias. You can edit either suggestion independently.
+
+The import card shows recent converter CPU, I/O, file changes and time since the
+last log. A weight-compression pass can reach 100% while other work continues.
+After one minute of observed inactivity the bar pauses. After ten continuous
+minutes of verified inactivity LazyRig stops the export and reports the stall.
+Cancelling removes the job's temporary model files, including intermediate IRs.
 
 Wait for completion in Imports. Conversion may install a separate environment
 and take longer than downloading a ready export. Not every model architecture
 or checkpoint format is supported; choosing INT4 does not requantize an existing export.
 
-Review the model's license and terms before downloading. For gated repositories,
-the URL importer has no authenticated Hugging Face token flow: obtain permitted
-access separately, download a compatible export and register its folder.
+For a gated model, obtain access and download the complete checkpoint through
+Hugging Face, then select its local folder in Imports. Local conversions use the
+files on disk. First use can download the converter's software dependencies.
 See [Model licenses](MODEL-LICENSES.md).
 
 </details>
 
 ## 3. Send your first message
 
-1. Open **Chat** and use **+** beside **Conversations** to start a new conversation.
+1. Open **Chat** and select **New chat** (the **+** in the top toolbar).
 2. Select your model at the top and leave the task at **Chat & vision**.
 3. Enter a short prompt and press **Enter**, or click the orange send arrow.
    **Shift+Enter** adds a new line.
@@ -134,7 +148,9 @@ the gear beside a model on **Models** changes that model's saved defaults.
 Conversations appear in the left panel. Use the folder-plus button to create a
 folder, drag conversations into it, or use a conversation's **…** menu to move,
 export or delete it. New chats go into the selected folder while it is
-open. Scroll upward to read older messages; return to the bottom to resume following.
+open. Scroll up to read older messages and return to the bottom to follow new ones.
+If your model streams reasoning, expand **Reasoning** to follow it live. Scroll
+up inside the panel to read an earlier line, then return to its bottom to follow again.
 
 ## 4. Ask about an image
 
@@ -148,8 +164,7 @@ Use a **vision-capable model** under **Chat & vision**:
 ![Vision request with the attached photograph and the model's response](images/tutorial/06-vision.png)
 
 The same VLM handles text and image questions. Vision chat can accept multiple
-images within the [input limits](API.md#vision-input). Image editing, below,
-uses one source image per edit.
+images within the [input limits](API.md#vision-input). Qwen-Image-2.1 also accepts up to ten reference images in an edit.
 
 ## 5. Generate an image
 
@@ -213,16 +228,16 @@ a tool call. See [Image settings](IMAGE-SETTINGS.md).
 ## 6. Edit an image
 
 With a compatible editing model registered, click **Use in chat** below a result
-or attach one source image. Keep the image tool enabled and ask, for example:
+or attach the pictures you want to use. Keep the image tool enabled and ask, for example:
 
 > Change it to nighttime.
 
 A compatible chat model can call the edit tool and continue with the result.
 Alternatively, choose the **Edit image** task directly, select the image model,
-attach one source and describe the change. The result's **Edit image** button
-opens that direct workflow for you.
+attach your pictures and describe the change. The result's **Edit image** button
+starts a direct edit with that result as Picture 1. You can add more references.
 
-The example continues from the cabin image above:
+For a single-picture example, the cabin conversation above continues with a nighttime edit.
 
 <details>
 <summary>See the edit request and progress</summary>
@@ -236,13 +251,81 @@ The example continues from the cabin image above:
 The final screenshot shows the nighttime edit and the chat model's follow-up.
 The conversation panel is collapsed to give the image more room.
 
-Each edit accepts **one source image**. Masks and multi-source edits are not
-supported. Keep the original for comparison: completing a job does not guarantee
-that every requested visual change succeeded. This example shows a returned
-nighttime edit; broader editing quality depends on the model/export/settings.
-See [Image settings](IMAGE-SETTINGS.md) for the full controls and limitations.
+### Set the default image tool
+
+The registry default applies to new dashboard conversations. Existing conversations keep their saved image tool, including Disabled. It does not configure ordinary API requests.
+
+In Models, open the image model’s settings, select Use as default image tool, and save.
+
+![In Models, open the image model’s settings, select Use as default image tool, and save.](images/tutorial/v042-14-klein-use-as-default-image-tool.png)
+
+Open a new chat. The Conversation settings image tool shows the inherited choice. Changing it here affects only this conversation.
+
+![Open a new chat. The Conversation settings image tool shows the inherited choice. Changing it here affects only this conversation.](images/tutorial/v042-15-chat-default-image-tool-selection.png)
+
+### Request an edit in Chat
+
+Make sure the **Image tool** chip is enabled. Keep the references in order and give each picture a role. Klein multi-reference editing is an opt-in preview for compatible exports. See the [image settings guide](IMAGE-SETTINGS.md#klein-multi-reference-preview).
+
+In Chat & vision, attach the base image and hoodie reference. Ask the chat model what to replace and what to keep.
+
+![In Chat & vision, attach the base image and hoodie reference. Ask the chat model what to replace and what to keep.](images/tutorial/v042-04-klein-hoodie-edit-request.png)
+
+The edited image returns in the same conversation. This run used Klein 4B on Iris Xe.
+
+![The edited image returns in the same conversation. This run used Klein 4B on Iris Xe.](images/tutorial/v042-05-klein-hoodie-edit-result.png)
+
+For an ordered multi-reference edit, give each image a role. This example uses a base room, sofa, table, and lamp.
+
+![For an ordered multi-reference edit, give each image a role. This example uses a base room, sofa, table, and lamp.](images/tutorial/v042-06-qwen-photoreal-edit-request.png)
+
+The furnished room returns in Chat. This run used Qwen Image 2.1 Turbo on an Arc Pro B60.
+
+![The furnished room returns in Chat. This run used Qwen Image 2.1 Turbo on an Arc Pro B60.](images/tutorial/v042-07-qwen-photoreal-edit-result.png)
+
+### Edit with ordered references
+
+In **Chat & vision**, choose a compatible Qwen-Image-2.1 or Turbo export under **Conversation settings → Image tool** to let your chat model request the edit. You can also use the **Edit image** task directly. Attach one to ten pictures, check their numbers, and use **Picture 1**, **Picture 2** and so on in the prompt. Give each reference a role. For example, with a jacket photo and a fabric swatch, ask “Keep the cut, pose and background from Picture 1. Change the jacket to the fabric pattern in Picture 2.” A different prompt can use another picture to guide the background, pose or color palette. API clients can send the same inputs, in order, to `POST /v1/images/edits`. [Image API](API.md)
+
+Multi-picture edits require OpenVINO GenAI `2026.5.1.0.dev20261116` or a compatible newer build. If Chat shows **Open Update runtime**, use it to install a compatible version and return to the same conversation. In direct **Edit image**, submit the restored draft. For a blocked call made by the chat model, use **Retry edit**. The [runtime guide](RUNTIME-UPDATES.md#qwen-image-21-multi-image-editing) explains version selection and restart.
+
+The following example uses all ten slots to demonstrate placement and reference order.
+
+#### Furnish a room with Qwen
+
+Use a room image as the canvas and separate product pictures as references. This example furnishes a daylight living room with an arched doorway. For a smaller first run, attach just the room and sofa and ask for that placement alone.
+
+1. Start a fresh **Chat & vision** conversation. Select your tool-calling chat model in the top bar. Open the sliders for **Conversation settings** and choose **Qwen-Image-2.1-Turbo** under **Image tool**. Set **Image size → Custom dimensions** to **1024 × 672**, uncheck **Enhance image prompt**, and select **Done**. The chat model stays in the top bar. The enabled **Image tool** chip beside the message box shows which editor it will call when you hover over it.
+
+2. Use the Turbo image model’s saved generation defaults of **8 steps** and **guidance 1.0** for this example. The chat image tool requests a fresh image seed for each edit. The **Seed** in the chat model’s sampling settings controls its text generation.
+
+3. Click the **+** beside the message box to attach the room, furniture and accessories. Check the numbered thumbnails against the table. Use the left arrow on a thumbnail to move that picture one place earlier.
+
+   | Picture | Reference | Picture | Reference |
+   | --- | --- | --- | --- |
+   | 1 | Empty room | 6 | Red dome pendant |
+   | 2 | Cognac sofa | 7 | Framed print |
+   | 3 | Green armchair | 8 | Brass floor lamp |
+   | 4 | Travertine coffee table | 9 | Cobalt side table |
+   | 5 | Patterned rug | 10 | Terracotta vase |
+
+4. With the **Image tool** chip enabled, send this request to the chat model:
+
+   > Edit Picture 1 into one photorealistic furnished living room at 1024x672. Keep the original camera, window grid, arched doorway, ceiling beam, floor and daylight. Place the sofa from Picture 2 against the back wall, left of the arch. Put the chair from Picture 3 in the right foreground, angled toward the sofa. Lay the rug from Picture 5 under the seating group and center the coffee table from Picture 4 on it. Hang the pendant from Picture 6 over the coffee table and the framed print from Picture 7 on the wall above the sofa. Stand the floor lamp from Picture 8 at the window end of the sofa. Put the side table from Picture 9 beside the chair, with the vase from Picture 10 on top. Use each referenced piece once. Match its shape, material and color, keep the doorway clear, and return the edited image.
+
+   ![Submitted Chat & vision message with the furnishing request, the empty room and nine references](images/tutorial/v042-furniture-references.png)
+
+5. The chat model requests the edit, Qwen renders the room, and the result appears in the conversation. Open it to compare the window grid and arch with Picture 1. Check the chair’s silhouette and whether the vase sits on the blue side table. For a follow-up, select **Use in chat** under the result and ask the same chat model to change the room to nighttime.
+
+   ![The furnished room in Chat, with Qwen-Image-2.1-Turbo credited for the ten-reference edit and the chat model commenting on the pendant placement](images/tutorial/v042-furniture-result.png)
+
+Classic diffusion edits take one reference. Klein also defaults to one; see [the Klein multi-reference preview](IMAGE-SETTINGS.md#klein-multi-reference-preview) for compatible 4B and 9B exports. For a single-picture style comparison using a named adapter, see [Compare a Klein LoRA on Intel Iris Xe](IMAGE-SETTINGS.md#compare-a-klein-lora-on-intel-iris-xe).
 
 ## 7. Connect another application
+
+To give Chat access to an external application or service, connect its compatible MCP server and select it for the conversation. The provider determines which tools the model can call. The [MCP guide](MCP.md#set-up-and-connect) covers connection, approval and results. Its [Blender example](MCP.md#try-it-with-a-blender-scene) shows the process with a live scene.
+
+Applications can also use LazyRig as their inference provider through its API:
 
 Open **API & server** for the endpoint and copyable request examples.
 
@@ -254,8 +337,7 @@ Open **API & server** for the endpoint and copyable request examples.
 
 Some clients require a nonempty key field even without authentication. The API
 implements a [documented subset](API.md), so compatibility depends on the endpoints
-and options the client uses. For Hermes, browser frontends, authentication and
-access from another computer, follow [Connections](CONNECTING.md).
+and options the client uses. For API clients, browser frontends, authentication and access from another computer, see [Connections](CONNECTING.md).
 
 ## Save your work and come back
 

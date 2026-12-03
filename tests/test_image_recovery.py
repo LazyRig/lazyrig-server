@@ -62,6 +62,8 @@ class ImageRecoveryTests(unittest.TestCase):
         result = self.post(path='/v1/images/generations')
         self.assertTrue(entered.wait(2))
         self.assertTrue(result['x_result_ready'])
+        self.assertEqual(result['x_artifacts'][0]['model'], self.body['model'])
+        self.assertEqual(result['x_artifacts'][0]['model_name'], self.service.config['models'][1]['name'])
         self.assertEqual(result['x_status'], 'running')
         self.assertNotIn('b64_json', result['data'][0])
         self.assertEqual(result['data'][0]['url'], self.base + result['x_artifacts'][0]['url'])
@@ -326,6 +328,18 @@ class ImageRecoveryTests(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as error:
             self.post(key='edited-image')
         self.assertEqual(error.exception.code, 409)
+
+    def test_cli_respects_environment_server_when_resuming_a_saved_receipt(self):
+        from tools import image_job
+        from argparse import Namespace
+
+        state = Path(self.temp.name) / 'receipt.json'
+        state.write_text(json.dumps({'server': self.base, 'job_id': 'a' * 32}), encoding='utf-8')
+        with patch.dict(os.environ, {'LAZYRIG_URL': 'http://other.example'}), patch.object(image_job, 'request') as request:
+            for command in ('status', 'submit'):
+                with self.subTest(command=command), self.assertRaisesRegex(ValueError, 'another server'):
+                    image_job.run(Namespace(command=command, state=state, url=None, request=None))
+            request.assert_not_called()
 
     def test_cli_recovers_lost_receipt_and_downloads_authenticated_saved_url(self):
         self.service.config['api_key'] = 'recovery-test-key-123456'

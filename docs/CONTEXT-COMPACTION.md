@@ -1,6 +1,6 @@
 # Automatic context compaction
 
-LazyRig v0.41 can summarize older conversation exchanges before the model runs out of context. It works for the dashboard and OpenAI-compatible clients. It uses the current local model; no external service, API key or additional package is required.
+LazyRig v0.41 and later can summarize older conversation exchanges before the model runs out of context. It works for the dashboard and OpenAI-compatible clients. It uses the current local model; no external service, API key or additional package is required.
 
 Open **API & server → Server settings → Automatic context compaction** to configure it. Changes apply to new jobs; accepted jobs retain their settings snapshot.
 

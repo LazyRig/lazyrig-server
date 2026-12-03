@@ -123,6 +123,31 @@ def main():
                     expect(page.locator('#folder-go')).to_be_focused()
                     page.screenshot(path=str(args.output_dir / f'folder-alert-{width}.png'))
 
+                    # A slow older folder response must not replace a more recent navigation.
+                    page.evaluate("""() => {
+                      const original = window.api;
+                      window.api = async (path, ...rest) => {
+                        const result = await original(path, ...rest);
+                        if (!window.releaseListing && path.startsWith('/api/folders?') && new URL(path, location.origin).searchParams.get('path').endsWith('export')) {
+                          await new Promise(resolve => {
+                            document.body.dataset.heldListing = "true";
+                            window.releaseListing = resolve;
+                          });
+                        }
+                        document.body.dataset.lastListing = result.path;
+                        return result;
+                      };
+                    }""")
+                    page.locator('#folder-path').fill(str(root / 'export'))
+                    page.locator('#folder-go').click()
+                    expect(page.locator("body")).to_have_attribute("data-held-listing", "true")
+                    page.locator('#folder-path').fill(str(root))
+                    page.locator('#folder-go').click()
+                    expect(page.locator("body")).to_have_attribute("data-last-listing", str(root))
+                    page.evaluate('window.releaseListing()')
+                    expect(page.locator('body')).to_have_attribute('data-last-listing', str(root / 'export'))
+                    expect(page.locator('#folder-path')).to_have_value(str(root))
+
                     # A nested modal's warning must not leak out after Escape.
                     page.keyboard.press('Escape')
                     expect(page.locator('#folder-dialog')).not_to_be_visible()
@@ -184,7 +209,8 @@ def main():
                                                'add-model error visibility', 'nested picker error visibility',
                                                'real invalid-export response stays in the foreground',
                                                'keyboard dismissal and cleanup', 'field values preserved',
-                                               'aligned footer and wrapped long roots', 'model inspect/register',
+                                               'aligned footer and wrapped long roots', 'fast navigation wins over late folder results',
+                                               'model inspect/register',
                                                'page notification after modal close', 'context-specific titles'],
                                     'javascript_errors': errors})
                     context.close()

@@ -4,11 +4,11 @@ import json
 import re
 import ssl
 import time
-from .context import DEFAULT_OUTPUT_TOKENS, IMAGE_TOOL
+from .context import output_token_budget
 from .compaction import enabled as compaction_enabled, preflight as compaction_preflight
 from .service import TERMINAL
 from .admission import keyed
-from .deadlines import DeadlineEvent, current_deadline
+from .deadlines import DeadlineEvent
 from .tool_calls import parse_tool_calls, ToolCallError
 from .request_options import template_model
 from .reasoning import split_reasoning, assistant_message, tool_stream_parts
@@ -90,7 +90,7 @@ def validate_chat(service, body, preflight=True, origin=''):
     if applied_mtp["enabled"]:
         generation["temperature"] = 0
         generation["num_assistant_tokens"] = applied_mtp["num_assistant_tokens"]
-    budget = int(body.get("max_completion_tokens", body.get("max_tokens", generation.get("max_tokens", DEFAULT_OUTPUT_TOKENS))))
+    budget = output_token_budget(model, body)
     if not 1 <= budget <= model["context_limit"]:
         raise ValueError("Output token budget exceeds the configured context limit")
     if "seed" in body:
@@ -111,7 +111,7 @@ def validate_chat(service, body, preflight=True, origin=''):
 def chat_inputs(service, body, model, auto, image_model, tools=None, origin=''):
     messages = service.images.capture(body['messages'], model)
     sources = capture_sources(service.images, body.get('image_sources', []), messages, origin) if auto else []
-    return messages, sources, image_tools(service.model(image_model), sources, enhancement_enabled(body)) if auto else tools
+    return messages, sources, image_tools(service.model(image_model), sources, enhancement_enabled(body), text_content(messages[-1]["content"])) if auto else tools
 
 
 def start_chat(service, body, preflight=True, background=True, origin='', idempotency_key=None):
@@ -135,24 +135,15 @@ def _start_chat(service, body, preflight, background, origin, retry_identity=Non
     if preflight:
         prepared = service.tokens.prepare(template_model(model, body), messages, budget, auto, tools=tools, add_system=False)
         compaction_preflight(service.config, body, prepared, messages)
-    if current_deadline() is not None:
-        current_deadline().check()
-    with service.lock:
-        service._check_admission()
-    sid = service.store.session("API · " + model["id"])
-    for m in messages[:-1]:
-        if current_deadline() is not None:
-            current_deadline().check()
-        service.store.append(sid, m)
     image_defaults = service.model(image_model).get("generation", {}) if auto else {}
-    return service.submit({**generation, "session_id": sid, "model": model["id"], "prompt": text_content(messages[-1]["content"]) or "[Image input]",
+    return service.submit({**generation, "model": model["id"], "prompt": text_content(messages[-1]["content"]) or "[Image input]",
         **{k: body[k] for k in ("chat_template_kwargs", "reasoning_effort", "timings_per_token", "response_format") if k in body},
         "input_message": messages[-1], "external": True, "auto_compact": body.get("auto_compact", True), "tools": tools, "tools_enabled": auto, "image_model": image_model,
         "image_sources": sources, "enhance_prompt": enhancement_enabled(body),
         "image_size_explicit": 'width' in body or 'height' in body,
         "max_tokens": budget, "width": body.get("width", image_defaults.get("width", 512)), "height": body.get("height", image_defaults.get("height", 512)),
         "steps": body.get("steps", image_defaults.get("steps", 20)), "seed": body.get("image_seed", image_defaults.get("seed", -1)), "prepared": prepared}, captured=True, background=background,
-        retry_identity=retry_identity, request_id=request_id)
+        retry_identity=retry_identity, request_id=request_id, new_history=messages[:-1])
 
 def completion(job, body):
     text = job["text"]
@@ -225,7 +216,8 @@ def job_receipt(job, origin=''):
 
 def job_error(job):
     cancelled = job['status'] == 'cancelled'
-    return {"error": {"message": job["error"] or job["status"], "type": "request_cancelled" if cancelled else "server_error",
+    error_type = 'runtime_required' if job.get('error_code') == 'qwen_runtime_required' else 'request_cancelled' if cancelled else 'server_error'
+    return {"error": {"message": job["error"] or job["status"], "type": error_type,
                       **({'code': job['error_code']} if job.get('error_code') else {})}, "x_job_id": job["id"],
             "x_status": job["status"], "x_artifacts": job["artifacts"], "x_context": job["context"],
             "x_image_recovery": job.get('image_recovery'),
@@ -237,6 +229,8 @@ def job_error(job):
 def job_error_status(job):
     # A cancelled result is permanently unavailable. 5xx (and some SDKs' 409
     # handling) invites automatic retries of a request the user just stopped.
+    if job.get('error_code') == 'qwen_runtime_required':
+        return 412
     return 400 if job.get('error_code') == 'context_length_exceeded' else 410 if job['status'] == 'cancelled' else 504 if job.get('error_code') == 'request_timeout' else 502 if job.get('error_code') else 500
 
 
@@ -381,18 +375,16 @@ def _start_image(service, body, editing=False, origin='', retry_identity=None, r
         raise ValueError("Unsupported image fields: " + ", ".join(sorted(set(body)-allowed)))
     if body.get("n", 1) != 1:
         raise ValueError("Only n=1 is currently supported")
-    defaults = service.model(body["model"], "text-to-image").get("generation", {})
-    selected_size = body.get('size', 'auto')
-    if selected_size == 'auto':
-        selected_size = f"{defaults.get('width', 512)}x{defaults.get('height', 512)}"
-    size = re.fullmatch(r"([0-9]+)x([0-9]+)", selected_size) if isinstance(selected_size, str) else None
-    if not size:
-        raise ValueError("size must be WIDTHxHEIGHT")
     format_ = body.get("response_format", "b64_json" if editing else "url")
     if format_ not in {"url", "b64_json"}:
         raise ValueError("response_format must be url or b64_json")
-    params = {**body, "width": int(size[1]), "height": int(size[2]), "response_format": format_,
-              'image_size_explicit': body.get('size', 'auto') != 'auto'}
+    params = {**body, "response_format": format_}
+    selected_size = body.get('size', 'auto')
+    if selected_size != 'auto':
+        size = re.fullmatch(r"([0-9]+)x([0-9]+)", selected_size) if isinstance(selected_size, str) else None
+        if not size:
+            raise ValueError("size must be auto or WIDTHxHEIGHT")
+        params.update(width=int(size[1]), height=int(size[2]))
     if "num_inference_steps" in body:
         params["steps"] = body["num_inference_steps"]
     if "rng_seed" in body:

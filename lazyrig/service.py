@@ -5,17 +5,19 @@ import logging
 import re
 import threading
 import time
+from contextlib import suppress
 from pathlib import Path
-from . import __version__
-from .config import validate, restore_settings
-from .context import DEFAULT_OUTPUT_TOKENS, TokenizerService, context_info
+from . import __build__, __version__
+from .config import chat_tool_limits, restore_settings, validate
+from .context import TokenizerService, context_info, default_output_tokens, output_token_budget
 from .compaction import (ContextCompactor, CompactionError, settings as compaction_settings,
                          enabled as compaction_enabled, is_context_overflow)
-from .chat_images import capture_sources, image_tools, parse_action
+from .chat_images import capture_sources, edit_selection, image_tools, parse_action
 from .prompt_enhancement import enabled as enhancement_enabled, run as enhance_image_prompt
 from .scheduler import Scheduler, PlacementAdmissionError
 from .storage import Store, new_id, STREAM_JOB_EVENTS
 from .worker import Cancelled, NativeWorkerError
+from .runtime_update import QwenRuntimeRequired, RuntimeUpdater
 from .worker_status import WorkerProcessError
 from .terminal import Reporter
 from .catalog import inspect_export
@@ -25,18 +27,23 @@ from .tool_calls import ToolCallError, parse_tool_calls
 from .request_options import template_model
 from .reasoning import split_reasoning, assistant_message
 from .response_format import ResponseFormatError, check_json_output, is_json
-from .runtime_settings import CONTROLS
+from .mtp import supports_prefix_caching as mtp_supports_prefix_caching
+from .runtime_settings import CONTROLS, scheduler_defaults, sparse_prefill_defaults, xattention_int4_limited
 from .vision import ImageStore, is_vlm
-from .image_edit import prepare as prepare_image_edit
+from .image_edit import worker_operation
+from .image_edit import capabilities as edit_capabilities, prepare as prepare_image_edit, source_hashes
 from .idempotency import IdempotencyConflict
+from . import image_lora
 from .image_sizes import validate_dimensions, is_qwen_image_21
-from .image_options import NATIVE_OPTIONS, validate_options as validate_image_options
+from .diffusion_settings import klein_generation_defaults, qwen_generation_defaults
+from .image_options import NATIVE_OPTIONS, compatible_defaults, image_integer, validate_options as validate_image_options
 from .mtp import model_capabilities, request_options as mtp_request, enabled as mtp_enabled, ensure_export as ensure_mtp_export
 from .sampling import QWEN_PRESETS, WORKER_FIELDS as SAMPLING_WORKER_FIELDS, validate as validate_sampling
 from .admission import admission, commit as commit_admission, AdmissionError
-from .deadlines import DeadlineEvent, RequestDeadline, deadline_context
+from .deadlines import RequestDeadline, deadline_context
 from .device_info import discover_devices, canonical_device, preferred_device
 from . import placement
+from .mcp_host import MCPHost
 
 TERMINAL = {"completed", "failed", "cancelled", "interrupted"}
 
@@ -44,7 +51,7 @@ TERMINAL = {"completed", "failed", "cancelled", "interrupted"}
 def _record_failure(job, exc):
     """Use the same saved diagnostics for explicit Load and generation jobs."""
     job.update(status='failed', phase='Failed', error=str(exc) or type(exc).__name__)
-    if isinstance(exc, CompactionError):
+    if isinstance(exc, (CompactionError, QwenRuntimeRequired)):
         job['error_code'] = exc.code
     if getattr(exc, 'worker_diagnostics', None):
         job['worker_diagnostics'] = copy.deepcopy(exc.worker_diagnostics)
@@ -64,6 +71,8 @@ def _record_failure(job, exc):
                    cache_settings=copy.deepcopy(exc.cache_settings))
     elif isinstance(exc, NativeWorkerError) and getattr(exc, 'error_code', None) == 'gpu_kernel_build_failed':
         job.update(phase='GPU kernel compilation failed', error_code=exc.error_code)
+    elif isinstance(exc, NativeWorkerError) and getattr(exc, 'error_code', None) == 'gpu_sparse_layout_unavailable':
+        job.update(phase='GPU PagedAttention layout unavailable', error_code=exc.error_code)
     elif isinstance(exc, NativeWorkerError) and getattr(exc, 'worker_stage', None) == 'validation':
         job.update(phase='Split inference check failed', error_code='split_inference_failed')
     elif (isinstance(exc, NativeWorkerError) and getattr(exc, 'placement_preflight', None)
@@ -83,6 +92,7 @@ class Service:
         self.active_jobs = {}
         self._reservations = 0
         self._preparing = 0
+        self._preparing_sessions = set()
         self._key_locks = {}
         self._preparation_signals = set()
         self._storage_error = None
@@ -94,6 +104,7 @@ class Service:
         self.runtime_requests = 0
         self.settings_path = self.store.directory / "settings.json"
         try:
+            self.mcp = MCPHost(self.store.directory)
             self.scheduler = Scheduler(self.config, **({"worker_factory": worker_factory} if worker_factory else {}))
             self.images = ImageStore(self.store.directory)
             self.tokens = tokenizer_factory(self.config["mode"], self.images)
@@ -101,11 +112,12 @@ class Service:
             logging.getLogger('lazyrig.runtime').info('Startup: detecting OpenVINO runtime and devices...')
             self.detected = self.discover()
             self.downloads = DownloadManager(self)
-            from .runtime_update import RuntimeUpdater
             self.runtime_updater = RuntimeUpdater(self)
             self.maintenance = threading.Thread(target=self._idle_loop, daemon=True)
             self.maintenance.start()
         except BaseException:
+            if hasattr(self, "mcp"):
+                self.mcp.close()
             self.store.close()
             raise
 
@@ -169,13 +181,14 @@ class Service:
                                   'reserved': self._reservations, 'max_jobs': self.config.get('max_jobs', 8),
                                   'max_preparing': self.config.get('max_preparing', 2)}}
 
-    def discover(self):
+    def discover(self, config=None):
+        config = self.config if config is None else config
         try:
             import openvino as ov
             core = ov.Core()
             devices = discover_devices(core)
             import openvino_genai as genai
-            known = {d['id']: d for d in self.config['devices']}
+            known = {d['id']: d for d in config['devices']}
             for configured in known.values():
                 configured['detected'] = False
             for d in devices:
@@ -185,20 +198,26 @@ class Service:
                     known[d['id']].update(d)
                 else:
                     budget = detected_budget(core, d['id'])
-                    self.config["devices"].append({**d, "budget_gib": budget, "policy": "budget"})
+                    config["devices"].append({**d, "budget_gib": budget, "policy": "budget"})
             detected = {d['id'] for d in devices}
-            for model in self.config.get('models', []):
-                primary = canonical_device(model['device'], self.config['devices'])
+            for model in config.get('models', []):
+                primary = canonical_device(model['device'], config['devices'])
                 if (model.get('task') == 'text-generation' and 'placement' not in model
                         and (primary == 'GPU' or primary.startswith('GPU.'))
                         and primary in detected and not placement.has_managed_properties(model)):
                     model['device'] = primary
-                    model['placement'] = placement.default_placement(model, self.config)
-            return {"devices": devices, "available": True, "recommended_device": preferred_device(self.config['devices']), "note": "Detected by OpenVINO Core", "openvino_version": ov.__version__, "genai_version": getattr(genai, "__version__", "unknown")}
+                    model['placement'] = placement.default_placement(model, config)
+            return {"devices": devices, "available": True, "recommended_device": preferred_device(config['devices']),
+                    "note": "Detected by OpenVINO Core", "openvino_version": ov.__version__,
+                    "genai_version": getattr(genai, "__version__", "unknown"),
+                    "scheduler_defaults": scheduler_defaults(genai),
+                    "mtp_prefix_caching_supported": mtp_supports_prefix_caching(genai),
+                    "sparse_prefill_defaults": sparse_prefill_defaults(genai),
+                    "xattention_gpu_int4_limited": xattention_int4_limited(ov)}
         except Exception as exc:
             return {"devices": [], "available": False, "note": "OpenVINO runtime unavailable: " + str(exc)}
 
-    def state(self, summary=False):
+    def state(self, summary=False, *, include_sessions=True, compact_imports=False):
         with self.lock:
             jobs = self.store.jobs(summary=summary)
             jobs = [copy.deepcopy(self._pending_terminal.get(job['id'], job)) for job in jobs]
@@ -216,17 +235,24 @@ class Service:
                 effective = {mid: copy.deepcopy(model.get('_placement'))
                              for mid, (model, _) in self.scheduler.resident.items()}
             models = [{**copy.deepcopy(m), **model_capabilities(m),
+                       **({'default_output_tokens': default_output_tokens(m['context_limit'])}
+                          if m['task'] == 'text-generation' else {}),
                        'placement_info': {**placement.info(m, self.config), 'effective': effective.get(m['id'])},
                        'effective_placement': effective.get(m['id'])} for m in self.config['models']]
-            return {"version": __version__, "mode": self.config["mode"],
+            return {"version": __version__, "build": __build__, "mode": self.config["mode"],
                     "models": models, "hardware": self.detected,
+                    "qwen_runtime": self.runtime_updater.qwen_status() if any(
+                        m.get("runtime_profile") == "qwen-image-21" or m.get("image_editing", {}).get("kind") == "qwen-image-21" for m in models) else None,
                     "runtime_controls": copy.deepcopy(CONTROLS),
                     "sampling_presets": copy.deepcopy(QWEN_PRESETS),
                     "server": {**{k: self.config.get(k) for k in ("host", "port", "models_dir", "load_timeout_seconds", "request_timeout_seconds", "download_max_gib", "allowed_origins", "tls_cert", "tls_key", "browser_access", "terminal_metrics", "max_jobs", "max_preparing", "max_connections", "http_timeout_seconds", "public_base_url", "min_free_disk_mib", "event_retention_days", "context_compaction")},
+                               "chat_tool_limits": self.chat_tool_limits(),
                                "connection_errors": copy.deepcopy(getattr(self, "connection_errors", [])),
                                "api_key_set": bool(self.config.get("api_key")), "inference_api_key_set": bool(self.config.get("inference_api_key")), "restart_required": getattr(self, "restart_required", False)},
-                    "downloads": self.downloads.snapshot(),
-                    "scheduler": self.scheduler.snapshot(), "sessions": self.store.sessions(),
+                    **(self.downloads.history(include_active=True) if compact_imports
+                       else {"downloads": self.downloads.snapshot()}),
+                    "scheduler": self.scheduler.snapshot(),
+                    **({"sessions": self.store.sessions()} if include_sessions else {}),
                     "jobs": jobs, "readiness": self.readiness(), "capabilities": {"text-generation": True, "text-to-image": True,
                     "image-input": True, "image-editing": True}}
 
@@ -234,15 +260,28 @@ class Service:
         with self.lock:
             if self.running or self._preparing:
                 raise ValueError("Wait for active jobs before refreshing devices")
-            self.detected = self.discover()
-            self._persist()
+            candidate = copy.deepcopy(self.config)
+            detected = self.discover(candidate)
+            self._commit_config(candidate)
+            self.detected = detected
             return self.state()
 
     def model(self, mid, task=None):
         m = next((m for m in self.config["models"] if m["id"] == mid), None)
         if not m or not m.get("enabled", True) or (task and m["task"] != task):
             raise ValueError("Unknown model or incompatible task")
-        return copy.deepcopy(m)
+        model = copy.deepcopy(m)
+        if is_qwen_image_21(model):
+            model['runtime_profile'] = 'qwen-image-21'
+        return model
+
+    def _check_image_runtime(self, model, reference_count=0):
+        if model.get('runtime_profile') == 'qwen-image-21':
+            status = self.runtime_updater.qwen_status()
+            if reference_count > 1 and not status['ready']:
+                raise QwenRuntimeRequired(status['message'])
+            if not status['single_image_ready']:
+                raise QwenRuntimeRequired(status['single_image_message'])
 
     def settings(self, body):
         with self.lock:
@@ -255,7 +294,7 @@ class Service:
                 if m is None:
                     raise ValueError("Unknown model")
                 previous_device = m['device']
-                for key in ("name", "device", "placement", "path", "pipeline", "memory_gib", "context_limit", "generation", "enabled", "default_image_tool", "plugin_config", "scheduler_config", "template_context", "mtp", "idle_timeout_seconds", "max_width", "max_height", "keep_image_model_loaded", "restore_text_after_image", "diffusion_scheduler"):
+                for key in ("name", "device", "placement", "path", "pipeline", "memory_gib", "context_limit", "generation", "enabled", "default_image_tool", "plugin_config", "scheduler_config", "template_context", "mtp", "idle_timeout_seconds", "max_width", "max_height", "keep_image_model_loaded", "restore_text_after_image", "diffusion_scheduler", "klein_multi_reference"):
                     if key in body:
                         m[key] = body[key]
                 m['device'] = canonical_device(m['device'], candidate['devices'])
@@ -274,6 +313,13 @@ class Service:
                 if "path" in body and self.config["mode"] == "openvino":
                     m["inspection"] = inspect_export(m["path"])
                     m["runtime_profile"] = m["inspection"].get("runtime_profile", "default")
+                if 'lora' in body:
+                    if 'lora' not in m:
+                        raise ValueError('Create a named LoRA preset from the base model first')
+                    m['lora'] = copy.deepcopy(body['lora'])
+                if 'lora' in m and ('lora' in body or 'path' in body):
+                    adapter_path = image_lora.check_files(m)
+                    m['lora']['path'] = adapter_path
             else:
                 d = next((d for d in candidate["devices"] if d["id"] == body.get("device")), None)
                 if d is None:
@@ -284,19 +330,26 @@ class Service:
             validate(candidate)
             if mid and candidate["mode"] == "openvino":
                 ensure_mtp_export(m)
-            previous_residents = {key: copy.deepcopy(value[0]) for key, value in self.scheduler.resident.items()}
-            changes = []
-            self.scheduler.reconfigure(candidate, lambda kind, **data: changes.append((kind, data)))
-            self.config = candidate
-            self.scheduler.config = candidate
+            previous_config = self.config
+            self._commit_config(candidate)
             self.tokens.tokenizers.clear()
-            self._persist()
+            effects = self._apply_saved_settings(previous_config)
+            result = self.state()
+            result['settings_effects'] = effects
+            return result
+
+    def _apply_saved_settings(self, previous_config):
+        changes = []
+        effects = {'reload_job_id': None, 'reloading_models': []}
+        previous_residents = {mid: entry[0] for mid, entry in self.scheduler.resident.items()}
+        try:
+            self.scheduler.reconfigure(self.config, lambda kind, **data: changes.append((kind, data)),
+                                       previous_config=previous_config)
             # Reload only workers invalidated by construction settings. Memory
             # policy evictions must stay evicted; reloading them can thrash peers.
             reload_ids = list(dict.fromkeys(data['model'] for kind, data in changes if kind == 'unloaded'
                               and (data.get('reason', '').startswith('load-time settings changed:')
                                    or data.get('reason') == 'CPU device inference threads changed')))
-            reload_job = None
             if reload_ids:
                 reload_models = []
                 for key in reload_ids:
@@ -310,19 +363,32 @@ class Service:
                     for kind, data in changes:
                         emit(kind, **data)
                     for model in reload_models:
+                        self._check_image_runtime(model)
                         with self.scheduler.lease_models([model], cancel):
                             self.scheduler.ensure(model, cancel, emit)
-                reload_job = self._launch(job, reload)
-            result = self.state()
-            result['settings_effects'] = {'reload_job_id': reload_job['id'] if reload_job else None,
-                                         'reloading_models': reload_ids,
-                                         'unloaded_models': [data['model'] for kind, data in changes if kind == 'unloaded']}
-            return result
+                effects['reload_job_id'] = self._launch(job, reload)['id']
+                effects['reloading_models'] = reload_ids
+        except Exception as exc:
+            logging.getLogger(__name__).exception('Could not apply saved settings to model workers')
+            effects['warning'] = f'Settings saved. Could not finish updating model workers: {exc}'
+        effects['unloaded_models'] = [data['model'] for kind, data in changes if kind == 'unloaded']
+        return effects
 
-    def _persist(self):
+    def _commit_config(self, candidate):
+        """Publish validated settings only after replacement succeeds. Caller owns self.lock."""
         temp = self.settings_path.with_suffix(".tmp")
-        temp.write_text(json.dumps(self.config, indent=2), encoding="utf-8")
-        temp.replace(self.settings_path)
+        try:
+            temp.write_text(json.dumps(candidate, indent=2), encoding="utf-8")
+            temp.replace(self.settings_path)
+        except OSError:
+            with suppress(OSError):
+                temp.unlink(missing_ok=True)
+            raise
+        self.config = candidate
+        self.scheduler.config = candidate
+
+    def chat_tool_limits(self):
+        return chat_tool_limits(self.config.get("chat_tool_limits", {}))
 
     def server_settings(self, body):
         if {"default_auto_image", "default_image_model"} & body.keys():
@@ -332,10 +398,12 @@ class Service:
             for key in ("host", "port", "models_dir", "load_timeout_seconds", "request_timeout_seconds", "download_max_gib", "api_key", "inference_api_key", "allowed_origins", "tls_cert", "tls_key", "browser_access", "terminal_metrics", "max_jobs", "max_preparing", "max_connections", "http_timeout_seconds", "public_base_url", "min_free_disk_mib", "event_retention_days", "context_compaction"):
                 if key in body:
                     candidate[key] = body[key]
+            if "chat_tool_limits" in body:
+                candidate["chat_tool_limits"] = chat_tool_limits(body["chat_tool_limits"], self.chat_tool_limits())
             validate(candidate)
-            self.restart_required = any(candidate.get(k, "") != self.config.get(k, "") for k in ("host", "port", "tls_cert", "tls_key", "max_connections", "http_timeout_seconds")) or getattr(self, "restart_required", False)
-            self.config.update(candidate)
-            self._persist()
+            restart = any(candidate.get(k, "") != self.config.get(k, "") for k in ("host", "port", "tls_cert", "tls_key", "max_connections", "http_timeout_seconds"))
+            self._commit_config(candidate)
+            self.restart_required = restart or getattr(self, "restart_required", False)
         return self.state()
 
     def connection_error(self, origin, path, reason):
@@ -347,6 +415,24 @@ class Service:
         with self.lock:
             if (self.running or self._preparing) and not from_download:
                 raise ValueError("Wait for current jobs before editing the model registry")
+            if 'base_model' in body:
+                if set(body) - {'id', 'name', 'base_model', 'lora'} or not isinstance(body.get('id'), str):
+                    raise ValueError('Register a preset with id, base_model, lora and optional name')
+                base = next((m for m in self.config['models'] if m['id'] == body['base_model']), None)
+                if base is None or base['pipeline'] != 'image':
+                    raise ValueError('Select a registered Klein image model as the preset base')
+                model = copy.deepcopy(base)
+                if 'lora' in model:
+                    raise ValueError('Choose the original Klein model as the preset base')
+                model.pop('default_image_tool', None)
+                model.pop('klein_multi_reference', None)
+                model.update(id=body['id'], name=body.get('name') or body['id'], enabled=True,
+                             preset_base=body['base_model'], lora=copy.deepcopy(body.get('lora')))
+                adapter_path = image_lora.check_files(model)
+                model['lora']['path'] = adapter_path
+                return self._register_model(model)
+            if 'lora' in body:
+                raise ValueError('Register a LoRA preset with its base_model alias')
             report = inspect_export(body["path"])
             device = canonical_device(body.get('device') or preferred_device(
                 self.config['devices'], report.get('size_bytes', 0) / 1024**3), self.config['devices'])
@@ -354,7 +440,7 @@ class Service:
                 raise ValueError('No available device. Refresh devices before registering a model.')
             model = {"id": body["id"], "name": body.get("name") or body["id"], "path": report["path"],
                      "task": report["task"], "pipeline": body.get("pipeline") or report["pipeline"],
-                     "device": device, "context_limit": int(body.get("context_limit", min(32768, int(report["declared_context_limit"] or 32768)))),
+                     "device": device, "context_limit": body.get("context_limit", min(32768, int(report["declared_context_limit"] or 32768))),
                      "memory_gib": float(body['memory_gib']) if 'memory_gib' in body else device_reservation(self.config['devices'], device),
                      "max_width": 1024, "max_height": 1024,
                      "generation": {}, "plugin_config": {}, "template_context": {}, "scheduler_config": {},
@@ -362,32 +448,45 @@ class Service:
             model["runtime_profile"] = report.get("runtime_profile", "default")
             if is_qwen_image_21(model):
                 model.update(max_width=2752, max_height=2752)
-                model["generation"] = {"width": 2048, "height": 2048, "steps": 40, "seed": -1}
-            for key in ("placement", "generation", "plugin_config", "template_context", "scheduler_config", "mtp", "idle_timeout_seconds", "keep_image_model_loaded", "restore_text_after_image", "max_width", "max_height", "diffusion_scheduler"):
+                defaults = qwen_generation_defaults(model)
+            else:
+                defaults = klein_generation_defaults(model) or {}
+            for key in ("placement", "generation", "plugin_config", "template_context", "scheduler_config", "mtp", "idle_timeout_seconds", "keep_image_model_loaded", "restore_text_after_image", "max_width", "max_height", "diffusion_scheduler", "klein_multi_reference"):
                 if key in body:
                     model[key] = body[key]
+            if defaults and isinstance(model['generation'], dict):
+                model['generation'] = {**defaults, **model['generation']}
             if 'placement' not in model and not placement.has_managed_properties(model):
                 model['placement'] = placement.default_placement(model, self.config)
             placement.require_automatic_allocation(model)
-            candidate = copy.deepcopy(self.config)
-            candidate["models"].append(model)
-            validate(candidate)
-            if candidate["mode"] == "openvino":
-                ensure_mtp_export(model)
-            self.config["models"] = candidate["models"]
-            self._persist()
-            return model
+            return self._register_model(model)
+
+    def _register_model(self, model):
+        candidate = copy.deepcopy(self.config)
+        candidate['models'].append(model)
+        validate(candidate)
+        if candidate['mode'] == 'openvino':
+            ensure_mtp_export(model)
+        self._commit_config(candidate)
+        return model
 
     def remove(self, mid):
         with self.lock:
             if self.running or self._preparing:
                 raise ValueError("Wait for current jobs before removing a model")
-            if not any(m["id"] == mid for m in self.config["models"]):
+            if any(m["id"] == mid for m in self.config["models"]):
+                candidate = {**self.config, 'models': [m for m in self.config['models'] if m['id'] != mid]}
+                self._commit_config(candidate)
+            elif self.scheduler.states.get(mid) != 'cleanup-failed' or mid not in self.scheduler.resident:
                 raise ValueError("Unknown model")
-            self.scheduler.unload(mid, lambda *a, **kw: None)
-            self.config["models"] = [m for m in self.config["models"] if m["id"] != mid]
-            self._persist()
-            return {"ok": True, "files_deleted": False}
+            self.scheduler.preferred.pop(mid, None)
+            result = {"ok": True, "files_deleted": False}
+            try:
+                self.scheduler.unload(mid, lambda *a, **kw: None)
+            except Exception as exc:
+                logging.getLogger(__name__).exception('Worker cleanup failed after removing %s', mid)
+                result['warning'] = f'Model removed from the registry. Worker cleanup failed: {exc}. Restart the server or retry removal to finish cleanup.'
+            return result
 
     def _idle_loop(self):
         while not self.closed:
@@ -437,11 +536,20 @@ class Service:
         if action not in {"load", "unload"}:
             raise ValueError("Unknown model action")
         model = self.model(mid)
+        if action == "load":
+            self._check_image_runtime(model)
         job = self._new_job(None, mid, action, {"action": action})
         def run(cancel, emit):
             with self.scheduler.lease_models([model], cancel):
                 if action == "load":
-                    self.scheduler.ensure(model, cancel, emit)
+                    # A manual Load asks for residency without choosing an
+                    # image operation. Keep a currently resident edit pipeline.
+                    requested = model
+                    with self.scheduler.condition:
+                        record = self.scheduler.resident.get(mid)
+                        if record and model['pipeline'] == 'image':
+                            requested = {**model, '_image_operation': record[0].get('_image_operation', 'generate')}
+                    self.scheduler.ensure(requested, cancel, emit)
                 else:
                     self.scheduler.unload(mid, emit, reason='explicit unload request')
         return self._launch(job, run)
@@ -465,7 +573,7 @@ class Service:
             def emit(kind, **data):
                 reporter.event(kind, **data)
                 if kind in {"loading", "loaded", "unloading", "unloaded"}:
-                    job["phase"] = kind + " " + data.get("model", "")
+                    job["phase"] = data.get('message') or kind + " " + data.get("model", "")
                 self._placement_event(job, kind, data)
                 if kind == "progress":
                     job["progress"] = data
@@ -511,11 +619,10 @@ class Service:
             return copy.deepcopy(job)
 
     def image_parameters(self, model, body):
-        generation = {**model.get("generation", {}), **body}
+        generation = {**compatible_defaults(model), **body}
         width, height = validate_dimensions(model, generation)
-        steps, seed = int(generation.get("steps", 20)), int(generation.get("seed", -1))
-        if not 1 <= steps <= 100 or not -1 <= seed <= 2147483647:
-            raise ValueError("Invalid image steps or seed")
+        steps = image_integer('steps', generation.get('steps', 20))
+        seed = image_integer('seed', generation.get('seed', -1))
         # Resolve random seeds once, before persisting the accepted job. Polls,
         # reconnects and idempotent retries reuse this job and its actual seed.
         if seed == -1:
@@ -554,7 +661,7 @@ class Service:
         job.setdefault('placement_events', []).append({'kind': kind, **copy.deepcopy(data)})
         return True
 
-    def _image_worker(self, job, model, request, cancel, emit):
+    def _image_worker(self, job, model, request, cancel, emit, *, started, queue_ms):
         """Run one image operation, with one fresh-worker GPU resource retry.
 
         The caller holds the device lease, resolves the seed/enhancement once,
@@ -563,11 +670,19 @@ class Service:
         """
         output = Path(request['output_path'])
         recovery = None
+        load_seconds = 0.0
         try:
             for attempt in range(2):
                 if cancel.is_set():
                     raise Cancelled()
+                with self.scheduler.condition:
+                    previous_worker = self.scheduler.resident.get(model['id'])
+                load_started = time.monotonic()
                 worker = self.scheduler.ensure(model, cancel, emit)
+                reused = previous_worker is not None and worker is previous_worker[1]
+                if not reused:
+                    load_seconds += time.monotonic() - load_started
+
                 with self.scheduler.condition:
                     loaded = self.scheduler.resident.get(model['id'])
                     actual = loaded[0] if loaded else model
@@ -578,6 +693,7 @@ class Service:
                 emit('image_started', model=model['id'])
                 received_result = False
                 try:
+                    inference = {}
                     for item in worker.run(copy.deepcopy(request), cancel.remaining(self.config.get('request_timeout_seconds', 3600)), cancel):
                         if item['kind'] == 'progress':
                             job['progress'] = {'step': item['step'], 'steps': item['steps']}
@@ -585,7 +701,7 @@ class Service:
                         elif item['kind'] == 'result':
                             received_result = True
                             if item.get('inference'):
-                                job['image_inference'] = item['inference']
+                                inference = dict(item['inference'])
                 except NativeWorkerError as exc:
                     code = re.search(r'\b(CL_OUT_OF_RESOURCES|CL_MEM_OBJECT_ALLOCATION_FAILURE)\b', str(exc))
                     if attempt and code and gpu_worker:
@@ -609,6 +725,12 @@ class Service:
                     continue
                 if not output.is_file():
                     raise RuntimeError('Image worker returned no file')
+                inference['timings'] = {
+                    'denoising_ms': None, 'vae_decode_ms': None, **inference.get('timings', {}),
+                    'queue_ms': round(queue_ms, 3), 'worker_load_ms': round(load_seconds * 1000, 3),
+                    'worker_reused': reused, 'total_ms': round((time.monotonic() - started) * 1000, 3),
+                }
+                job['image_inference'] = inference
                 if recovery:
                     recovery['status'] = 'succeeded'
                     emit('image_recovered', model=model['id'], recovery=copy.deepcopy(recovery))
@@ -636,13 +758,19 @@ class Service:
         if not isinstance(prompt, str) or not 1 <= len(prompt.strip()) <= 8000:
             raise ValueError("Image prompt must contain 1–8000 characters")
         params = self.image_parameters(model, body)
+        fixed_size = body.get('image_size_explicit', 'width' in body or 'height' in body)
         notes = []
         if editing:
-            inputs, notes = prepare_image_edit(self.images, model, body, origin)
+            inputs, notes = prepare_image_edit(self.images, model, body, origin,
+                match_source_size=not fixed_size and not enhance,
+                check_runtime=lambda count: self._check_image_runtime(model, count))
             params.update(inputs)
             # Same registry alias, but a distinct native pipeline. Scheduler
             # comparison closes the old worker before loading the new mode.
-            model['_image_operation'] = 'edit'
+            model['_image_operation'] = worker_operation(model, inputs['input_images'])
+        else:
+            self._check_image_runtime(model)
+        accepted = time.monotonic()
         job = self._new_job(None, model["id"], prompt, params)
         if request_id is not None:
             job['id'] = request_id
@@ -659,6 +787,7 @@ class Service:
         def run(cancel, emit):
             models = [model] + ([enhancer] if enhancer else [])
             with self.scheduler.lease_models(models, cancel, restore=model.get('restore_text_after_image', False)) as previous:
+                queue_ms = (time.monotonic() - accepted) * 1000
                 # The scheduler snapshots residents and leases every device in
                 # their placement before any image displacement/restoration.
                 if enhancer and not any(set(placement.devices(m)) & set(placement.devices(enhancer)) for m in previous):
@@ -668,19 +797,20 @@ class Service:
                     effective_prompt, effective_params = prompt, params
                     if enhance:
                         effective_prompt, effective_params = enhance_image_prompt(self, job, model, enhancer, prompt, params,
-                            editing, body.get('image_size_explicit', False), cancel, emit)
+                            editing, fixed_size, cancel, emit)
                         job['request'].update(effective_params)
                     if cancel.is_set():
                         raise Cancelled()
                     ext = ".png"
                     output = self.store.directory / "artifacts" / (job["id"] + ext)
                     self._image_worker(job, model, {"action": "image_edit" if editing else "image", "prompt": effective_prompt,
-                        "output_path": str(output), **effective_params}, cancel, emit)
+                        "output_path": str(output), **effective_params}, cancel, emit, started=accepted, queue_ms=queue_ms)
                     artifact = {"url": "/artifacts/" + output.name, "name": output.name, "prompt": effective_prompt,
                                 "simulated": False, 'operation': job['operation'],
-                                **{key: value for key, value in effective_params.items() if key != 'input_images'}}
+                                **{key: value for key, value in effective_params.items() if key != 'input_images'},
+                                "model": model["id"], "model_name": model.get("name") or model["id"]}
                     if editing:
-                        artifact['source_image_sha256'] = params['input_images'][0]['sha256']
+                        artifact.update(source_hashes(params['input_images']))
                     if job.get('image_inference'):
                         artifact['inference'] = job['image_inference']
                     job["artifacts"].append(artifact)
@@ -709,7 +839,7 @@ class Service:
 
     def _inspect_context(self, body, origin=''):
         model = template_model(self.model(body["model"], "text-generation"), body)
-        budget = int(body.get("max_completion_tokens", body.get("max_tokens", model.get("generation", {}).get("max_tokens", DEFAULT_OUTPUT_TOKENS))))
+        budget = output_token_budget(model, body)
         if not 1 <= budget <= model["context_limit"]:
             raise ValueError("Invalid output token budget")
         if "messages" in body:
@@ -721,17 +851,22 @@ class Service:
             history.append({"role": "user", "content": draft})
         return self.tokens.prepare(model, history, budget, body.get("tools_enabled", True))["context"]
 
-    def submit(self, body, captured=False, background=True, retry_identity=None, request_id=None):
+    def submit(self, body, captured=False, background=True, retry_identity=None, request_id=None, *, new_history=None):
         with self.admission() as reservation:
-            return self._submit_reserved(body, reservation, captured, background, retry_identity, request_id)
+            sid = new_id() if new_history is not None else body["session_id"]
+            with self.lock:
+                if sid in self._preparing_sessions or any(job.get('session_id') == sid for job in self.active_jobs.values()):
+                    raise ValueError("This conversation already has an active job")
+                self._preparing_sessions.add(sid)
+            try:
+                return self._submit_reserved(body, reservation, captured, background, retry_identity, request_id, sid, new_history)
+            finally:
+                with self.lock:
+                    self._preparing_sessions.remove(sid)
 
-    def _submit_reserved(self, body, reservation, captured=False, background=True, retry_identity=None, request_id=None):
+    def _submit_reserved(self, body, reservation, captured, background, retry_identity, request_id, sid, new_history):
         compaction_enabled(self.config, body)
-        sid = body["session_id"]
-        history = self.store.messages(sid)
-        with self.lock:
-            if any(job.get('session_id') == sid for job in self.active_jobs.values()):
-                raise ValueError("This conversation already has an active job")
+        history = self.store.messages(sid) if new_history is None else new_history
         prompt = body.get("prompt")
         if not isinstance(prompt, str) or not 1 <= len(prompt.strip()) <= 500000:
             raise ValueError("Enter a prompt of 1–500000 characters")
@@ -745,7 +880,7 @@ class Service:
         enhance = enhancement_enabled(body)
         if enhance and image is None:
             raise ValueError('Prompt enhancement requires an enabled image tool')
-        budget = int(body.get("max_tokens", DEFAULT_OUTPUT_TOKENS))
+        budget = output_token_budget(llm, body)
         if not 1 <= budget <= int(llm["context_limit"]):
             raise ValueError("Invalid output token budget")
         image_params = self.image_parameters(image, body) if image else {}
@@ -779,14 +914,20 @@ class Service:
                    capture_sources(self.images, body.get('image_sources', []), history+[job['input_message']])) if image else []
         job['image_sources'] = sources
         if image:
-            job['tools'] = image_tools(image, sources, enhance)
+            job['tools'] = image_tools(image, sources, enhance, prompt)
         job['enhance_prompt'] = enhance
         job['image_size_explicit'] = body.get('image_size_explicit', 'width' in body or 'height' in body)
+        # Serialize external message history before taking the admission lock.
+        # Its transcript and the accepted job are committed together.
+        history_rows = None
+        if new_history is not None:
+            history_rows = []
+            for message in history:
+                reservation.signal.check()
+                history_rows.append((sid, json.dumps(message)))
         reservation.signal.check()
         with self.lock:
             self._check_admission()
-            if any(active.get('session_id') == sid for active in self.active_jobs.values()):
-                raise ValueError("This conversation already has an active job")
             cancelled = reservation.signal
             job['deadline_seconds'] = self.config.get('request_timeout_seconds', 1800)
             def target():
@@ -803,7 +944,7 @@ class Service:
             thread = threading.Thread(target=target, daemon=True)
             persisted = False
             try:
-                self.store.save_job(job, retry_identity=retry_identity)
+                self.store.save_job(job, retry_identity=retry_identity, new_history_rows=history_rows)
                 persisted = True
                 self.store.event(jid, "queued", message="Waiting for device")
             except IdempotencyConflict:
@@ -898,7 +1039,7 @@ class Service:
             else:
                 self.store.event(jid, kind, **data)
             if kind in {"loading", "unloading", "loaded", "unloaded"}:
-                job["phase"] = kind.capitalize() + " " + data.get("model", "")
+                job["phase"] = data.get('message') or kind.capitalize() + " " + data.get("model", "")
                 save()
             elif self._placement_event(job, kind, data):
                 save()
@@ -918,7 +1059,7 @@ class Service:
             active_model = llm['id']
             job.update(status='running', phase='Compacting context')
             save()
-            emit('compaction_started', input_tokens=prepared['context']['input_tokens'])
+            emit('compaction_started', phase=job['phase'], input_tokens=prepared['context']['input_tokens'])
             started = time.monotonic()
             worker = self.scheduler.ensure(llm, cancelled, emit)
             remaining -= time.monotonic() - started
@@ -972,7 +1113,7 @@ class Service:
             job.pop("timings", None)
             job.pop('sampling', None)
             save()
-            emit("context", **job["context"])
+            emit("context", phase=job["phase"], **job["context"])
             reporter.start_text(llm['id'], stage, job['context'])
             result = None
             for item in worker.run({"action": "text", "prepared": prepared, "tools_enabled": tools_enabled,
@@ -1005,7 +1146,7 @@ class Service:
                     if job["timings_per_token"] and item.get("timings") is not None:
                         job["timings"] = item["timings"]
                     reporter.text(job['context'], item.get('timings'), final=item['kind'] == 'result')
-                    emit("text", text=job["text"], context=job["context"], stage=stage,
+                    emit("text", text=job["text"], context=job["context"], stage=stage, phase=job["phase"],
                          content=job["content"], reasoning_content=job["reasoning_content"],
                          thinking_open=job["thinking_open"], final=item["kind"] == "result",
                          **({"timings": job.get("timings")} if job["timings_per_token"] else {}))
@@ -1020,7 +1161,14 @@ class Service:
                                                    job["context"]["generated_tokens"] >= budget)
             if job["timings_per_token"]:
                 job.setdefault("timing_passes", []).append({"stage": stage, "timings": job.get("timings")})
-            usage = job.setdefault("usage", {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0})
+            usage = job.setdefault("usage", {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0,
+                                             "prompt_tokens_details": {"cached_tokens": 0}})
+            # The total covers every counted pass. A missing measurement in
+            # any one pass makes the request-wide cache count unknown.
+            if result.get("cached_tokens") is None:
+                usage.pop("prompt_tokens_details", None)
+            elif "prompt_tokens_details" in usage:
+                usage["prompt_tokens_details"]["cached_tokens"] += result["cached_tokens"]
             usage["prompt_tokens"] += job["context"]["input_tokens"]
             usage["completion_tokens"] += job["context"]["generated_tokens"]
             usage["total_tokens"] = usage["prompt_tokens"] + usage["completion_tokens"]
@@ -1049,6 +1197,9 @@ class Service:
             models = [llm] + ([image] if image else [])
             with self.scheduler.lease_models(models, cancelled):
                 try:
+                    job.update(status="running", phase="Preparing conversation")
+                    save()
+                    emit("device_acquired", phase=job["phase"])
                     history = history + [job.get("input_message", {"role": "user", "content": job["prompt"]})]
                     input_message = history[-1]
                     history, prepared = prepare_context(history, tools=job.get('tools'), initial=initial_prepared)
@@ -1090,7 +1241,7 @@ class Service:
                                 retry_model.setdefault("template_context", {})["enable_thinking"] = False
                                 retry_history = copy.deepcopy(history)
                                 instruction = ("Your previous response reached the output limit before it was complete. "
-                                               "Reply concisely. For a new image call generate_image; to change an available image call edit_image with its image_id. Use one short complete prompt "
+                                               "Reply concisely. For a new image call generate_image; to edit, call edit_image with the source IDs from its schema. Use one short complete prompt "
                                                "using the tool format above. Otherwise answer normally. Do not include a preamble.")
                                 if retry_history and retry_history[0]["role"] == "system":
                                     retry_history[0]["content"] += "\n\n" + instruction
@@ -1116,18 +1267,20 @@ class Service:
                         save()
                         result_body = None
                         try:
+                            tool_started = time.monotonic()
                             image_model = copy.deepcopy(image)
                             params = copy.deepcopy(job['image_request'])
+                            effective_prompt = tool['prompt']
                             if editing:
-                                source = next((s for s in job['image_sources'] if s['id'] == tool['image_id']), None)
-                                if source is None:
-                                    raise ValueError('edit_image selected an unknown image_id; no image was generated')
-                                info = self.images.describe(source['ref'])
-                                inputs, notes = prepare_image_edit(self.images, image_model, {'image': Path(info['path']).read_bytes()})
+                                selected, effective_prompt = edit_selection(job['image_sources'],
+                                    [tool['image_id'], *tool.get('reference_image_ids', [])], job['prompt'],
+                                    effective_prompt, edit_capabilities(image_model)['max_input_images'])
+                                inputs, notes = prepare_image_edit(self.images, image_model, {'image': selected, 'size': 'auto'}, captured=True,
+                                    match_source_size=not job['image_size_explicit'] and not job['enhance_prompt'])
                                 params.update(inputs)
                                 job['parameter_notes'] = notes
-                                image_model['_image_operation'] = 'edit'
-                            effective_prompt = tool['prompt']
+                                image_model['_image_operation'] = worker_operation(image_model, inputs['input_images'])
+                            self._check_image_runtime(image_model, len(params.get('input_images', [])))
                             if job['enhance_prompt']:
                                 effective_prompt, params = enhance_image_prompt(self, job, image_model, llm, effective_prompt,
                                     params, editing, job['image_size_explicit'], cancelled, emit)
@@ -1140,12 +1293,13 @@ class Service:
                             filename = jid + ext
                             output = self.store.directory / "artifacts" / filename
                             self._image_worker(job, image_model, {"action": "image_edit" if editing else "image", "prompt": effective_prompt,
-                                "output_path": str(output), **params}, cancelled, emit)
+                                "output_path": str(output), **params}, cancelled, emit, started=tool_started, queue_ms=0.0)
                             artifact = {"url": "/artifacts/" + filename, "name": filename, "prompt": effective_prompt,
                                         "simulated": False, 'operation': 'edit' if editing else 'generate',
-                                        **{k: v for k, v in params.items() if k != 'input_images'}}
+                                        **{k: v for k, v in params.items() if k != 'input_images'},
+                                        "model": image_model["id"], "model_name": image_model.get("name") or image_model["id"]}
                             if editing:
-                                artifact['source_image_sha256'] = params['input_images'][0]['sha256']
+                                artifact.update(source_hashes(params['input_images']))
                             if job.get('image_inference'):
                                 artifact['inference'] = job['image_inference']
                             job["artifacts"].append(artifact)
@@ -1153,6 +1307,10 @@ class Service:
                             emit("artifact", artifact=artifact)
                             result_body = {"ok": True, "image_url": artifact["url"], "simulated": artifact["simulated"],
                                            "note": "Image saved. Its pixels were not passed to the LLM."}
+                            if editing:
+                                result_body.update(reference_count=len(artifact['source_images_sha256']),
+                                    visual_verification='not_performed',
+                                    note='The edit is saved. Report completion only. The output pixels and product identity have not been verified.')
                         except BaseException as exc:
                             result_body = {"ok": False, "error": str(exc) or type(exc).__name__}
                             raise
@@ -1163,14 +1321,15 @@ class Service:
                                 history.append(message)
                                 self.store.append(job["session_id"], message)
                             # Managed tools must resume this LLM immediately.
-                            keep_image = self.scheduler.retain_image(image, [llm])
-                            if cancelled.cancelled or cancelled.expired or not result_body or not result_body.get('ok') or not keep_image:
-                                reason = ('image job stopped or failed' if cancelled.cancelled or cancelled.expired or not result_body or not result_body.get('ok') else
-                                          'image retention disabled' if image.get('keep_image_model_loaded') is False else
-                                          'automatic image retention: required models do not fit together on the device')
-                                self.scheduler.unload(image["id"], emit, reason=reason)
-                            else:
-                                self.scheduler.last_used[image['id']] = time.monotonic()
+                            if active_model == image['id']:
+                                keep_image = self.scheduler.retain_image(image, [llm])
+                                if cancelled.cancelled or cancelled.expired or not result_body or not result_body.get('ok') or not keep_image:
+                                    reason = ('image job stopped or failed' if cancelled.cancelled or cancelled.expired or not result_body or not result_body.get('ok') else
+                                              'image retention disabled' if image.get('keep_image_model_loaded') is False else
+                                              'automatic image retention: required models do not fit together on the device')
+                                    self.scheduler.unload(image["id"], emit, reason=reason)
+                                else:
+                                    self.scheduler.last_used[image['id']] = time.monotonic()
                         reused = self.scheduler.is_loaded(llm)
                         emit('resuming' if reused else 'restoring', model=llm['id'], worker_reused=reused,
                              **({} if reused else {'cache_preserved': False}))
@@ -1183,7 +1342,7 @@ class Service:
                     # Rejected model output is a request failure, not a native
                     # worker failure. Client tools are never executed here; a
                     # corrected request can reuse the completed text worker.
-                    validation_error = isinstance(exc, (ToolCallError, ResponseFormatError, CompactionError))
+                    validation_error = isinstance(exc, (ToolCallError, ResponseFormatError, CompactionError, QwenRuntimeRequired))
                     if validation_error:
                         job['error_code'] = exc.code
                     retain = (validation_error and text_completed and active_model == llm['id']
@@ -1223,6 +1382,7 @@ class Service:
                 event.set()
             for event in self._preparation_signals:
                 event.set()
+        self.mcp.close()
         self.downloads.close()
         finish_by = time.monotonic() + 10
         for _, thread in running:

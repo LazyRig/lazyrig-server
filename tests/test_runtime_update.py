@@ -1,6 +1,5 @@
 """Runtime lifecycle tests; no real package is installed or downloaded."""
 from contextlib import ExitStack
-import io
 import json
 import os
 from pathlib import Path
@@ -26,6 +25,7 @@ import test_http
 CURRENT = {'openvino': '2026.4.0', 'openvino-genai': '2026.4.0.0',
            'openvino-tokenizers': '2026.4.0.0'}
 TAG = Tag('cp313', 'cp313', 'win_amd64')
+NIGHTLY_2027 = '2027.0.0.0.dev20261118'
 
 
 def release(version, **overrides):
@@ -129,10 +129,82 @@ main()
 
 
 class SelectionTests(unittest.TestCase):
+    def test_qwen_reference_gate_uses_only_the_matched_server_wheels(self):
+        cases = [
+            ('2026.4.1.0', '2026.4.1.0', False, False),
+            (update.QWEN_SINGLE_MINIMUM, update.QWEN_SINGLE_MINIMUM, True, False),
+            ('2026.5.1.0.dev20261115', '2026.5.1.0.dev20261115', True, False),
+            (update.QWEN_MULTI_MINIMUM, update.QWEN_MULTI_MINIMUM, True, True),
+            (NIGHTLY_2027, NIGHTLY_2027, True, True),
+            ('2026.5.1.0', '2026.5.1.0', True, True),
+            ('2026.5.1.0', '2026.4.1.0', False, False),
+        ]
+        for genai, tokens, single, multi in cases:
+            with self.subTest(genai=genai, tokens=tokens):
+                versions = {'openvino':genai.replace('.0.dev', '.dev'), 'openvino-genai':genai, 'openvino-tokenizers':tokens}
+                profile = update.qwen_profile_status(versions)
+                self.assertEqual(profile['ready'], multi)
+                self.assertEqual(profile['single_image_ready'], single)
+                self.assertEqual(profile['installed'], versions)
+                if not multi:
+                    self.assertIn(update.QWEN_MULTI_MINIMUM, profile['message'])
+                    self.assertIn('Allow nightly builds', profile['message'])
+
+    def test_nightly_needs_three_matching_non_yanked_windows_wheels_within_range(self):
+        compatible = '2026.5.1.0.dev20261116'
+        def index(name):
+            package = name.replace('-', '_')
+            tag = 'py3-none-win_amd64' if name == 'openvino-tokenizers' else 'cp313-cp313-win_amd64'
+            matched = compatible.replace('.0.dev', '.dev') if name == 'openvino' else compatible
+            rows = [(matched, tag, ''), ('2027.0.0.dev1', tag, ''),
+                    ('2026.5.2.dev1', tag if name != 'openvino-tokenizers' else 'py3-none-manylinux_2_28_x86_64', ''),
+                    ('2026.5.3.dev1', tag, 'data-yanked' if name == 'openvino' else ''),
+                    ('2026.5.4.dev1', tag, 'data-requires-python="&gt;=3.14"')]
+            return ''.join(f'<a href="/wheels/{package}-{v}-{t}.whl" {attrs}>wheel</a>' for v,t,attrs in rows)
+        with patch.object(update, 'fetch_nightly_wheels', side_effect=index):
+            self.assertEqual(update.compatible_nightlies(SpecifierSet('>=2026.4,<2027'),
+                {TAG, Tag('py3','none','win_amd64')}, '3.13.9'), [compatible])
+
+    def test_shipped_range_offers_matched_2027_nightly_only_with_opt_in(self):
+        stable = '2026.4.1.0'
+        wheels = {
+            'openvino': 'openvino-2027.0.0.dev20261118-23931-cp313-cp313-win_amd64.whl',
+            'openvino-genai': f'openvino_genai-{NIGHTLY_2027}-2913-cp313-cp313-win_amd64.whl',
+            'openvino-tokenizers': f'openvino_tokenizers-{NIGHTLY_2027}-py3-none-win_amd64.whl',
+        }
+        with patch.object(update, 'fetch_releases', return_value={'releases': {stable: release(stable)}}), \
+             patch.object(update, 'fetch_nightly_wheels', side_effect=lambda name: f'<a href="{wheels[name]}">wheel</a>') as nightly, \
+             patch.object(update._packaging_api(), 'sys_tags', return_value=[TAG, Tag('py3', 'none', 'win_amd64')]), \
+             patch.object(update, 'installed_versions', return_value=CURRENT), \
+             patch.object(update, 'managed_environment', return_value=True), \
+             patch.object(update, 'custom_runtime', return_value=False):
+            self.assertEqual(update.check_update()['target'], stable)
+            nightly.assert_not_called()
+            opted_in = update.check_update(allow_nightly=True)
+            self.assertEqual(opted_in['target'], NIGHTLY_2027)
+            self.assertEqual(opted_in['target_channel'], 'nightly')
+            self.assertTrue(opted_in['can_update'])
+            wheels['openvino-tokenizers'] = ''
+            incomplete = update.check_update(allow_nightly=True)
+            self.assertEqual(incomplete['target'], stable)
+            self.assertIsNone(incomplete['compatible_nightly'])
+
+    def test_official_direct_nightly_wheel_can_be_updated(self):
+        version = '2026.5.1.dev20261116'
+        def dist(name):
+            basename = name.replace('-', '_')+'-'+version+'-cp313-cp313-win_amd64.whl'
+            url = f'https://storage.openvinotoolkit.org/wheels/nightly/{name}/{basename}'
+            return SimpleNamespace(read_text=lambda file: json.dumps({'archive_info': {}, 'url': url}), version=version)
+        with patch.object(update.metadata, 'distribution', side_effect=dist):
+            self.assertFalse(update.custom_runtime())
+        local = SimpleNamespace(read_text=lambda file: json.dumps({'url': 'file:///local.whl', 'archive_info': {}}))
+        with patch.object(update.metadata, 'distribution', return_value=local):
+            self.assertTrue(update.custom_runtime())
+
     def test_stable_non_yanked_platform_python_and_application_range(self):
         data = {'releases': {
             '2026.4.0.0': release('2026.4.0.0'),
-            '2026.4.1.0': release('2026.4.1.0'),
+            '2026.4.1.0': release('2026.4.1.0', requires_python='invalid') + release('2026.4.1.0'),
             '2026.4.2.0': release('2026.4.2.0', yanked=True),
             '2026.5.0.0.dev1': release('2026.5.0.0.dev1'),
             '2026.5.0.0rc1': release('2026.5.0.0rc1'),
@@ -140,8 +212,8 @@ class SelectionTests(unittest.TestCase):
             '2026.6.0.0': release('2026.6.0.0', filename='openvino_genai-2026.6.0.0-cp313-cp313-manylinux_2_28_x86_64.whl'),
             '2027.0.0.0': release('2027.0.0.0'),
         }}
-        self.assertEqual(update.select_release(data, SpecifierSet('>=2026.4,<2027'), {TAG}, '3.13.9'),
-                         ('2027.0.0.0', '2026.4.1.0'))
+        self.assertEqual(update.compatible_releases(data, SpecifierSet('>=2026.4,<2027'), {TAG}, '3.13.9'),
+                         ('2027.0.0.0', ['2026.4.1.0', '2026.4.0.0']))
 
     def check(self, current=None, target='2026.4.1.0', managed=True, custom=False):
         with patch.object(update, 'installed_versions', return_value=current or CURRENT), \
@@ -149,7 +221,7 @@ class SelectionTests(unittest.TestCase):
              patch.object(update, 'custom_runtime', return_value=custom), \
              patch.object(update, 'runtime_requirement', return_value=SpecifierSet('>=2026.4,<2027')), \
              patch.object(update, 'fetch_releases', return_value={}), \
-             patch.object(update, 'select_release', return_value=('2026.4.1.0', target)):
+             patch.object(update, 'compatible_releases', return_value=('2026.4.1.0', [target] if target else [])):
             return update.check_update()
 
     def test_new_stable_available(self):
@@ -157,7 +229,7 @@ class SelectionTests(unittest.TestCase):
 
     def test_existing_or_newer_version_never_downgraded(self):
         self.assertFalse(self.check(target='2026.4.0.0')['available'])
-        self.assertIn('not be downgraded', self.check(target='2026.3.0.0')['message'])
+        self.assertFalse(self.check(target='2026.3.0.0')['can_update'])
 
     def test_nightly_custom_missing_and_unmanaged_environments_are_preserved(self):
         cases = [dict(current={**CURRENT, 'openvino': '2026.5.0.dev1'}),
@@ -187,18 +259,13 @@ class SelectionTests(unittest.TestCase):
 
 
 class InstallTests(unittest.TestCase):
-    def run_install(self, fail_at=None):
-        calls = []
-        def run(command, log, timeout=1800):
-            calls.append(command)
-            if fail_at == len(calls):
-                raise subprocess.CalledProcessError(1, command)
-        with patch.object(update, 'installed_versions', return_value=CURRENT), \
-             patch.object(update, 'custom_runtime', return_value=False), \
-             patch.object(update, 'constraints_text', return_value=''), \
-             patch.object(update, 'run_command', side_effect=run):
-            result = update.install_runtime('2026.4.1.0', io.StringIO())
-        return result, calls
+    def run_install(self, fail_at=None, target='2026.4.1.0', allow_nightly=False):
+        from test_runtime_switch_install import SimulatedInstaller
+        with tempfile.TemporaryDirectory() as directory:
+            simulation = SimulatedInstaller(directory, CURRENT)
+            simulation.fail_at = fail_at
+            result = simulation.install(target, allow_nightly=allow_nightly)
+            return result, simulation.calls
 
     def test_stage_both_versions_then_install_and_verify(self):
         result, calls = self.run_install()
@@ -209,6 +276,17 @@ class InstallTests(unittest.TestCase):
         self.assertIn('--no-index', calls[2])
         self.assertIn('check', calls[3])
         self.assertIn('lazyrig.probe', calls[4])
+
+    def test_2027_install_requires_opt_in_and_stages_all_three_pins(self):
+        with self.assertRaisesRegex(ValueError, 'update channel'):
+            self.run_install(target=NIGHTLY_2027)
+        result, calls = self.run_install(target=NIGHTLY_2027, allow_nightly=True)
+        self.assertEqual(result[0], 'succeeded')
+        staged = next(call for call in calls if update.NIGHTLY_INDEX in call)
+        installed = next(call for call in calls if 'install' in call)
+        for name in update.PACKAGES:
+            self.assertIn(f'{name}=={NIGHTLY_2027}', staged)
+            self.assertIn(f'{name}=={NIGHTLY_2027}', installed)
 
     def test_install_and_verification_failure_restore_previous_runtime(self):
         for failure in (3, 4, 5):
@@ -290,6 +368,33 @@ class LifecycleTests(unittest.TestCase):
         self.stack.enter_context(patch.object(update, 'installed_versions', return_value=CURRENT))
         self.launch = self.stack.enter_context(patch.object(update, 'launch_helper'))
 
+    def test_channel_change_invalidates_pending_check_and_survives_restart(self):
+        pending = threading.Event()
+        entered = threading.Event()
+        def check(root, allow_nightly=False):
+            if not allow_nightly:
+                entered.set()
+                pending.wait(3)
+            return {**ready(), 'target_channel': 'nightly' if allow_nightly else 'stable'}
+        with patch.object(update, 'check_update', side_effect=check):
+            obsolete = self.updater.check(False)['check_id']
+            self.assertTrue(entered.wait(2))
+            selected = self.updater.check(True)['check_id']
+            pending.set()
+            self.assertNotEqual(selected, obsolete)
+            for _ in range(100):
+                if self.updater.snapshot()['status'] == 'ready':
+                    break
+                time.sleep(.01)
+            self.assertEqual(self.updater.snapshot()['target_channel'], 'nightly')
+            self.assertTrue(update.nightly_preference(self.directory.name))
+            with self.assertRaises(ValueError):
+                self.updater.apply(obsolete)
+            self.updater.apply(selected)
+            plan = json.loads(self.launch.call_args.args[0].read_text())
+            self.assertIs(plan['allow_nightly'], True)
+            self.assertTrue(update.RuntimeUpdater(self.service, self.directory.name).allow_nightly)
+
     def test_busy_context_jobs_and_imports_block_update(self):
         for attribute, value in [('runtime_requests', 1), ('running', {'job': 1})]:
             old = getattr(self.service, attribute)
@@ -311,6 +416,20 @@ class LifecycleTests(unittest.TestCase):
         self.launch.assert_not_called()
         self.assertFalse(self.service.runtime_maintenance)
         self.assertFalse((Path(self.directory.name) / '.runtime').exists())
+
+    def test_asynchronous_mcp_call_blocks_update_after_receipt(self):
+        from lazyrig.mcp_host import MCPHost
+        self.service.mcp = MCPHost(self.directory.name)
+        self.addCleanup(self.service.mcp.close)
+        self.service.mcp._records['a' * 32] = {'id': 'a' * 32, 'status': 'running'}
+        self.assertEqual(self.service.runtime_requests, 0)
+        with self.assertRaisesRegex(ValueError, 'MCP tool calls'):
+            self.updater.apply('abc123')
+        self.launch.assert_not_called()
+        self.assertFalse(self.service.runtime_maintenance)
+        self.service.mcp._records['a' * 32]['status'] = 'completed'
+        self.updater.apply('abc123')
+        self.launch.assert_called_once()
 
     def test_expired_wrong_or_changed_check_cannot_install(self):
         with self.assertRaises(ValueError):
@@ -373,9 +492,19 @@ class UpdateHTTPTests(unittest.TestCase):
         self.assertIn('Optional parser unavailable', result['message'])
         self.assertTrue(self.json('/api/health')['ok'])
 
+    def test_older_dashboard_prepare_action_only_returns_main_runtime_requirement(self):
+        required = update.QWEN_MULTI_MINIMUM
+        status = {'ready': False, 'message': f'Minimum OpenVINO GenAI build: {required}. Enable Allow nightly builds.'}
+        with patch.object(self.service.runtime_updater, 'qwen_status', return_value=status), patch.object(update, 'prepare_qwen_export_tools') as install:
+            with self.assertRaises(urllib.error.HTTPError) as failure:
+                self.json('/api/runtime/qwen/prepare', {})
+            self.assertEqual(failure.exception.code, 412)
+            self.assertEqual(json.load(failure.exception)['error']['code'], 'qwen_runtime_required')
+            install.assert_not_called()
+
     def test_runtime_routes_require_api_key_and_admin_origin(self):
         self.service.config['api_key'] = 'test-key'
-        for path, body in [('/api/runtime/update', None), ('/api/runtime/check', {}),
+        for path, body in [('/api/runtime/update', None), ('/api/runtime/check', {}), ('/api/runtime/qwen/prepare', {}),
                            ('/api/runtime/update', {'check_id': 'x'})]:
             with self.assertRaises(urllib.error.HTTPError) as error:
                 self.request(path, body)

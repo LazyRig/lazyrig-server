@@ -67,7 +67,7 @@ def main():
                 page.goto(origin)
                 expect(page.locator('#connection')).to_have_text('Server online')
                 page.locator('nav [data-view="chat"]').click()
-                page.locator('#chat-history-toggle').click()
+                expect(page.locator('#chat-history')).to_be_visible()
                 expect(page.locator('[data-thread="alpha"]')).to_have_attribute('aria-current', 'true')
                 page.evaluate('''() => {
                     window.navigationWrites=[];
@@ -110,7 +110,7 @@ def main():
                 page.reload()
                 expect(page.locator('#connection')).to_have_text('Server online')
                 page.locator('nav [data-view="chat"]').click()
-                page.locator('#chat-history-toggle').click()
+                expect(page.locator('#chat-history')).to_be_visible()
                 page.locator('[data-thread="alpha"]').click()
                 expect(page.locator('#chat-prompt')).to_have_value('Keep this unsent draft')
                 expect(page.locator('#chat-options [name="temperature"]')).to_have_value('0.7')

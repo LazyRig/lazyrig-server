@@ -1,5 +1,8 @@
-"""HF URL -> inspect, download, optionally convert, publish, register."""
+"""Import a local model folder, Hugging Face repository or exported-model ZIP."""
+import copy
+import heapq
 import json
+import logging
 import re
 import shutil
 import stat
@@ -11,11 +14,66 @@ import zipfile
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote, unquote, urlparse
 from .catalog import inspect_export
+from .diffusion_settings import export_provenance, qwen_sample_sigmas
+from .export_activity import ExportStalled
+from .local_model_source import LocalModelSource
 from .storage import new_id
 from .worker import Cancelled
 from . import conversion, __version__
 
 TERMINAL = {"completed", "failed", "cancelled", "interrupted"}
+HISTORY_PAGE_SIZE = 20
+SUMMARY_FIELDS = ("id", "destination", "created", "finished_at", "phase_started_at", "status",
+                  "bytes", "total_bytes", "file", "files_done", "files_total", "profile", "precision",
+                  "converted", "ratio", "model_id", "error", "error_code", "registration_error",
+                  "cleanup_error", "retry", "compression_pass_finished", "last_log_at", "converter_activity")
+
+
+def _history_order(job):
+    return (job.get("finished_at") or job["created"], job["id"])
+
+
+def _source_reference(source):
+    """Keep fetch-only URL credentials out of import history and exported metadata."""
+    url = source.strip().strip('"')
+    if not url.lower().startswith(("http://", "https://")):
+        return source
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return "(invalid source URL)"
+    return parsed._replace(netloc=parsed.netloc.rsplit("@", 1)[-1], query="", fragment="").geturl()
+
+
+def _provenance(job, root, checkpoint, report, source_index, documents):
+    # The latest transfer and the origin of the weights can be different.
+    prior = {} if job["converted"] else export_provenance(root)
+    source = prior.get("source")
+    has_origin = isinstance(source, str) and bool(source.strip())
+    origin = {"source": _source_reference(source) if has_origin else job["source"],
+              "revision": None if has_origin else job.get("revision"),
+              "converted": job["converted"] or prior.get("converted") is True,
+              "precision": job["precision"] if job["converted"] else "original",
+              "runtime_profile": report["runtime_profile"],
+              "import": {"job_id": job["id"], "source": job["source"], "revision": job.get("revision")}}
+    if isinstance(prior.get("revision"), str):
+        origin["revision"] = prior["revision"]
+    if prior.get("precision") in ("int4", "int8", "fp16", "original"):
+        origin["precision"] = prior["precision"]
+    ratio = job.get("ratio") if job["converted"] else prior.get("ratio")
+    if type(ratio) in (int, float) and 0 < ratio <= 1 and origin["precision"] in ("int4", "original"):
+        origin["ratio"] = ratio
+    if report.get("architecture") == "Flux2KleinPipeline":
+        distilled = source_index.get("is_distilled") if job["converted"] else prior.get("source_is_distilled")
+        if type(distilled) is bool:
+            origin["source_is_distilled"] = distilled
+    if report["runtime_profile"] == "qwen-image-21":
+        sigmas = qwen_sample_sigmas(checkpoint)
+        if sigmas:
+            origin["source_sample_sigmas"] = sigmas
+    if documents:
+        origin["source_documents"] = documents
+    return origin
 
 def source_document(name):
     """Recognize common upstream notices and model cards; do not infer a license."""
@@ -55,10 +113,15 @@ def hf_files(manifest, subfolder):
     markers = {"openvino_model.xml", "openvino_language_model.xml", "transformer/openvino_model.xml", "unet/openvino_model.xml"}
     exported = bool(names & markers)
     if not exported:
-        roots = {n.rsplit("/", 1)[0] for n in names if n.endswith(("/openvino_model.xml", "/openvino_language_model.xml"))}
-        roots = {r.rsplit("/", 1)[0] if r.endswith(("/unet", "/transformer")) else r for r in roots if r not in {"unet", "transformer"}}
+        ir_folders = {PurePosixPath(n).parent for n in names
+                      if n.endswith(("/openvino_model.xml", "/openvino_language_model.xml"))}
+        # A diffusion pipeline stores a separate IR in each component directory.
+        # Its model index identifies which components belong to the same export.
+        image_roots = {p.parent for p in ir_folders if p.name in {"transformer", "unet"}
+                       and (p.parent / "model_index.json").as_posix() in names}
+        roots = image_roots | {p for p in ir_folders if not any(root in image_roots for root in p.parents)}
         if len(roots) == 1:
-            prefix += next(iter(roots)) + "/"
+            prefix += next(iter(roots)).as_posix() + "/"
             siblings = [f for f in siblings if f["rfilename"].startswith(prefix)]
             exported = True
     extensions = {".xml", ".bin", ".json", ".jinja", ".txt", ".model", ".tiktoken", ".vocab", ".merges"}
@@ -88,7 +151,38 @@ def safe_member(name):
         raise ValueError("Unsafe archive path: " + name)
     return p
 
+def validate_source_shards(folder):
+    """Check the standard weight indices before starting the offline exporter."""
+    for index in folder.rglob("*.safetensors.index.json"):
+        if index.name not in {"model.safetensors.index.json", "diffusion_pytorch_model.safetensors.index.json"}:
+            continue
+        data = json.loads(index.read_text(encoding="utf-8"))
+        weights = data.get("weight_map") if isinstance(data, dict) else None
+        if not isinstance(weights, dict) or not weights or not all(isinstance(v, str) for v in weights.values()):
+            raise ValueError(f"Invalid weight map in {index.relative_to(folder)}")
+        for shard in set(weights.values()):
+            path = safe_member(shard)
+            if path.suffix != ".safetensors" or not (index.parent / path).is_file():
+                raise ValueError(f"Missing Safetensors shard {shard} listed in {index.relative_to(folder)}")
+
 def source_spec(url, revision="main", subfolder=""):
+    if not isinstance(url, str) or not url.strip():
+        raise ValueError("Enter a model URL or a folder path on the server")
+    url = url.strip()
+    if len(url) >= 2 and url[0] == url[-1] == '"':
+        url = url[1:-1]
+    if not isinstance(subfolder, str):
+        raise ValueError("Model subfolder must be a relative folder name")
+    if not url.lower().startswith(("http://", "https://")):
+        path = Path(url).expanduser()
+        if not path.is_absolute():
+            raise ValueError("Enter an HTTP(S) URL or an absolute model folder path on the server")
+        if not path.is_dir():
+            raise ValueError("Source folder does not exist on the server. Choose the downloaded model folder.")
+        subfolder = subfolder.replace("\\", "/")
+        if subfolder:
+            safe_member(subfolder)
+        return {"kind": "local", "path": path.resolve(), "subfolder": subfolder.rstrip("/")}
     u = urlparse(url)
     if u.scheme not in {"https", "http"} or not u.hostname or u.username or u.password:
         raise ValueError("Provide an HTTP(S) URL without embedded credentials")
@@ -103,7 +197,7 @@ def source_spec(url, revision="main", subfolder=""):
             subfolder = "/".join(parts[4:])
         if subfolder:
             safe_member(subfolder)
-        return {"kind": "huggingface", "repo": "/".join(parts[:2]), "revision": revision, "subfolder": subfolder.strip("/")}
+        return {"kind": "huggingface", "url": url, "repo": "/".join(parts[:2]), "revision": revision, "subfolder": subfolder.strip("/")}
     return {"kind": "zip", "url": url}
 
 def extract_zip(archive, destination, max_bytes, cancel=None):
@@ -134,34 +228,152 @@ class DownloadManager:
         self.service = service
         self.lock = threading.RLock()
         self.jobs, self.running = {}, {}
+        self._storage_errors = {}
+        self._active_ids = set()
+        self._recent_ids = None
         self.path = service.store.directory / "downloads.json"
         if self.path.exists():
-            self.jobs = json.loads(self.path.read_text())
-            for j in self.jobs.values():
-                if j["status"] not in {"completed", "failed", "cancelled", "interrupted"}:
-                    j.update(status="interrupted", error="Server restarted; submit again to a new or empty destination.")
+            self.jobs = json.loads(self.path.read_text(encoding="utf-8"))
+            changed = []
+            for job in self.jobs.values():
+                source = job.get("source")
+                reference = _source_reference(source) if isinstance(source, str) else source
+                if job["status"] not in TERMINAL:
+                    self._recover(job)
+                elif reference == source:
+                    continue
+                if reference != source:
+                    job["source"] = reference
+                changed.append(job)
+            if changed:
+                try:
+                    self._write_history(self.jobs)
+                except OSError as exc:
+                    for job in changed:
+                        self._record_write_error(job, exc)
+
+    def _recover(self, job):
+        # Only a marker published in the same rename as this export proves ownership.
+        dest = Path(job["destination"])
+        marker_file = dest / "lazyrig-export.json"
+        marker = {} if dest.is_symlink() or marker_file.is_symlink() else export_provenance(dest).get("import", {})
+        if isinstance(marker, dict) and marker.get("job_id") == job["id"]:
+            try:
+                report = inspect_export(dest)
+            except (ValueError, OSError, TypeError, AttributeError) as exc:
+                job.update(status="interrupted", error=f"Published export could not be validated after restart: {exc}")
+            else:
+                job.update(status="completed", inspection=report, file="", error=None)
+                registration = job.get("registration")
+                if registration:
+                    alias = registration["id"]
+                    if any(m["id"] == alias and Path(m["path"]) == dest for m in self.service.config["models"]):
+                        job["model_id"] = alias
+                    else:
+                        job["registration_error"] = "Model saved before restart. Use Register saved model to finish registration."
+        else:
+            job.update(status="interrupted", error="Server restarted before publication could be verified. Check the destination before retrying.")
+        job["finished_at"] = time.time()
+
+    def _write_history(self, jobs):
+        temp = self.path.with_suffix(".tmp")
+        temp.write_text(json.dumps(jobs, indent=2), encoding="utf-8")
+        temp.replace(self.path)
+        self._storage_errors.clear()
+
+    def _record_write_error(self, job, exc):
+        message = f"Could not save import history: {exc}"
+        self._storage_errors[job["id"]] = message
+        logging.getLogger(__name__).warning("Import %s: %s", job["id"], message)
+
+    def _publish_row(self, row):
+        jid = row["id"]
+        previous = self.jobs.get(jid)
+        if row["status"] in TERMINAL:
+            self._active_ids.discard(jid)
+            if not previous or previous["status"] not in TERMINAL or _history_order(previous) != _history_order(row):
+                self._recent_ids = None
+        else:
+            self._active_ids.add(jid)
+            if previous and previous["status"] in TERMINAL:
+                self._recent_ids = None
+        self.jobs[jid] = row
 
     def save(self, job):
         with self.lock:
-            self.jobs[job["id"]] = job
-            temp = self.path.with_suffix(".tmp")
-            temp.write_text(json.dumps(self.jobs, indent=2))
-            temp.replace(self.path)
+            row = copy.deepcopy(job)
+            self._write_history({**self.jobs, row["id"]: row})
+            self._publish_row(row)
+
+    def _finish(self, job):
+        with self.lock:
+            try:
+                self.save(job)
+            except OSError as exc:
+                self._publish_row(copy.deepcopy(job))
+                self._record_write_error(job, exc)
+            finally:
+                self.running.pop(job["id"], None)
+
+    def _view(self, job, compact, now):
+        if compact:
+            row = {key: copy.deepcopy(job[key]) for key in SUMMARY_FIELDS if key in job}
+            row["has_log"] = bool(job.get("log"))
+        else:
+            row = copy.deepcopy(job)
+        if job["id"] in self._storage_errors:
+            row["storage_error"] = self._storage_errors[job["id"]]
+        if job["status"] not in TERMINAL:
+            row["status_as_of"] = now
+        return row
 
     def snapshot(self):
         with self.lock:
-            return json.loads(json.dumps(sorted(self.jobs.values(), key=lambda j: j["created"], reverse=True)))
+            now = time.time()
+            return [self._view(j, False, now) for j in sorted(self.jobs.values(), key=lambda j: j["created"], reverse=True)]
+
+    def history(self, before=None, *, include_active=False):
+        with self.lock:
+            if before is not None and (before not in self.jobs or self.jobs[before]["status"] not in TERMINAL):
+                raise ValueError("Unknown import history cursor")
+            boundary = _history_order(self.jobs[before]) if before is not None else None
+            if boundary is None and self._recent_ids is not None:
+                rows = [self.jobs[jid] for jid in self._recent_ids]
+            else:
+                completed = (j for j in self.jobs.values() if j["status"] in TERMINAL
+                             and (boundary is None or _history_order(j) < boundary))
+                rows = heapq.nlargest(HISTORY_PAGE_SIZE + 1, completed, key=_history_order)
+                if boundary is None:
+                    self._recent_ids = [j["id"] for j in rows]
+            cursor = rows[HISTORY_PAGE_SIZE - 1]["id"] if len(rows) > HISTORY_PAGE_SIZE else None
+            active = sorted((self.jobs[jid] for jid in self._active_ids),
+                            key=lambda j: (j["created"], j["id"]), reverse=True) if include_active else []
+            now = time.time()
+            return {"downloads": [self._view(j, True, now) for j in active + rows[:HISTORY_PAGE_SIZE]],
+                    "download_history_cursor": cursor}
+
+    def log_tail(self, jid):
+        with self.lock:
+            if jid not in self.jobs:
+                raise KeyError("Download not found")
+            return {"id": jid, "status": self.jobs[jid]["status"], "log": list(self.jobs[jid].get("log", [])[-120:])}
 
     def start(self, body):
-        spec = source_spec(body["url"], body.get("revision", "main"), body.get("subfolder", ""))
+        spec = source_spec(body.get("url"), body.get("revision", "main"), body.get("subfolder", ""))
         if not body.get("destination"):
             raise ValueError("Choose a destination directory on the server")
         dest = Path(body["destination"]).expanduser().resolve()
+        if spec["kind"] == "local":
+            folder = spec["path"]
+            if dest.is_relative_to(folder) or folder.is_relative_to(dest):
+                raise ValueError("Choose a separate output folder outside the source model folder.")
         precision = body.get("precision", "fp16").lower()
         if precision not in {"fp16", "int8", "int4"}:
             raise ValueError("Precision must be fp16, int8 or int4")
         if body.get("conversion", "auto") not in {"auto", "never"}:
             raise ValueError("Conversion must be auto or never")
+        ratio = body.get("ratio")
+        conversion.validate_ratio(ratio, precision, body.get("conversion", "auto"))
         if body.get("profile", "auto") not in {"auto", *conversion.PROFILES}:
             raise ValueError("Unknown conversion profile")
         conversion.conversion_task({}, {}, None, body.get("task", "auto"))
@@ -190,17 +402,30 @@ class DownloadManager:
                 raise ValueError("This destination is already being downloaded")
             if dest.exists() and (not dest.is_dir() or any(dest.iterdir())):
                 raise ValueError("Choose a new or empty directory; existing files are never overwritten")
-            job = {"id": new_id(), "source": body["url"], "destination": str(dest), "created": time.time(),
+            source = str(spec["path"]) if spec["kind"] == "local" else _source_reference(spec["url"])
+            job = {"id": new_id(), "source": source, "source_kind": spec["kind"],
+                   "destination": str(dest), "created": time.time(),
                    "status": "queued", "bytes": 0, "total_bytes": None, "file": "", "error": None,
                    "precision": precision, "conversion": body.get("conversion", "auto"),
                    "requested_profile": body.get("profile", "auto"), "requested_task": body.get("task", "auto"),
                    "registration": registration, "log": [], "converted": False}
+            if ratio is not None:
+                job["ratio"] = ratio
             cancel = threading.Event()
             thread = threading.Thread(target=self._run, args=(job, spec, cancel), daemon=True)
+            try:
+                self.save(job)
+            except OSError as exc:
+                raise OSError(f"Could not queue import because its history could not be saved: {exc}") from exc
+            queued = dict(job)
             self.running[job["id"]] = (cancel, thread)
-            self.save(job)
-            thread.start()
-            return dict(job)
+            try:
+                thread.start()
+            except Exception as exc:
+                job.update(status="failed", error=f"Could not start import worker: {exc}", finished_at=time.time())
+                self._finish(job)
+                raise
+            return queued
 
     def cancel(self, jid):
         with self.lock:
@@ -218,10 +443,24 @@ class DownloadManager:
         logfile = self.service.store.directory / "conversion-logs" / (job["id"] + ".log")
         def report_log(text):
             with self.lock:
-                job["log"] = (job["log"] + text.splitlines())[-120:]
+                lines = text.splitlines()
+                job["log"] = (job["log"] + lines)[-120:]
+                if lines:
+                    job["last_log_at"] = time.time()
+                if job["status"] == "converting" and any(
+                    "applying weight compression" in line.lower() and "100%" in line for line in lines
+                ):
+                    job["compression_pass_finished"] = True
             self.save(job)
+        def observe(sample):
+            # Heartbeats only update live state. Phase and log writes persist it.
+            with self.lock:
+                job["converter_activity"] = sample
+                self.jobs[job["id"]]["converter_activity"] = sample
         def phase(status):
-            job["status"] = status
+            if job["status"] != status:
+                job["phase_started_at"] = time.time()
+                job["status"] = status
             if status != "downloading":
                 job["file"] = ""
             self.save(job)
@@ -232,6 +471,9 @@ class DownloadManager:
                 try:
                     return urllib.request.urlopen(request, timeout=30)
                 except urllib.error.HTTPError as exc:
+                    if spec["kind"] == "huggingface" and exc.code in (401, 403):
+                        raise ValueError(f"Hugging Face denied access (HTTP {exc.code}). Download the complete "
+                                         "checkpoint with an authorized account, then choose its folder in Imports.") from exc
                     if exc.code not in {429, 502, 503, 504} or attempt == 3:
                         raise
                     retry_after = exc.headers.get("Retry-After")
@@ -256,6 +498,7 @@ class DownloadManager:
         def fetch(url, target, expected=None):
             target.parent.mkdir(parents=True, exist_ok=True)
             job["file"] = target.name
+            report_log("Downloading " + target.name)
             for attempt in range(3):
                 if cancel.is_set():
                     raise Cancelled()
@@ -287,20 +530,29 @@ class DownloadManager:
         try:
             stage.mkdir(parents=True)
             documents_dir = stage / "source-documents"
-            job["status"] = "downloading"; self.save(job)
+            local = LocalModelSource(spec["path"]) if spec["kind"] == "local" else None
+            transfer_phase = "reading-local" if local else "downloading"
+            phase(transfer_phase)
             content = stage / "content"; content.mkdir()
+            metadata = {}
             if spec["kind"] == "zip":
                 archive = stage / "download.zip"
                 fetch(spec["url"], archive)
                 job["status"] = "validating"; self.save(job)
                 extract_zip(archive, content, maximum, cancel)
             else:
-                repo, revision = spec["repo"], spec["revision"]
-                request = urllib.request.Request(f"https://huggingface.co/api/models/{repo}/revision/{quote(revision, safe='')}?blobs=true", headers={"User-Agent": "LazyRig/" + __version__})
-                with open_url(request) as response:
-                    manifest = json.load(response)
-                commit = manifest["sha"]
-                prefix = spec["subfolder"] + "/" if spec["subfolder"] else ""
+                if local:
+                    report_log("Reading model files from " + str(local.root))
+                    manifest = local.manifest(spec["subfolder"], cancel)
+                    if local.revision:
+                        job["revision"] = local.revision
+                else:
+                    repo, revision = spec["repo"], spec["revision"]
+                    request = urllib.request.Request(f"https://huggingface.co/api/models/{repo}/revision/{quote(revision, safe='')}?blobs=true", headers={"User-Agent": "LazyRig/" + __version__})
+                    with open_url(request) as response:
+                        manifest = json.load(response)
+                    job["revision"] = manifest["sha"]
+                    base_url = f"https://huggingface.co/{repo}/resolve/{job['revision']}/"
                 files, prefix, exported = hf_files(manifest, spec["subfolder"])
                 documents = hf_documents(manifest, prefix)
                 document_names = {f["rfilename"] for f in documents}
@@ -309,57 +561,70 @@ class DownloadManager:
                 job["source_format"] = "openvino" if exported else "huggingface"
                 if not exported and job["conversion"] == "never":
                     raise ValueError("This is a source model. Enable automatic conversion, or choose an OpenVINO export.")
-                job["total_bytes"] = sum(f.get("size", f.get("lfs", {}).get("size", 0)) for f in transfers) or None
-                if job["total_bytes"] and job["total_bytes"] > maximum:
-                    raise ValueError("Model exceeds configured download limit")
-                job["revision"] = commit
-                required_space = (job["total_bytes"] or 0) * (1 if exported else 3)
-                if required_space > shutil.disk_usage(stage).free:
-                    raise ValueError("Insufficient disk space for source weights and conversion output")
+                if not local:
+                    job["total_bytes"] = sum(f.get("size", f.get("lfs", {}).get("size", 0)) for f in transfers) or None
+                    if job["total_bytes"] and job["total_bytes"] > maximum:
+                        raise ValueError("Model exceeds configured download limit")
+                    required_space = (job["total_bytes"] or 0) * (1 if exported else 3)
+                    if required_space > shutil.disk_usage(stage).free:
+                        raise ValueError("Insufficient disk space for source weights and conversion output")
+
+                def receive(entry, target, *, metadata_file=False):
+                    name = entry["rfilename"]
+                    if local:
+                        local.stage_file(name, target, link_weights=not exported, cancel=cancel)
+                    else:
+                        suffix = "" if metadata_file else "?download=true"
+                        size = entry.get("size", entry.get("lfs", {}).get("size"))
+                        fetch(base_url + quote(name, safe="/") + suffix, target, size)
                 # Download architecture metadata first so the correct environment is ready
                 # before transferring tens of gigabytes of source weights.
-                metadata = {}
                 for filename in ("config.json", "model_index.json"):
                     entry = next((f for f in files if f["rfilename"] == prefix + filename), None)
                     if entry:
-                        fetch(f"https://huggingface.co/{repo}/resolve/{commit}/{quote(entry['rfilename'], safe='/')}", content / filename, entry.get("size"))
+                        receive(entry, content / filename, metadata_file=True)
                         metadata[filename] = json.loads((content / filename).read_text(encoding="utf-8"))
                 job["profile"] = conversion.select_profile(metadata.get("model_index.json", {}), job["requested_profile"])
                 if not exported:
                     job["task"] = conversion.conversion_task(metadata.get("config.json", {}), metadata.get("model_index.json", {}), manifest.get("pipeline_tag"), job["requested_task"])
-                if not exported or job["profile"] == "qwen-image-21":
+                if not exported and not local:
                     phase("preparing-runtime")
                     conversion.ensure_profile(job["profile"], cancel, report_log, logfile)
-                phase("downloading")
+                phase(transfer_phase)
                 for i, file in enumerate(transfers):
                     name = file["rfilename"]
                     job["files_done"], job["files_total"] = i, len(transfers)
                     if name in document_names:
-                        fetch(f"https://huggingface.co/{repo}/resolve/{commit}/{quote(name, safe='/')}?download=true", documents_dir / name, file.get("size", file.get("lfs", {}).get("size")))
+                        receive(file, documents_dir / name)
                         continue
                     relative = name[len(prefix):]
                     safe_member(relative)
                     if relative not in metadata:
-                        fetch(f"https://huggingface.co/{repo}/resolve/{commit}/{quote(name, safe='/')}?download=true", content / relative, file.get("size", file.get("lfs", {}).get("size")))
+                        receive(file, content / relative)
                 job["files_done"] = len(transfers)
                 if not exported:
+                    validate_source_shards(content)
                     output = stage / "converted"
-                    conversion.convert(content, output, job["profile"], job["task"], job["precision"], cancel, report_log, logfile, phase)
+                    conversion.convert(content, output, job["profile"], job["task"], job["precision"], cancel,
+                                       report_log, logfile, phase, observe, ratio=job.get("ratio"))
                     content = output
                     job["converted"] = True
             if cancel.is_set():
                 raise Cancelled()
-            job["status"] = "validating"; self.save(job)
-            # Permit a single enclosing directory in an exported-model ZIP.
-            try:
-                report = inspect_export(content)
-                root = content
-            except ValueError:
-                children = [p for p in content.iterdir() if p.is_dir()]
-                if len(children) != 1:
-                    raise
-                root = children[0]
-                report = inspect_export(root)
+            phase("validating")
+            if not job["converted"] and "ratio" in job:
+                report_log("Using the existing OpenVINO weights. The requested INT4 ratio was not applied.\n")
+            root = content
+            if spec["kind"] == "zip":
+                markers = ("model_index.json", "openvino_model.xml", "openvino_language_model.xml")
+                if not any((content / marker).is_file() for marker in markers):
+                    candidates = [child for child in content.iterdir() if child.is_dir()
+                                  and any((child / marker).is_file() for marker in markers)]
+                    if len(candidates) > 1:
+                        raise ValueError("The ZIP contains multiple model exports. Choose an archive with one exported model.")
+                    if candidates:
+                        root = candidates[0]
+            report = inspect_export(root)
             # ZIPs may have legal documents outside the enclosing export folder.
             # Preserve original paths so different notices never overwrite each other.
             if spec["kind"] == "zip":
@@ -378,12 +643,8 @@ class DownloadManager:
                     suffix += 1
                 shutil.copytree(documents_dir, target)
                 document_paths = sorted(p.relative_to(root).as_posix() for p in target.rglob("*") if p.is_file())
-            # Keep provenance with the export; it can be moved/re-registered later.
-            provenance = {"source": job["source"], "revision": job.get("revision"), "converted": job["converted"],
-                          "precision": job["precision"] if job["converted"] else "original",
-                          "runtime_profile": "qwen-image-21" if job.get("profile") == "qwen-image-21" else "default"}
-            if document_paths:
-                provenance["source_documents"] = document_paths
+            provenance = _provenance(job, root, stage / "content" if job["converted"] else root,
+                                     report, metadata.get("model_index.json", {}), document_paths)
             (root / "lazyrig-export.json").write_text(json.dumps(provenance, indent=2), encoding="utf-8")
             if cancel.is_set():
                 raise Cancelled()
@@ -401,13 +662,26 @@ class DownloadManager:
             job["status"] = "completed"
         except Cancelled:
             job.update(status="cancelled", error="Download/conversion cancelled")
+        except ExportStalled as exc:
+            job.update(status="failed", error=str(exc), error_code="converter_stalled")
         except Exception as exc:
             job.update(status="failed", error=str(exc))
         finally:
-            shutil.rmtree(stage, ignore_errors=True)
-            self.save(job)
-            with self.lock:
-                self.running.pop(job["id"], None)
+            job["finished_at"] = time.time()
+            try:
+                for attempt in range(3):
+                    try:
+                        shutil.rmtree(stage)
+                        break
+                    except FileNotFoundError:
+                        break
+                    except OSError as exc:
+                        if attempt == 2:
+                            job["cleanup_error"] = f"Some temporary files could not be removed from {stage}. {exc}"
+                        else:
+                            time.sleep(.25 * (attempt + 1))
+            finally:
+                self._finish(job)
 
     def close(self):
         with self.lock:

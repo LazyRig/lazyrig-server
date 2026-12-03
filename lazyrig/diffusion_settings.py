@@ -2,9 +2,14 @@
 import copy
 import json
 import math
+import re
 import tempfile
 from pathlib import Path
-from .image_sizes import is_qwen_image_21
+from urllib.parse import urlsplit
+from .image_sizes import image_architecture, is_qwen_image_21
+
+# Qwen/Qwen-Image-2.1-Turbo model_index.json and model card.
+QWEN_TURBO_SIGMAS = [1.0, .978453, .95418, .926626, .89508, .845148, .704534, .414568]
 
 QWEN_REFERENCE = {
     'num_train_timesteps': 1000, 'shift': 1.0, 'use_dynamic_shifting': True,
@@ -24,19 +29,92 @@ FLOW_CONTROLS = [
 ]
 
 
-def export_config(model):
-    if not model.get('path'):
-        return {}
+def _read_config(path):
     try:
-        value = json.loads((Path(model['path']) / 'scheduler/scheduler_config.json').read_text())
+        value = json.loads(path.read_text(encoding='utf-8'))
         return value if isinstance(value, dict) else {}
     except (OSError, ValueError):
         return {}
 
 
+def export_config(model):
+    return _read_config(Path(model['path']) / 'scheduler/scheduler_config.json') if model.get('path') else {}
+
+
+def export_provenance(directory):
+    return _read_config(Path(directory) / 'lazyrig-export.json')
+
+
+def qwen_sample_sigmas(directory, provenance=None):
+    """Read a checkpoint's denoising schedule for the recommended step count."""
+    if directory:
+        index = _read_config(Path(directory) / 'model_index.json')
+        if provenance is None:
+            provenance = export_provenance(directory)
+        for values in (index.get('sample_sigmas'), provenance.get('source_sample_sigmas')):
+            if (isinstance(values, list) and 1 <= len(values) <= 100
+                    and all(type(v) in (int, float) and 0 < v <= 1 for v in values)
+                    and all(a > b for a, b in zip(values, values[1:]))):
+                return values
+    return []
+
+
+def _official_turbo_source(source):
+    if not isinstance(source, str):
+        return False
+    try:
+        url = urlsplit(source)
+    except ValueError:
+        return False
+    parts = url.path.strip('/').split('/')
+    return (url.scheme in {'https', 'http'} and url.netloc.lower() == 'huggingface.co'
+            and parts[:2] == ['Qwen', 'Qwen-Image-2.1-Turbo']
+            and (len(parts) == 2 or (len(parts) == 4 and parts[2] == 'tree' and bool(parts[3]))))
+
+
+def qwen_generation_defaults(model):
+    directory = model.get('path')
+    provenance = export_provenance(directory) if directory else {}
+    sigmas = qwen_sample_sigmas(directory, provenance)
+    turbo = sigmas == QWEN_TURBO_SIGMAS or _official_turbo_source(provenance.get('source'))
+    steps = len(sigmas) or (len(QWEN_TURBO_SIGMAS) if turbo else 40)
+    defaults = {'width': 2048, 'height': 2048, 'steps': steps, 'seed': -1}
+    if turbo:
+        defaults['guidance_scale'] = 1.0
+    return defaults
+
+
+def klein_generation_defaults(model):
+    if image_architecture(model) != 'Flux2KleinPipeline' or not model.get('path'):
+        return None
+    root = Path(model['path'])
+    index = _read_config(root / 'model_index.json')
+    provenance = export_provenance(root)
+    distilled = next((v for v in (index.get('is_distilled'), provenance.get('source_is_distilled'))
+                      if type(v) is bool), None)
+    # The official Base model index may omit is_distilled. Match checkpoint
+    # identity exactly so a renamed folder or an unrelated fine-tune cannot select a preset.
+    if distilled is None:
+        for source in (provenance.get('source'), index.get('_name_or_path')):
+            if isinstance(source, str):
+                match = re.fullmatch(
+                    r'(?:https?://huggingface\.co/)?black-forest-labs/FLUX\.2-klein-(base-)?(?:4B|9B)(?:/tree/[^/?#]+)?/?(?:[?#].*)?',
+                    source, re.IGNORECASE)
+                if match:
+                    distilled = match[1] is None
+                    break
+    if distilled is None:
+        return None
+    return {'steps': 4, 'guidance_scale': 1.0} if distilled else {'steps': 50, 'guidance_scale': 4.0}
+
+
 def describe(model):
     source = export_config(model)
     qwen = is_qwen_image_21(model)
+    defaults = qwen_generation_defaults(model) if qwen else None
+    reference = QWEN_REFERENCE.copy() if qwen else None
+    if defaults and defaults.get('guidance_scale') == 1.0:
+        reference.update(use_dynamic_shifting=False, shift_terminal=None)
     flow = qwen or source.get('_class_name') == 'FlowMatchEulerDiscreteScheduler'
     types = ['AUTO', 'FLOW_MATCH_EULER_DISCRETE'] if flow else ['AUTO']
     if source.get('_class_name') in {'PNDMScheduler', 'DDIMScheduler', 'EulerDiscreteScheduler',
@@ -48,7 +126,9 @@ def describe(model):
             # Qwen calls calculate_shift then set_timesteps_with_mu directly.
             # Do not expose time_shift_type: changing it has no effect there.
             'controls': copy.deepcopy(FLOW_CONTROLS) if qwen else [],
-            'qwen_reference': copy.deepcopy(QWEN_REFERENCE) if qwen else None,
+            'qwen_reference': reference,
+            'qwen_generation_defaults': defaults,
+            'klein_generation_defaults': klein_generation_defaults(model),
             'note': 'AUTO uses scheduler/scheduler_config.json from this export. Overrides are applied to a temporary copy; model files are not changed.'}
 
 
@@ -74,7 +154,7 @@ def validate_settings(model):
     if is_qwen_image_21(model):
         for control in FLOW_CONTROLS:
             key = control['key']
-            value = effective.get(key, QWEN_REFERENCE[key])
+            value = effective.get(key, info['qwen_reference'][key])
             if key == 'shift_terminal' and value is None:
                 continue
             kind = control['kind']

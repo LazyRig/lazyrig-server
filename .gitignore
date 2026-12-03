@@ -37,3 +37,10 @@ configs/*.local.json
 # Private handoff and internal records must stay outside the public repository.
 /CREATOR-START-HERE.md
 /maintainer/
+/.qa-venv/
+/private/
+/release-report.md
+/release-report-*.md
+/draft-announcement.md
+/LazyRig_Server_*_Release_Handoff_*.md
+/PRIVATE_*_Publish_and_Capture.md

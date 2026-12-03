@@ -14,7 +14,6 @@ from playwright.sync_api import expect, sync_playwright
 from lazyrig.server import handler
 from lazyrig.device_info import support_metadata
 from support import DEFAULT, Service
-from test_core import wait_job
 from test_server_contract import fixture_export
 from test_image_edits import export_fixture
 from test_image_settings import scheduler_file
@@ -106,8 +105,10 @@ def scenario(browser, width, height, output_dir):
             expect(picker.locator('[data-placement-primary] option[value="GPU.2"]')).not_to_be_disabled()
             choice(picker, 'GPU.2').check()
             choice(picker, 'CPU').check()
-            picker.locator('[data-placement-apply]').click()
-            page.wait_for_function('()=>!pendingRefresh')
+            with page.expect_response(lambda r: urlsplit(r.url).path == '/api/settings' and r.request.method == 'POST') as saved:
+                picker.locator('[data-placement-apply]').click()
+            assert saved.value.ok, saved.value.text()
+            expect(picker.locator('.device-picker-menu')).to_be_hidden()
             expected = {'mode': 'auto', 'devices': ['GPU.1', 'GPU.2', 'CPU'], 'shares': {}, 'allow_fallback': False, 'shared_memory': 'budget'}
             assert service.model('qwen-chat')['placement'] == expected
             checks.append('One device by default; experimental GPU and CPU remain selectable for automatic allocation')

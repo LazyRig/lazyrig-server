@@ -1,5 +1,4 @@
 """Frontend extension regressions; fixture models are not full Qwen inference."""
-import copy
 import json
 import sys
 import tempfile
@@ -7,12 +6,12 @@ import types
 import unittest
 import urllib.error
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import test_http
 from test_core import wait_job
 from test_handoff import FixtureWorkers, qwen_call
 from lazyrig.context import TokenizerService
-from lazyrig.metrics import GenerationTimer
+from lazyrig.metrics import GenerationTimer, prefix_cache_hit_tokens
 from lazyrig.request_options import template_model, template_overrides
 from lazyrig.templates import render_chat_details
 
@@ -74,6 +73,30 @@ class RequestOptionTests(unittest.TestCase):
 
 
 class TimingTests(unittest.TestCase):
+    def test_cache_counts_and_final_prefill_rate(self):
+        prompt = 18410
+        for cached, expected in ((0, 0), (16390, 16390), (prompt - 1, prompt - 1),
+                                 (None, None), (-1, None), (prompt + 1, None), (True, None), (1.5, None)):
+            with self.subTest(cached=cached):
+                perf = types.SimpleNamespace(get_num_prefix_cache_hit_tokens=lambda: cached)
+                self.assertEqual(prefix_cache_hit_tokens(perf, prompt), expected)
+        for perf in (None, object(), types.SimpleNamespace(get_num_prefix_cache_hit_tokens=Mock(side_effect=RuntimeError))):
+            self.assertIsNone(prefix_cache_hit_tokens(perf, prompt))
+        clock = iter([0.0, 3.0, 4.0])
+        timer = GenerationTimer(prompt, clock=lambda: next(clock))
+        timer.observe(1)
+        timer.finish()
+        live = timer.snapshot(5)
+        self.assertEqual(live['x_prompt_rate_basis'], 'total_prompt_tokens')
+        self.assertEqual(live['x_prompt_rate_tokens'], prompt)
+        final = timer.snapshot(5, prompt, cached_tokens=16390)
+        self.assertEqual(final['prompt_n'], prompt)
+        self.assertEqual(final['x_prompt_rate_basis'], 'uncached_prompt_tokens')
+        self.assertEqual(final['x_prompt_rate_tokens'], 2020)
+        self.assertAlmostEqual(final['prompt_per_second'], 2020 / 3)
+        self.assertAlmostEqual(final['prompt_per_token_ms'], 3000 / 2020)
+        self.assertEqual(final['predicted_per_second'], live['predicted_per_second'])
+
     def test_elapsed_time_batch_counts_and_optional_native_metrics(self):
         now = [10.0]
         timer = GenerationTimer(100, clock=lambda: now[0])
@@ -112,6 +135,35 @@ class ExtensionHTTPTests(unittest.TestCase):
         return {'model': 'qwen-chat', 'messages': [{'role': 'user', 'content': 'Hello'}], 'max_tokens': 32,
                 'chat_template_kwargs': {'enable_thinking': False}, 'reasoning_effort': 'high',
                 'timings_per_token': True, **extra}
+
+    def test_reported_cache_misses_hits_and_missing_usage_through_http(self):
+        self.service.scheduler.factory = FixtureWorkers([('Done.', 1)] * 3, cached_tokens=(0, 7, None))
+        body = self.body(timings_per_token=False)
+        cold = self.json('/v1/chat/completions', body)
+        self.assertEqual(cold['usage']['prompt_tokens_details'], {'cached_tokens': 0})
+        self.assertNotIn('timings', cold)
+        with self.request('/v1/chat/completions', {**body, 'stream': True, 'stream_options': {'include_usage': True}}) as stream:
+            job = stream.headers['X-Job-Id']
+            chunks = [json.loads(line[6:]) for line in stream.read().decode().splitlines() if line.startswith('data: {')]
+        usage_chunks = [chunk for chunk in chunks if 'usage' in chunk]
+        self.assertEqual(len(usage_chunks), 1)
+        self.assertEqual(usage_chunks[0]['choices'], [])
+        usage = usage_chunks[0]['usage']
+        self.assertEqual(usage['prompt_tokens_details'], {'cached_tokens': 7})
+        self.assertEqual(usage['prompt_tokens'], cold['usage']['prompt_tokens'])
+        self.assertEqual(usage['total_tokens'], usage['prompt_tokens'] + usage['completion_tokens'])
+        self.assertEqual(self.json('/api/jobs/' + job + '/result')['usage'], usage)
+        self.assertNotIn('prompt_tokens_details', self.json('/v1/chat/completions', body)['usage'])
+
+    def test_cache_total_requires_a_measurement_from_each_counted_pass(self):
+        responses = [(qwen_call(), 16), ('Done.', 1)] * 3
+        self.service.scheduler.factory = FixtureWorkers(responses, cached_tokens=(3, 7, None, 7, 7, None))
+        for expected in (10, None, None):
+            with self.subTest(expected=expected):
+                result = self.json('/v1/chat/completions', self.body(auto_image=True, image_model='qwen-image'))
+                self.assertEqual(len(result['x_timing_passes']), 2)
+                details = result['usage'].get('prompt_tokens_details')
+                self.assertEqual(details, {'cached_tokens': expected} if expected is not None else None)
 
     def test_key_generator_auth_draft_rotation_and_admin_origin(self):
         draft = self.json('/api/server/api-key', {})

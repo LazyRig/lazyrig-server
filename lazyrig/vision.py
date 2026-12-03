@@ -196,22 +196,26 @@ class ImageStore:
                     raise ValueError("Input image exceeds 20 megapixels")
                 if getattr(source, "is_animated", False):
                     raise ValueError("Animated images are not supported; submit one still frame")
-                rgb = ImageOps.exif_transpose(source).convert("RGB")
-                if detail == "low":
-                    rgb.thumbnail((512, 512))
-                output = io.BytesIO(); rgb.save(output, format="PNG")
-                normalized = output.getvalue()
-                check_deadline()
-                digest = hashlib.sha256(normalized).hexdigest()
-                target = self.directory / (digest + ".png")
-                if not target.exists():
-                    temp = target.with_suffix("." + uuid.uuid4().hex + ".tmp")
-                    temp.write_bytes(normalized); temp.replace(target)
-                return "lazyrig-input:" + digest
-        except RequestDeadline:
-            raise
+                with ImageOps.exif_transpose(source) as oriented, oriented.convert("RGB") as rgb:
+                    if detail == "low":
+                        rgb.thumbnail((512, 512))
+                    with io.BytesIO() as output:
+                        rgb.save(output, format="PNG")
+                        normalized = output.getvalue()
         except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
             raise ValueError("Input is not a supported, decodable image") from exc
+
+        check_deadline()
+        digest = hashlib.sha256(normalized).hexdigest()
+        target = self.directory / (digest + ".png")
+        if not target.exists():
+            temp = target.with_suffix("." + uuid.uuid4().hex + ".tmp")
+            try:
+                temp.write_bytes(normalized)
+                temp.replace(target)
+            finally:
+                temp.unlink(missing_ok=True)
+        return "lazyrig-input:" + digest
 
     def describe(self, ref):
         from PIL import Image

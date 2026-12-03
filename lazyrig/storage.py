@@ -34,6 +34,21 @@ def new_id():
     return uuid.uuid4().hex
 
 
+def _legacy_image_model(job):
+    """Identify the image producer from a saved job, including pre-kind direct jobs."""
+    kind = job.get('kind')
+    if kind == 'chat' or (kind is None and job.get('image_model')):
+        return job.get('image_model')
+    request = job.get('request') or {}
+    if kind == 'image' or (kind is None and {'width', 'steps'} <= request.keys() and 'max_tokens' not in request):
+        return job.get('model')
+    return None
+
+
+def _output_record(job, url):
+    return next((a for a in job.get('artifacts', []) if isinstance(a, dict) and a.get('url') == url), {})
+
+
 def storage_operation(method):
     """A failed durable operation must make readiness/admission fail closed."""
     @wraps(method)
@@ -187,11 +202,29 @@ class Store:
                     self.db.execute('SELECT * FROM sessions ORDER BY created DESC')]
 
     @storage_operation
-    def messages(self, sid):
+    def messages(self, sid, *, include_artifact_models=False):
         with self.lock:
             if not self.db.execute('SELECT 1 FROM sessions WHERE id=?', (sid,)).fetchone():
                 raise KeyError('Conversation not found')
-            return [json.loads(r[0]) for r in self.db.execute('SELECT body FROM messages WHERE session=? ORDER BY seq', (sid,))]
+            messages = [json.loads(r[0]) for r in self.db.execute('SELECT body FROM messages WHERE session=? ORDER BY seq', (sid,))]
+            if include_artifact_models:
+                for message in messages:
+                    if message.get('role') != 'tool' or message.get('name') not in {'edit_image', 'generate_image'}:
+                        continue
+                    for artifact in message.get('artifacts', []):
+                        if not isinstance(artifact, dict) or artifact.get('model') or not isinstance(artifact.get('url'), str):
+                            continue
+                        url = artifact['url']
+                        match = re.fullmatch(r'/artifacts/([a-f0-9]{32})\.(?:svg|png)', url)
+                        if match:
+                            try:
+                                owner = self.job(match[1])
+                            except KeyError:
+                                continue
+                            if owner.get('session_id') == sid:
+                                record = _output_record(owner, url)
+                                artifact.update({k: record[k] for k in ('model', 'model_name') if record.get(k)})
+            return messages
 
     @storage_operation
     def append(self, sid, message):
@@ -199,7 +232,7 @@ class Store:
             self.db.execute('INSERT INTO messages(session,body) VALUES(?,?)', (sid, json.dumps(message)))
 
     @storage_operation
-    def save_job(self, job, retry_identity=None):
+    def save_job(self, job, retry_identity=None, *, new_history_rows=None):
         values = (job['id'], json.dumps(job), json.dumps(job_summary(job)), job['status'],
                   job.get('updated', job.get('created', 0)))
         with self.lock, self.db:
@@ -212,6 +245,10 @@ class Store:
                 except sqlite3.IntegrityError as exc:
                     prior = self.db.execute('SELECT job FROM image_request_keys WHERE key_hash=?', (retry_identity[0],)).fetchone()
                     raise IdempotencyConflict(prior[0] if prior else job['id']) from exc
+            if new_history_rows is not None:
+                self.db.execute('INSERT INTO sessions VALUES(?,?,?)',
+                                (job['session_id'], ('API · ' + job['model'])[:80], job['created']))
+                self.db.executemany('INSERT INTO messages(session,body) VALUES(?,?)', new_history_rows)
             # Lifecycle snapshots supersede stream state in the same commit.
             self.db.execute('DELETE FROM job_streams WHERE job=?', (job['id'],))
 
@@ -238,6 +275,24 @@ class Store:
 
     def _project_job(self, job, progress, summary=False):
         """Overlay committed small updates without rewriting the full job blob."""
+        # Image outputs saved before v0.42 carried their producer only in the
+        # owning job. A chat job's primary model is its language model.
+        missing = [a for a in job.get('artifacts', []) if isinstance(a, dict) and not a.get('model') and
+                   a.get('url') in (f"/artifacts/{job['id']}.png", f"/artifacts/{job['id']}.svg")]
+        if missing:
+            producer = _legacy_image_model(job)
+            if summary and not producer and job.get('kind') in ('chat', None):
+                # Old dashboard summaries omit image_model and parts of the request.
+                # Query just the routing fields for this indexed historical row.
+                row = self.db.execute("""SELECT json_extract(body,'$.image_model'),
+                    CASE WHEN json_extract(body,'$.kind') IS NULL AND json_type(body,'$.request.width') IS NOT NULL
+                         AND json_type(body,'$.request.steps') IS NOT NULL AND json_type(body,'$.request.max_tokens') IS NULL
+                         THEN json_extract(body,'$.model') END FROM jobs WHERE id=?""", (job['id'],)).fetchone()
+                if row:
+                    producer = row[0] or row[1]
+            if producer:
+                for artifact in missing:
+                    artifact['model'] = producer
         if progress is None:
             return job
         body, text_seq = progress
@@ -322,9 +377,12 @@ class Store:
                 job = None
             if job and not job.get('artifacts'):
                 continue
-            result.append({'name': path.name, 'url': '/artifacts/' + path.name,
+            url = '/artifacts/' + path.name
+            artifact = _output_record(job, url) if job else {}
+            result.append({'name': path.name, 'url': url,
                            'bytes': size, 'modified': modified, 'job_id': job['id'] if job else None,
-                           'model': job['model'] if job else None, 'prompt': job['prompt'] if job else None,
+                           'model': artifact.get('model'), 'model_name': artifact.get('model_name'),
+                           'prompt': job['prompt'] if job else None,
                            'job_status': job['status'] if job else None,
                            **({'x_durable': job.get('durable', True), 'x_storage_warning': job.get('storage_error')} if job else {})})
             if len(result) == 200:

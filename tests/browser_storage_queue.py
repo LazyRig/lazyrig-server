@@ -144,7 +144,8 @@ def main():
                     page.reload()
                     expect(page.locator('#connection')).to_have_text('Server online')
                     page.locator('nav [data-view="chat"]').click()
-                    page.locator('#chat-history-toggle').click()
+                    if not page.locator('#chat-history').is_visible():
+                        page.locator('#chat-history-toggle').click()
                     expect(page.locator(f'[data-folder="{folder}"] [data-thread="preserved-thread"]')).to_be_visible()
                     expect(page.locator('.message.user .message-body').first).to_have_text('Message saved before the folder update')
                     expect(page.locator('.message.user .message-body').last).to_have_text('Send after old tab closes')

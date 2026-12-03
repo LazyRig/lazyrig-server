@@ -1,8 +1,12 @@
 """Saving construction settings reloads live models and reports the outcome."""
 import copy
+import json
 import tempfile
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from unittest.mock import patch
 
 from support import DEFAULT, Service, FixtureWorker
 from test_core import wait_job
@@ -25,6 +29,109 @@ class SettingsReloadTests(unittest.TestCase):
     def load(self):
         job = wait_job(self.service, self.service.control('qwen-chat', 'load')['id'])
         self.assertEqual(job['status'], 'completed', job.get('error'))
+
+    def test_failed_disk_commit_preserves_config_and_resident_before_retry(self):
+        svc = self.service
+        svc.server_settings({})
+        self.load()
+        original = copy.deepcopy(svc.config)
+        saved = svc.settings_path.read_bytes()
+        worker = svc.scheduler.resident['qwen-chat'][1]
+        for action, arguments in (
+            (svc.settings, {'model': 'qwen-chat', 'plugin_config': {'KV_CACHE_PRECISION': 'u4'}}),
+            (svc.settings, {'device': 'TEST.GPU', 'budget_gib': 1}),
+            (svc.server_settings, {'port': 9876, 'max_jobs': 3}),
+            (svc.remove, 'qwen-chat'),
+        ):
+            with self.subTest(action=action.__name__, arguments=arguments):
+                with patch.object(Path, 'replace', side_effect=OSError('test write failed')):
+                    with self.assertRaisesRegex(OSError, 'test write failed'):
+                        action(arguments)
+                self.assertEqual(svc.settings_path.read_bytes(), saved)
+                self.assertEqual(svc.config, original)
+                self.assertIs(svc.scheduler.config, svc.config)
+                self.assertIs(svc.scheduler.resident['qwen-chat'][1], worker)
+                self.assertTrue(worker.alive)
+                self.assertFalse(getattr(svc, 'restart_required', False))
+                self.assertFalse(svc.settings_path.with_suffix('.tmp').exists())
+        svc.settings({'model': 'qwen-chat', 'name': 'After retry'})
+        svc.server_settings({'max_jobs': 3})
+        svc.remove('qwen-image')
+        self.assertEqual(svc.config, json.loads(svc.settings_path.read_text()))
+        svc.close()
+        restarted = Service(original)
+        self.addCleanup(restarted.close)
+        self.assertEqual(restarted.model('qwen-chat')['name'], 'After retry')
+        self.assertEqual(restarted.config['max_jobs'], 3)
+        self.assertEqual([m['id'] for m in restarted.config['models']], ['qwen-chat'])
+
+    def test_registration_and_device_refresh_wait_for_durable_commit(self):
+        from test_image_edits import klein_export_fixture
+        svc = self.service
+        svc.server_settings({})
+        baseline = copy.deepcopy(svc.config)
+        detected = copy.deepcopy(svc.detected)
+        export = klein_export_fixture(Path(self.service.store.directory) / 'klein')
+        def discover(candidate):
+            candidate['devices'][0]['name'] = 'Updated hardware'
+            return {'devices': candidate['devices'], 'available': True}
+        with patch.object(svc, 'discover', side_effect=discover), patch.object(
+                Path, 'replace', side_effect=OSError('test replace failed')):
+            with self.assertRaises(OSError):
+                svc.refresh_devices()
+            with self.assertRaises(OSError):
+                svc.register({'id': 'another-model', 'path': str(export), 'device': 'TEST.GPU'})
+        self.assertEqual(svc.detected, detected)
+        self.assertEqual(svc.config, baseline)
+        self.assertEqual(json.loads(svc.settings_path.read_text()), baseline)
+        svc.register({'id': 'another-model', 'path': str(export), 'device': 'TEST.GPU'})
+        self.assertEqual(svc.model('another-model')['path'], str(export))
+
+    def test_concurrent_save_cannot_publish_a_failed_candidate(self):
+        svc = self.service
+        svc.server_settings({})
+        original_name = svc.model('qwen-chat')['name']
+        replace = Path.replace
+        writing, release = threading.Event(), threading.Event()
+        def gated(source, target):
+            if json.loads(source.read_text())['models'][0]['name'] == 'Failed rename':
+                writing.set()
+                release.wait(5)
+                raise OSError('test replace failed')
+            return replace(source, target)
+        with ThreadPoolExecutor(max_workers=2) as pool, patch.object(Path, 'replace', gated):
+            rename = pool.submit(svc.settings, {'model': 'qwen-chat', 'name': 'Failed rename'})
+            try:
+                self.assertTrue(writing.wait(3))
+                self.assertEqual(svc.model('qwen-chat')['name'], original_name)
+                other = pool.submit(svc.server_settings, {'max_jobs': 4})
+            finally:
+                release.set()
+            with self.assertRaises(OSError):
+                rename.result(4)
+            self.assertEqual(other.result(4)['server']['max_jobs'], 4)
+        self.assertEqual(svc.model('qwen-chat')['name'], original_name)
+        self.assertEqual(svc.config, json.loads(svc.settings_path.read_text()))
+
+    def test_worker_cleanup_failure_reports_saved_state_and_can_be_retried(self):
+        svc = self.service
+        self.load()
+        worker = svc.scheduler.resident['qwen-chat'][1]
+        with patch.object(worker, 'close', side_effect=RuntimeError('test worker still running')), self.assertLogs(level='ERROR'):
+            response = svc.settings({'model': 'qwen-chat', 'enabled': False})
+            self.assertIn('test worker still running', response['settings_effects']['warning'])
+            self.assertFalse(svc.config['models'][0]['enabled'])
+            self.assertEqual(svc.config, json.loads(svc.settings_path.read_text()))
+            self.assertIn('worker_cleanup_failed', svc.readiness()['reasons'])
+            removal = svc.remove('qwen-chat')
+            self.assertTrue(removal['ok'])
+            self.assertIn('test worker still running', removal['warning'])
+        self.assertNotIn('qwen-chat', [m['id'] for m in svc.config['models']])
+        self.assertEqual(svc.config, json.loads(svc.settings_path.read_text()))
+        self.assertNotIn('warning', svc.remove('qwen-chat'))
+        self.assertIn('qwen-chat', svc.scheduler.states)
+        self.assertNotIn('qwen-chat', svc.scheduler.resident)
+        self.assertNotIn('worker_cleanup_failed', svc.readiness()['reasons'])
 
     def test_runtime_edit_automatically_reloads_with_new_config(self):
         self.load()

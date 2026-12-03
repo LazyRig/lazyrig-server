@@ -2,7 +2,7 @@
 
 ## Dashboard
 
-New chats automatically select the preferred enabled image model, or the first enabled image model. Set the preference with **Models → Settings → Use as default image tool**, or change/disable it for one conversation under **Chat → Conversation settings (sliders icon) → Image tool**. Attach a source and request an edit, or use **Use in chat** under a saved image. **Use in chat** selects a vision model when available and enables a compatible image-edit tool when one is registered. It reuses an image already attached to the current composer, including on repeated clicks. **Edit image** selects the direct editing task with that single source. The client declares `generate_image` and, when sources and an editing adapter are available, `edit_image`. Source IDs are scoped to that conversation request; the LLM cannot choose a filesystem path. Each edit accepts one source.
+New chats automatically select the preferred enabled image model, or the first enabled image model. Set the preference with **Models → Settings → Use as default image tool**, or change/disable it for one conversation under **Chat → Conversation settings (sliders icon) → Image tool**. Attach a source and request an edit, or use **Use in chat** under a saved image. **Use in chat** selects a vision model when available and enables a compatible image-edit tool when one is registered. It reuses an image already attached to the current composer, including on repeated clicks. **Edit image** selects the direct editing task with that result as the first source. The client declares `generate_image` and, when sources and an editing adapter are available, `edit_image`. Source IDs are scoped to that conversation request; the LLM cannot choose a filesystem path. For Qwen-Image-2.1, attach up to ten pictures and name their roles in the prompt. The enhancer sees every selected reference in order.
 
 **Enhance image prompt** is off by default and saved per conversation. In chat, the selected chat LLM performs enhancement. Direct Generate/Edit tasks have an **Enhancement model** selector. Enhanced editing requires a VLM to inspect the source image. A text-only LLM may direct an ordinary edit without enhancement.
 
@@ -104,7 +104,7 @@ The client validates the result before submitting it to the image endpoint:
 
 - Generation returns string fields `rewritten_prompt` and `wh_ratio`.
 - Editing also returns `ratio_follow`. It uses either a positive `W:H` ratio or
-  `ratio_follow: "<image1>"` with an empty ratio, never both.
+  an empty ratio and `ratio_follow` naming a supplied picture, e.g. `"<image2>"`.
 - A rewritten prompt contains 1–8000 characters; editing uses a single paragraph.
 - Invalid or incomplete enhancement stops the workflow before image inference.
   Native JSON validation also rejects duplicate keys.
@@ -150,7 +150,7 @@ Both dashboard tools accept optional `size: "WIDTHxHEIGHT"` for exact output pix
 
 Exact sizes are checked against the selected adapter's minimum, alignment and configured width/height limits before enhancement or image submission. Unsupported values produce an error; they are never rounded, resized or replaced by a preset. A valid exact size remains unchanged through enhancement and editing, including `ratio_follow: "<image1>"`.
 
-For ratio-only requests, the client selects a matching published preset or fits the image adapter's configured limits and dimension multiples. Arbitrary ratios may require rounding. Without an exact size or tool ratio, `ratio_follow: "<image1>"` uses the source dimensions when valid.
+For ratio-only requests, the client selects a matching published preset or fits the image adapter's configured limits and dimension multiples. Arbitrary ratios may require rounding. Without an exact size or tool ratio, `ratio_follow` uses the named picture’s dimensions when valid. Picture 1 is the usual default.
 
 Recognized Qwen-Image-2.1 exports retain the seven official presets and initial 2752-pixel width/height limits. Other image models use their own capabilities and defaults. These image-adapter size rules do not change ordinary text inference.
 

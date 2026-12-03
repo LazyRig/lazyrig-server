@@ -1,5 +1,6 @@
 """Exercise the real update dialog with simulated package operations."""
 import argparse
+import base64
 import copy
 import json
 from pathlib import Path
@@ -15,6 +16,16 @@ from support import DEFAULT, Service
 from lazyrig.server import handler
 from lazyrig import runtime_update as update
 from test_runtime_update import ready, CURRENT
+from test_image_edits import export_fixture
+from test_chat_image_tools import source_image
+from lazyrig import __build__
+
+
+def check_nightly_label_alignment(switch):
+    track = switch.bounding_box()
+    label = switch.page.get_by_text('Allow nightly builds', exact=True).bounding_box()
+    center_offset = (label['y'] + label['height'] / 2) - (track['y'] + track['height'] / 2)
+    assert abs(center_offset) <= 1, f'Nightly label center offset is {center_offset}px'
 
 
 def main():
@@ -27,6 +38,7 @@ def main():
         root = Path(directory)
         config = copy.deepcopy(DEFAULT)
         config['data_dir'] = str(root / 'data')
+        config['models'][1].update(runtime_profile='qwen-image-21', path=str(export_fixture(root/'qwen')))
         service = Service(config)
         service.runtime_updater = update.RuntimeUpdater(service, root)
         service.runtime_updater.shutdown = lambda: None
@@ -37,8 +49,12 @@ def main():
         thread = threading.Thread(target=http.serve_forever, daemon=True)
         thread.start()
         outcomes = []
+        stable = {'openvino':'2026.4.1', 'openvino-genai':'2026.4.1.0', 'openvino-tokenizers':'2026.4.1.0'}
+        profile = update.qwen_profile_status(stable)
         try:
             with patch.object(update, 'check_update', return_value=ready()) as check, \
+                 patch.object(update, 'qwen_profile_status', side_effect=lambda root: dict(profile)), \
+                 patch.object(update, 'prepare_qwen_export_tools') as setup, \
                  patch.object(update, 'managed_environment', return_value=True), \
                  patch.object(update, 'installed_versions', return_value=CURRENT), \
                  patch.object(update, 'launch_helper') as launch, sync_playwright() as pw:
@@ -49,12 +65,60 @@ def main():
                 page.goto(f'http://127.0.0.1:{http.server_port}')
                 expect(page.locator('#connection')).to_have_text('Server online')
                 check.assert_not_called()
-                page.locator('#runtime-update-open').click()
+                requested = []
+                page.on('request', lambda req: requested.append(req.url) if req.method == 'POST' else None)
+                page.locator('nav [data-view="chat"]').click()
+                expect(page.locator('#backend-label')).to_have_text('OpenVINO™')
+                expect(page.locator('.runtime-version-row p')).to_have_count(1)
+                page.locator('#chat-task').select_option('edit')
+                expect(page.locator('#chat-qwen-runtime')).to_be_hidden()
+                refs = [{'name':color+'.png','mimeType':'image/png','buffer':base64.b64decode(source_image(color=color).split(',')[1])}
+                        for color in ('red','blue')]
+                page.locator('#chat-files').set_input_files(refs[0])
+                expect(page.locator('#chat-attachments img')).to_have_count(1)
+                expect(page.locator('#chat-qwen-runtime')).to_be_hidden()
+                page.locator('#chat-files').set_input_files(refs[1])
+                expect(page.locator('#chat-qwen-runtime')).to_contain_text('2026.5.1.0.dev20261116')
+                expect(page.locator('#chat-qwen-runtime')).to_contain_text('Allow nightly builds')
+                prompt = 'Put the keyboard from image 1 into the mall in image 2.'
+                page.locator('#chat-prompt').fill(prompt)
+                page.locator('#chat-send').click()
+                expect(page.locator('#chat-qwen-settings')).to_be_focused()
+                expect(page.locator('#chat-prompt')).to_have_value(prompt)
+                expect(page.locator('#chat-attachments img')).to_have_count(2)
+                expect(page.locator('.message.assistant')).to_have_count(0)
+                assert not any('/v1/images/' in url or '/api/runtime/' in url for url in requested), requested
+                page.reload()
+                expect(page.locator('#chat-prompt')).to_have_value(prompt)
+                pictures = page.locator('#chat-attachments img')
+                expect(pictures).to_have_count(2)
+                for index, reference in enumerate(refs):
+                    expect(pictures.nth(index)).to_have_attribute('alt', reference['name'])
+                page.locator('#chat-qwen-settings').click()
                 expect(page.locator('#runtime-update-install')).to_be_enabled()
                 expect(page.locator('#runtime-update-versions')).to_contain_text('2026.4.1.0')
+                expect(page.locator('#runtime-build')).to_contain_text(__build__)
+                switch = page.get_by_role('switch',name='Allow nightly builds')
+                expect(switch).not_to_be_checked()
+                check_nightly_label_alignment(switch)
+                button=page.locator('#runtime-update-install').bounding_box()
+                box=switch.bounding_box()
+                assert box['x'] > button['x'] + button['width'] and button['y'] <= box['y'] < button['y'] + button['height']
                 launch.assert_not_called()
                 page.screenshot(path=str(args.output_dir / 'desktop.png'))
-                outcomes.append('explicit check, version display, no installation on check')
+                switch.check()
+                expect(page.locator('#runtime-update-install')).to_be_enabled()
+                assert check.call_args.kwargs.get('allow_nightly') is True
+                launch.assert_not_called()
+                setup.assert_not_called()
+                page.locator('#runtime-update-dialog .close-dialog').click()
+                page.locator('#runtime-update-open').click()
+                expect(switch).to_be_checked()
+                expect(switch).to_be_enabled()
+                expect(page.locator('#runtime-update-install')).to_be_enabled()
+                switch.uncheck()
+                expect(page.locator('#runtime-update-install')).to_be_enabled()
+                outcomes.append('multi-edit warning retains both pictures and prompt; bottom-right channel switch rechecks without installing')
 
                 service.runtime_requests = 1
                 page.locator('#runtime-update-install').click()
@@ -103,6 +167,8 @@ def main():
 
                 page.set_viewport_size({'width': 390, 'height': 844})
                 expect(page.locator('#runtime-update-check')).to_be_in_viewport()
+                expect(switch).to_be_in_viewport()
+                check_nightly_label_alignment(switch)
                 box = page.locator('#runtime-update-dialog').bounding_box()
                 assert box['x'] >= 0 and box['x'] + box['width'] <= 390
                 page.screenshot(path=str(args.output_dir / 'mobile.png'))

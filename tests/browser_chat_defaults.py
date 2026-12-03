@@ -1,6 +1,7 @@
 """Dashboard defaults and preference persistence through real HTTP and Chromium."""
 import copy
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -25,14 +26,15 @@ def main():
         checks = []
         try:
             with sync_playwright() as playwright:
-                browser = playwright.chromium.launch()
+                browser = playwright.chromium.launch(executable_path=os.environ.get('CHROMIUM_EXECUTABLE'))
                 page = browser.new_page(viewport={'width': 1440, 'height': 1000})
                 errors = []
                 page.on('pageerror', lambda error: errors.append(str(error)))
                 page.goto('http://127.0.0.1:' + str(http.server_port))
                 expect(page.locator('#connection')).to_have_text('Server online')
                 page.locator('[data-edit="qwen-chat"]').first.click()
-                expect(page.locator('[name="gen_max_tokens"]')).to_have_value('8192')
+                expect(page.locator('[name="gen_max_tokens"]')).to_have_value('')
+                expect(page.locator('[name="gen_max_tokens"]')).to_have_attribute('placeholder', '8192')
                 expect(page.locator('[name="default_image_tool"]')).to_have_count(0)
                 page.locator('#close-editor').click()
 

@@ -1,7 +1,6 @@
 """CPU device defaults apply only to workers that actually execute on CPU."""
 import copy
 import json
-from pathlib import Path
 import tempfile
 import threading
 import unittest

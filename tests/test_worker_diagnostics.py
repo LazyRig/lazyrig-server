@@ -10,7 +10,8 @@ from unittest.mock import patch
 
 from lazyrig.terminal import Reporter
 from lazyrig.deadlines import DeadlineEvent, RequestDeadline
-from lazyrig.worker import Cancelled, ExternalProcess, NativeWorkerError, ProcessWorker
+from support import ExternalProcess
+from lazyrig.worker import Cancelled, NativeWorkerError, ProcessWorker
 from lazyrig.worker_status import WorkerProcessError, exit_status
 from lazyrig.worker_diagnostics import create_fault_log, enable_fault_log, read_fault_log, FAULT_LOG_BYTES
 

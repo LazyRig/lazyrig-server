@@ -156,14 +156,14 @@ def main():
                 context = browser.new_context(viewport={'width': 1440, 'height': 1000})
                 page = context.new_page()
                 held = []
-                page.route('**/api/state?summary=1', lambda route: held.append(route))
+                page.route('**/api/state?summary=dashboard', lambda route: held.append(route))
                 page.goto(origin)
                 page.locator('nav [data-view="chat"]').click()
                 page.locator('#chat-prompt').fill('Draft typed during initialization')
                 expect(page.locator('#chat-send')).to_be_disabled()
                 assert held, 'Initial state request was not intercepted'
                 held[0].continue_()
-                page.unroute('**/api/state?summary=1')
+                page.unroute('**/api/state?summary=dashboard')
                 expect(page.locator('#connection')).to_have_text('Server online')
                 expect(page.locator('#chat-send')).to_be_enabled()
                 expect(page.locator('#chat-prompt')).to_have_value('Draft typed during initialization')

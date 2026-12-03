@@ -156,7 +156,7 @@ class HTTPHardeningTests(unittest.TestCase):
 
     def test_connection_cap_is_retryable_and_releases_after_disconnect(self):
         self.start(cap=1, timeout=2)
-        with socket.create_connection(self.server.server_address, timeout=2) as slow:
+        with socket.create_connection(self.server.server_address, timeout=2):
             self.wait_connections(1)
             # Capacity is checked before reading a request. Read the rejection
             # without racing a client write against Windows closing the socket.
@@ -252,7 +252,7 @@ class HTTPHardeningTests(unittest.TestCase):
         client = {'Authorization': 'Bearer inference-key-123456789'}
         self.assertEqual(self.request('/v1/models', headers=client)[0], 200)
         self.assertEqual(self.request('/api/ready', headers=client)[0], 200)
-        for path in ('/api/state', '/api/folders', '/api/runtime/update', '/api/downloads'):
+        for path in ('/api/state', '/api/folders', '/api/runtime/update', '/api/downloads', '/api/server/chat-tool-limits'):
             self.assertEqual(self.request(path, headers=client)[0], 403, path)
         for path in ('/api/server', '/api/models', '/api/settings', '/api/downloads', '/api/runtime/update'):
             self.assertEqual(self.request(path, {}, headers=client)[0], 403, path)

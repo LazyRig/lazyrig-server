@@ -8,13 +8,16 @@ const fieldHelp = {
   restore_text_after_image: 'Reloads text models displaced by this image request before releasing the device. Leave off to load them only when a client next requests text; consecutive image jobs then avoid unnecessary swaps.',
   keep_image_model_loaded: 'Automatic keeps a successful image model loaded for the next request. Displaced models do not count unless they must be restored immediately. It releases the image worker when required restoration or chat continuation cannot share the device. Unload always releases it after a request; Keep retains it until eviction or idle timeout. Device budget and Unload on switch rules still apply when another model is requested.',
   frequency_penalty: 'Discourages tokens according to how often they have appeared. 0 disables this penalty.',
-  mtp_enabled: 'Requires an exported MTP head. The current runtime uses temperature 0 and disables prefix caching while MTP is active. Splitting the main model is unavailable with MTP; this choice is never changed automatically.',
+  mtp_enabled: 'Requires an exported MTP head, greedy decoding and a single main-model device. GenAI builds with synchronized MTP caches can reuse shared prompt prefixes. Choose Off or Tri-shape under Sparse prefill to enable it.',
   mtp_device: 'Runs the bundled MTP head on this CPU or GPU. This does not offload the main model, which must fit on one device while MTP is enabled. Same as model follows automatic fallback. CPU must be selected and whole-model fallback explicitly allowed for a full CPU fallback. A separate head device is reserved while loaded; native compatibility is checked during loading. CPU uses its configured thread setting.',
   mtp_num_assistant_tokens: 'How many tokens the MTP head proposes per decoding step. Speed depends on how many proposals the main model accepts.',
+  max_tool_rounds: 'One round is one model reply requesting one or more tools. Set how many of these replies the dashboard can handle for a single user message.',
+  max_tool_calls: 'Counts all image and MCP tool calls requested across the rounds for one user message.',
+  max_tool_calls_per_round: 'Limits how many tool calls the model can request together in one reply. A reply that exceeds this limit stops before any of its calls run.',
   max_width: 'Admission limit for image requests. Raising it does not change the model’s supported resolutions.',
   max_height: 'Admission limit for image requests. Raising it does not change the model’s supported resolutions.',
   image_negative_prompt_enabled: 'Sends the saved negative prompt, including an intentionally empty one. Requires guidance greater than 1.',
-  max_sequence_length: 'Token limit for the image model’s text encoder. Leave blank to keep its native setting.',
+  max_sequence_length: 'Token limit for the image model’s text encoder. Automatic includes room for each Qwen edit reference. A fixed limit covers text and images together.',
   image_scheduler_type: 'AUTO uses the scheduler bundled with the model export. A different sampler can change image quality.',
   image_scheduler_json: 'Overrides are merged into a temporary copy of the exported scheduler configuration. Leave {} to preserve the exported values.',
   use_dynamic_shifting: 'Adapts the denoising schedule to image sequence length using the exported shift parameters.',
@@ -34,7 +37,7 @@ const fieldHelp = {
   KEY_CACHE_GROUP_SIZE: 'Number of key-cache values sharing quantization parameters. Leave blank for the runtime default.',
   VALUE_CACHE_GROUP_SIZE: 'Number of value-cache values sharing quantization parameters. Leave blank for the runtime default.',
   KEY_CACHE_QUANT_MODE: 'Chooses whether key-cache quantization parameters are grouped by channel or by token. Device support is checked during loading.',
-  enable_prefix_caching: 'Reuses cached prefixes shared by requests. The cache is lost when its worker unloads.',
+  enable_prefix_caching: 'LazyRig enables shared prompt prefixes by default on paged-attention workers. Unloading the worker clears the cache.',
   max_num_batched_tokens: 'Maximum tokens processed in one native scheduler step. Smaller batches can reduce peak work but slow prompt processing.',
   max_num_seqs: 'Internal OpenVINO sequence limit. It does not increase LazyRig’s per-device request concurrency.',
   dynamic_split_fuse: 'Lets the native scheduler split prompt processing across steps and combine it with decoding work.',
@@ -49,10 +52,11 @@ const fieldHelp = {
   allowed_origins: 'Use the address of each web frontend, including its scheme and port, for example http://localhost:3000.',
   conversion: 'Automatic uses an existing OpenVINO export when available, or converts the source weights. Exports only skips conversion.',
   precision: 'Lower precision can reduce exported model size and memory use, with a possible loss of quality. Conversion itself can still need substantial RAM.',
+  ratio: 'Leave blank for the exporter preset. Enter a value to use manual weight compression. A ratio of 0.8 targets 80% of eligible weight parameters for INT4. The rest use the backup precision, usually INT8. A ratio of 1 uses INT4 for all eligible weights.',
   id: 'The name clients send in the API model field. Keep it stable when replacing the model files.',
   memory_gib: 'Filled automatically from the selected device’s usable memory budget. This conservative default keeps one model resident on that device. Changing the device refills it; Default restores it. You can enter a measured peak (weights, cache and buffers) to allow models to share the device. This is a scheduling estimate, not measured usage or a memory limit. Full-GPU loads use at least the known language-weight size. Splits and explicit over-budget attempts book the participating device budgets conservatively; native usage can differ.',
   revision: 'Use a branch, tag or commit ID. A commit ID pins the download to an exact repository version.',
-  subfolder: 'Import files from this folder within the repository. Leave blank to use the repository root.',
+  subfolder: 'Choose a subfolder within the repository or local source. Leave blank to use its root.',
   profile: 'Select the conversion recipe for the model architecture. Keep automatic detection unless the model requires a specific recipe.',
   context_limit: 'Total allowance for the prompt, conversation history and response. Raising this value does not extend the model’s supported context.',
   pipeline: 'Choose the runtime that matches the exported model. Use Auto-detect unless detection selects the wrong one.',
@@ -66,7 +70,7 @@ const fieldHelp = {
   presence_penalty: 'Positive values discourage tokens already used in the text and can encourage new topics. 0 disables this penalty.',
   repetition_penalty: 'Values above 1 discourage repeated tokens. 1 disables this penalty.',
   image_model: 'Enables generation and supported image edits for this conversation. Uploaded and previously generated images become editable sources. A text LLM can direct an edit; a vision model can also inspect the image.',
-  size: 'Automatic lets the image tool or prompt enhancement choose dimensions, falling back to the image model default. A preset or Custom dimensions fixes the output size for generation and edits, overriding tool arguments and enhancement. Unsupported sizes are rejected, never silently resized.',
+  size: 'Automatic lets the image tool or prompt enhancer choose dimensions. With no size request, Klein edits follow the reference image and other operations use the model default. Choose a preset or Custom dimensions to set an exact output size.',
   enhance_prompt: 'Rewrites image requests using LazyRig\'s general generation or editing instructions before image inference. Adds an LLM pass; enhanced edits require a vision model. Explicit output dimensions take priority over suggested ratios.',
   enhancement_model: 'The LLM that rewrites the image prompt. Edit enhancement requires a vision model so the rewrite is grounded in the source image.',
   steps: 'More denoising steps take longer and do not always improve quality. Start with the model’s default.',
@@ -81,10 +85,10 @@ const headingHelp = {
   'Model residency': 'Keep within memory budget is the default for newly detected devices and retains models together when their peak reservations fit. Unload on switch explicitly permits only one loaded model, even when more could fit.',
   'Pipeline': fieldHelp.pipeline,
   'Thinking': fieldHelp.thinking,
-  'MTP decoding': 'Requires an export with multi-token prediction layers. The current runtime uses greedy decoding (temperature 0) when MTP is enabled.',
+  'MTP decoding': 'MTP uses an exported draft head and temperature 0. XAttention requires a graph input the current MTP runtime lacks.',
   'KV cache precision': 'Lower precision reduces memory used by the conversation cache. Available precisions depend on the model and device.',
   'Diffusion scheduler': 'Auto uses the scheduler and settings bundled with the export. Changing them can affect image quality.',
-  'After image generation': 'Keeping the model loaded avoids loading it again for the next image. Device residency rules can still unload it when another model needs the memory.',
+  'After image generation': 'A retained worker can generate another image or repeat an edit on its current pipeline. Switching between generation and editing loads the corresponding OpenVINO pipeline. A chat model on a separate device can stay loaded.',
   'Overrides · JSON': 'Override individual values from the exported diffusion scheduler configuration. Leave {} to keep all exported values.',
   'Plugin properties · JSON': 'Device-specific OpenVINO options applied when loading the model. Leave {} to use the defaults.',
   'Scheduler properties · JSON': 'Advanced scheduling and KV cache options for the text runtime. Leave {} to use the defaults.'
@@ -132,6 +136,9 @@ function positionHelp() {
 function toggleHelp(button, description) {
   if (activeHelp === button) { hideHelp(); return; }
   hideHelp();
+  // A modal makes controls outside its subtree inert, including the popover's close button.
+  const host = button.closest('dialog[open]') || document.body;
+  if (helpPopover.parentElement !== host) host.append(helpPopover);
   activeHelp = button;
   helpCopy.textContent = description;
   helpPopover.hidden = false;
@@ -175,7 +182,7 @@ function installHelp() {
       button.setAttribute('aria-label', 'About ' + title);
       button.setAttribute('aria-expanded', 'false');
       button.setAttribute('aria-controls', helpPopover.id);
-      button.addEventListener('click', () => toggleHelp(button, description));
+      button.addEventListener('click', () => toggleHelp(button, control.dataset.help || description));
       heading.append(button);
     }
     if (original.classList.contains('checkbox')) field.append(controlRoot, heading);

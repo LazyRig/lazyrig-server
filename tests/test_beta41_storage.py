@@ -1,6 +1,5 @@
 """Production boundary tests: real SQLite/OS locks; no native GPU required."""
 import json
-import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -14,6 +13,7 @@ from lazyrig.context import TokenizerService
 from lazyrig.deadlines import DeadlineEvent, RequestDeadline, deadline_context
 from lazyrig.storage import Store
 from lazyrig.storage_lock import DataDirectoryInUse
+from support import fixture_python
 
 
 class StorageHardeningTests(unittest.TestCase):
@@ -70,19 +70,14 @@ store=Store(sys.argv[1])
 print('ready', flush=True)
 sys.stdin.readline()
 '''
-        child = subprocess.Popen([sys.executable, '-c', script, str(self.path)], stdin=subprocess.PIPE,
-                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        try:
+        with fixture_python(script, str(self.path), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True) as (child, kill_owner):
             self.assertEqual(child.stdout.readline().strip(), 'ready')
             with self.assertRaises(DataDirectoryInUse):
                 Store(self.path)
-            child.kill()
+            kill_owner()
             child.wait(timeout=15)
             self.assertTrue(self.store().health(probe=True)['ok'])
-        finally:
-            if child.poll() is None:
-                child.kill()
-            child.communicate(timeout=15)
 
     def test_canonical_symlink_alias_cannot_bypass_owner(self):
         first = self.store(self.path / 'real')

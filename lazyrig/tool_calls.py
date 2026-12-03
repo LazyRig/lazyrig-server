@@ -228,9 +228,11 @@ def parse_tool_calls(text, tools, thinking_open=False):
     # Some tokenizers retain the final assistant-turn marker.
     clean = END_PATTERN.sub("", clean).rstrip()
     result = {"content": clean, "reasoning_content": reasoning, "calls": []}
-    candidates = [match.start() for match in re.finditer(re.escape("<tool_call>"), clean)
-                  if not _quoted_prefix(clean[:match.start()])]
-    if not candidates:
+    # From the first unquoted call onward, the strict parser below consumes
+    # every call. Rechecking the entire prefix for each later marker is wasteful.
+    start = next((match.start() for match in re.finditer(r"<tool_call>", clean)
+                  if not _quoted_prefix(clean[:match.start()])), None)
+    if start is None:
         partial = clean.find("<tool_call")
         if partial >= 0 and "<tool_call>" not in clean and not _quoted_prefix(clean[:partial]):
             raise ToolCallError("The LLM stopped inside a tool-call marker", "incomplete_tool_call", True)
@@ -255,7 +257,6 @@ def parse_tool_calls(text, tools, thinking_open=False):
                 return parse_tool_calls('<tool_call>' + json.dumps(call) + '</tool_call>', tools) | {
                     'reasoning_content': reasoning}
         return result
-    start = candidates[0]
     prefix = clean[:start].strip()
     if prefix.rfind("<think>") > prefix.rfind("</think>"):
         raise ToolCallError("Tool call is mixed with unfinished reasoning", "incomplete_reasoning", True)

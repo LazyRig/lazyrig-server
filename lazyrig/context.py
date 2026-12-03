@@ -14,6 +14,18 @@ IMAGE_TOOL = {"type": "function", "function": {"name": "generate_image",
     "description": "Generate one image from a detailed text prompt. The server controls its model and device.",
     "parameters": {"type": "object", "properties": {"prompt": {"type": "string"}}, "required": ["prompt"], "additionalProperties": False}}}
 
+def default_output_tokens(context_limit):
+    """Leave at least half the window for input on short-context models."""
+    return min(DEFAULT_OUTPUT_TOKENS, int(context_limit) // 2)
+
+
+def output_token_budget(model, request):
+    for key in ("max_completion_tokens", "max_tokens"):
+        if key in request:
+            return int(request[key])
+    return int(model.get("generation", {}).get("max_tokens", default_output_tokens(model["context_limit"])))
+
+
 def model_messages(messages):
     return [{k: v for k, v in m.items() if k in {"role", "content", "tool_calls", "tool_call_id", "name", "reasoning_content"}} for m in messages]
 

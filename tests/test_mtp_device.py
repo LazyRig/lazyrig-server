@@ -52,7 +52,7 @@ class MTPDeviceTests(unittest.TestCase):
 
     def native_options(self, model):
         calls = []
-        genai = types.SimpleNamespace(SchedulerConfig=types.SimpleNamespace,
+        genai = types.SimpleNamespace(SchedulerConfig=lambda: types.SimpleNamespace(enable_prefix_caching=False),
             draft_model=lambda *a, **k: calls.append((a, k)))
         properties = pipeline_properties(genai, model)
         return calls, properties

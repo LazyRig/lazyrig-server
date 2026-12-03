@@ -1,0 +1,2 @@
+# MCP client for external tools in Chat. Included by the main installer.
+mcp==2.3.0

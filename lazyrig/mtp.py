@@ -12,6 +12,25 @@ def enabled(model):
     return model.get("mtp", {}).get("enabled", False)
 
 
+def supports_prefix_caching(genai):
+    """GenAI #4499 synchronizes prefix restoration in the main and MTP pipelines."""
+    version = str(getattr(genai, "__version__", ""))
+    match = re.fullmatch(r"(\d{4})\.(\d+)\.\d+\.\d+(.*)", version)
+    if not match:
+        return False
+    family = (int(match[1]), int(match[2]))
+    if family != (2026, 5):
+        return family > (2026, 5)
+    # Official native versions include the git revision count. The merge was
+    # revision 3526 on master, before the releases/2026/5 branch was cut.
+    suffix = match[3]
+    native = re.fullmatch(r"-(\d+)-[0-9a-f]+(?:-.*)?", suffix)
+    if native:
+        return int(native[1]) >= 3526
+    nightly = re.fullmatch(r"\.dev(\d{8})(?:\+.*)?", suffix)
+    return int(nightly[1]) > 20261012 if nightly else suffix == ""
+
+
 def device(model):
     """An omitted draft device follows the resolved main-model target."""
     return model.get('mtp', {}).get('device') or model.get('_placement', {}).get('target', model['device'])
@@ -46,16 +65,26 @@ def draft_properties(model):
 
 
 def ensure_export(model):
-    if enabled(model) and not available(model):
+    if not enabled(model):
+        return
+    # Check on save and load. A registry from an earlier version can still
+    # open with both options selected so the operator can correct that model.
+    scheduler = model.get("scheduler_config", {})
+    if scheduler.get("use_sparse_attention") and scheduler.get("sparse_attention_config", {}).get("mode") == "XATTENTION":
+        raise ValueError("MTP with XAttention is unavailable. This OpenVINO MTP graph does not expose the "
+                         "xattention_block_size input. Turn off MTP or change Sparse prefill.")
+    if not available(model):
         raise ValueError("MTP requires openvino_mtp_model.xml and openvino_mtp_model.bin in this export. A model's original MTP layer alone is insufficient; download/export its OpenVINO MTP head.")
 
 
 def validate_settings(model, config=None):
     options = model.get("mtp", {})
-    if not isinstance(options, dict) or set(options) - {"enabled", "num_assistant_tokens", "device"}:
-        raise ValueError("mtp accepts enabled, num_assistant_tokens and device")
+    if not isinstance(options, dict) or set(options) - {"enabled", "num_assistant_tokens", "device", "pause_prefix_caching"}:
+        raise ValueError("mtp accepts enabled, num_assistant_tokens, device and pause_prefix_caching")
     if type(options.get("enabled", False)) is not bool:
         raise ValueError("mtp.enabled must be true or false")
+    if type(options.get("pause_prefix_caching", False)) is not bool:
+        raise ValueError("mtp.pause_prefix_caching must be true or false")
     count = options.get("num_assistant_tokens", 2)
     if type(count) is not int or not 1 <= count <= 64:
         raise ValueError("MTP num_assistant_tokens must be an integer from 1 to 64")
@@ -71,8 +100,6 @@ def validate_settings(model, config=None):
     if enabled(model):
         if model["pipeline"] == "image":
             raise ValueError("MTP is for LLM/VLM text generation")
-        if model.get("scheduler_config", {}).get("enable_prefix_caching", False):
-            raise ValueError("MTP requires prefix caching disabled in this OpenVINO integration")
         if model.get("generation", {}).get("temperature", 0) != 0:
             raise ValueError("MTP requires greedy decoding: set the model temperature to 0")
         if model.get("plugin_config", {}).get("prompt_lookup"):
@@ -102,6 +129,7 @@ def configure_generation(config, model, request):
 
 def model_capabilities(model):
     from .vision import is_vlm
+    from .image_lora import public_preset
     from .image_edit import capabilities as edit_capabilities
     from .image_sizes import constraints as image_size_constraints
     from .diffusion_settings import describe as diffusion_scheduler_info
@@ -109,6 +137,7 @@ def model_capabilities(model):
     edit = edit_capabilities(model)
     return {"input_modalities": ["text", "image"] if text and is_vlm(model) or edit['available'] else ["text"],
             "output_modalities": ["text"] if text else ["image"],
+            **({'lora_preset': public_preset(model)} if 'lora' in model else {}),
             **({'image_editing': edit, 'image_size_constraints': image_size_constraints(model),
                 'diffusion_scheduler_info': diffusion_scheduler_info(model)} if not text else {}),
             "capabilities": {"vision": text and is_vlm(model), "image_input": text and is_vlm(model) or edit['available'],

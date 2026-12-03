@@ -15,8 +15,8 @@ from test_handoff import FixtureWorkers, qwen_call
 import test_image_edits as edits
 from test_image_edits import export_fixture
 from support import DEFAULT
-from lazyrig.config import validate
-from lazyrig.diffusion_settings import QWEN_REFERENCE, configure_pipeline, describe, validate_settings
+from lazyrig.config import restore_settings, validate
+from lazyrig.diffusion_settings import QWEN_REFERENCE, QWEN_TURBO_SIGMAS, configure_pipeline, describe, validate_settings
 from lazyrig.image_sizes import QWEN_IMAGE_21_PRESETS, constraints
 from support import Service
 
@@ -77,6 +77,38 @@ class DimensionSettingsTests(unittest.TestCase):
             finally:
                 service.close()
 
+    def test_qwen_reset_reads_checkpoint_schedule_without_changing_saved_steps(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            model = {**self.model(), 'path': directory, 'generation': {'steps': 17}}
+            index = root / 'model_index.json'
+            for malformed in ([], 'turbo', [True], [1, .5, .8], [1, float('nan')], [1, 0]):
+                index.write_text(json.dumps({'sample_sigmas': malformed}))
+                self.assertEqual(describe(model)['qwen_generation_defaults']['steps'], 40)
+            index.write_text(json.dumps({'sample_sigmas': [1, .95, .90, .85, .80, .75, .70, .65]}))
+            (root / 'lazyrig-export.json').write_text(json.dumps({'source_sample_sigmas': [1, .5]}))
+            self.assertEqual(describe(model)['qwen_generation_defaults']['steps'], 8)
+            self.assertEqual(model['generation']['steps'], 17)
+
+    def test_legacy_official_turbo_download_has_recoverable_preset(self):
+        with tempfile.TemporaryDirectory(prefix='Qwen-Image-2.1-Turbo-') as directory:
+            root = Path(directory)
+            model = {**self.model(), 'path': directory, 'generation': {'steps': 40}}
+            (root / 'model_index.json').write_text('{"_class_name":"QwenImage21Pipeline"}')
+            repo = 'https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo'
+            for source in [repo, repo + '/tree/pinned-revision']:
+                (root / 'lazyrig-export.json').write_text(json.dumps({'source': source}))
+                info = describe(model)
+                preset = info['qwen_generation_defaults']
+                self.assertEqual((preset['steps'], preset['guidance_scale']), (8, 1.0))
+                self.assertEqual(info['qwen_reference'], {**QWEN_REFERENCE, 'use_dynamic_shifting': False, 'shift_terminal': None})
+                self.assertEqual(model['generation'], {'steps': 40})
+            for source in [repo + '-copy', repo + '/tree/main/another-model', repo.replace('huggingface.co', 'mirror.test')]:
+                (root / 'lazyrig-export.json').write_text(json.dumps({'source': source}))
+                preset = describe(model)['qwen_generation_defaults']
+                self.assertEqual(preset['steps'], 40)
+                self.assertNotIn('guidance_scale', preset)
+
 
 class ImageSettingsHTTPTests(unittest.TestCase):
     setUp = test_http.HTTPTests.setUp
@@ -90,6 +122,31 @@ class ImageSettingsHTTPTests(unittest.TestCase):
     def setup_image(self):
         self.fixture(); scheduler_file(self.service.model('qwen-image')['path'])
         self.json('/api/settings', {'model': 'qwen-image', 'max_width': 2752, 'max_height': 2752})
+
+    def test_partial_registration_uses_checkpoint_defaults_for_generation_and_edits(self):
+        root = edits.full_qwen_fixture(Path(self.temp.name) / 'turbo', QWEN_TURBO_SIGMAS)
+        self.workers = edits.EditWorkers([])
+        self.service.scheduler.factory = self.workers
+        for alias, overrides, steps in [('seed-only', {'seed': 42}, 8), ('explicit', {'seed': 42, 'steps': 13}, 13)]:
+            registration = {'id': alias, 'path': str(root), 'device': 'TEST.CPU', 'generation': overrides}
+            self.json('/api/models', registration)
+            expected = {'width': 2048, 'height': 2048, 'guidance_scale': 1.0, 'steps': steps, 'seed': 42}
+            self.assertEqual(self.service.model(alias)['generation'], expected)
+            for route, params in [('generations', {}), ('edits', {'image': edits.image_url()})]:
+                result = self.json('/v1/images/' + route, {'model': alias, 'prompt': 'paint', 'size': '256x256', **params})
+                request = self.json('/api/jobs/' + result['x_job_id'])['request']
+                self.assertEqual((request['steps'], request['guidance_scale'], request['seed']), (steps, 1.0, 42))
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self.json('/api/models', {**registration, 'id': 'bad', 'generation': [42]})
+        self.assertEqual(error.exception.code, 400)
+        self.json('/api/settings', {'model': 'seed-only', 'generation': {**expected, 'steps': 17}})
+        restored = restore_settings({**copy.deepcopy(DEFAULT), 'data_dir': self.temp.name})
+        saved = next(m for m in restored['models'] if m['id'] == 'seed-only')
+        self.assertEqual(saved['generation']['steps'], 17)
+        reset = describe(saved)['qwen_generation_defaults']
+        self.assertEqual((reset['steps'], reset['seed']), (8, -1))
+        self.json('/api/settings', {'model': 'seed-only', 'generation': reset})
+        self.assertEqual(self.service.model('seed-only')['generation'], reset)
 
     def test_all_presets_reach_generation_and_multipart_edit_unchanged(self):
         self.setup_image()
@@ -112,9 +169,13 @@ class ImageSettingsHTTPTests(unittest.TestCase):
         generation = {'width': 1696, 'height': 2528, 'steps': 1, 'guidance_scale': 4,
                       'negative_prompt': 'blur, text', 'max_sequence_length': 512}
         self.json('/api/settings', {'model': 'qwen-image', 'generation': generation, 'diffusion_scheduler': options})
-        self.json('/v1/images/edits', self.body(size='auto'))
+        self.json('/v1/images/edits', self.body())
         for key, value in generation.items():
             if key != 'steps': self.assertEqual(self.workers.calls[-1][key], value)
+        self.json('/v1/images/edits', self.body(size='auto'))
+        self.assertEqual((self.workers.calls[-1]['width'], self.workers.calls[-1]['height']), (512, 320))
+        for key, value in generation.items():
+            if key not in ('steps', 'width', 'height'): self.assertEqual(self.workers.calls[-1][key], value)
         row = next(m for m in self.json('/v1/models')['data'] if m['id'] == 'qwen-image')
         self.assertEqual(row['image_size_constraints']['multiple_of'], 32)
         self.assertEqual(row['diffusion_scheduler_info']['effective_config']['base_shift'], .6)

@@ -17,7 +17,9 @@ def inspect_export(directory):
     if missing:
         raise ValueError("Missing .bin weights for: " + ", ".join(missing[:5]))
     if (path / "model_index.json").is_file():
-        index = json.loads((path / "model_index.json").read_text())
+        index = json.loads((path / "model_index.json").read_text(encoding="utf-8"))
+        if not isinstance(index, dict):
+            raise ValueError("model_index.json must contain a JSON object")
         pipeline, task = "image", "text-to-image"
         architecture = index.get("_class_name", "Image pipeline")
         for name in ("scheduler", "vae_decoder"):
@@ -37,8 +39,14 @@ def inspect_export(directory):
         task, architecture = "text-generation", pipeline
     cfg = {}
     if (path / "config.json").is_file():
-        cfg = json.loads((path / "config.json").read_text())
-    text_config = cfg.get("text_config", cfg)
+        cfg = json.loads((path / "config.json").read_text(encoding="utf-8"))
+        if not isinstance(cfg, dict):
+            raise ValueError("config.json must contain a JSON object")
+    text_config = cfg.get("text_config")
+    if text_config is None:
+        text_config = cfg
+    elif not isinstance(text_config, dict):
+        raise ValueError("text_config in config.json must be a JSON object")
     limit = text_config.get("max_position_embeddings", 32768)
     total = sum(p.stat().st_size for p in path.rglob("*") if p.is_file())
     runtime_profile = "qwen-image-21" if "qwenimage21" in str(architecture).lower().replace("_", "") else "default"
@@ -53,9 +61,11 @@ def inspect_export(directory):
             "size_bytes": total, "ir_components": len(irs), "declared_context_limit": limit,
             "validation": "Export structure checked; loading validates runtime compatibility"}
 
-def browse(directory=None):
+def browse(directory=None, *, lora_files=False):
     try:
         path = Path(directory or Path.home()).expanduser().resolve()
+        if lora_files and path.is_file():
+            path = path.parent
         if not path.is_dir():
             raise ValueError("Directory not found on the server")
         entries = sorted(path.iterdir(), key=lambda p: p.name.lower())
@@ -70,10 +80,13 @@ def browse(directory=None):
             "Check that the drive is connected and the folder is accessible."
         ) from exc
     folders = []
+    files = []
     for p in entries:
         try:
             if p.is_dir() and not p.name.startswith("."):
                 folders.append({"name": p.name, "path": str(p)})
+            elif lora_files and p.suffix == '.safetensors' and p.is_file():
+                files.append({"name": p.name, "path": str(p)})
         except OSError:
             pass
     roots = [str(Path.home()), str(Path.cwd())]
@@ -89,4 +102,4 @@ def browse(directory=None):
                 continue
     else:
         roots.append("/")
-    return {"path": str(path), "parent": str(path.parent), "folders": folders[:500], "roots": list(dict.fromkeys(roots))}
+    return {"path": str(path), "parent": str(path.parent), "folders": folders[:500], **({"files": files} if lora_files else {}), "roots": list(dict.fromkeys(roots))}

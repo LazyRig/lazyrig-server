@@ -2,43 +2,47 @@
 
 **Local chat, vision and image generation in one browser workspace.**
 
-**v0.41** · Built on OpenVINO™ GenAI · [Apache 2.0](LICENSE)
+**v0.42** · Built on OpenVINO™ GenAI · [Apache 2.0](LICENSE)
 
 LazyRig runs compatible AI models on your computer. Chat with a language model,
 ask questions about pictures, generate and edit images, or connect another
 application through an OpenAI-compatible API subset. Manage your models and
 choose their devices from the same interface.
 
-[Download v0.41](https://github.com/lazyrig/lazyrig-server/releases/tag/v0.41)
-· [Step-by-step setup with screenshots](docs/GETTING-STARTED.md)
-· [Connect a client](docs/CONNECTING.md)
+[Download LazyRig Server](https://github.com/LazyRig/lazyrig-server/releases) · [Getting started](docs/GETTING-STARTED.md) · [Connect a client](docs/CONNECTING.md)
 
-![LazyRig v0.41 beta with a chat and vision model and an image model registered](docs/images/tutorial/01-models.png)
-
-*Actual v0.41 beta interface. Models are downloaded separately.*
+**Already have LazyRig?** Stop LazyRig, copy the contents of the new ZIP’s `lazyrig-server` folder into your existing LazyRig folder, choose **Replace** for matching files, then start as usual. [Upgrade and rollback](docs/UPGRADING.md) · [Changelog](CHANGELOG.md#v042)
 
 ## What you can do
 
-- **Chat and use vision:** write to a local model or attach images and ask questions.
-- **Generate and edit images:** use an image model directly, or let a compatible
-  chat model call it and continue the conversation with the result.
-- **Manage models:** register local OpenVINO exports, import supported models
-  from Hugging Face, select devices and control when models stay loaded.
-- **Connect your tools:** use the documented chat and image API endpoints.
+- **Chat and use vision.** Choose a local language model, ask a question or attach a picture for a vision model to inspect.
+- **Generate and edit images.** Choose an image model directly, or let a compatible chat model call it and continue the conversation with the result.
+- **Manage models.** Import a supported checkpoint from Hugging Face or register a local OpenVINO export. Choose the device, set the context limit and control how long each model stays loaded.
+- **Serve other applications.** Connect clients to the chat and image endpoints using the registered model alias. [Supported endpoints](docs/API.md)
+
+### New in v0.42
+
+- **External tools in Chat.** Connect a compatible Model Context Protocol (MCP) server and select it for a conversation. A tool-calling model can use the tools the server offers and incorporate their results in its reply. By default, you review the tool name and arguments before a call runs. [Connect an MCP server](docs/MCP.md#set-up-and-connect)
+- **Multi-image edits.** Qwen-Image-2.1 and Turbo accept up to ten ordered reference images in Chat and through `/v1/images/edits` on a compatible runtime. Refer to **Picture 1**, **Picture 2** and so on to specify what to keep or change from each. [Edit with ordered references](docs/GETTING-STARTED.md#edit-with-ordered-references)
+- **Klein edits and LoRA presets.** Edit a single image with FLUX.2 [klein], or enable the multi-reference preview for a compatible distilled 4B or 9B export. Select **Automatic** to follow its original proportions. Save a compatible LoRA adapter and its strength under a separate alias for generation or editing. [Klein settings](docs/IMAGE-SETTINGS.md#named-klein-lora-presets)
+- **Image annotations.** Mark an area with a pen, circle or arrow and send the marked copy back to Chat for a follow-up edit. [Annotate a picture](docs/IMAGE-SETTINGS.md#mark-a-picture-for-a-follow-up-edit)
+
+![LazyRig Models dashboard with a chat and vision model and an image model registered](docs/images/tutorial/01-models.png)
+
+*Models dashboard in v0.41 beta.*
 
 ## Start on Windows
 
-1. Download **`LazyRig_Server_v0.41.zip`** from the
-   [release assets](https://github.com/lazyrig/lazyrig-server/releases/tag/v0.41).
+1. In [GitHub Releases](https://github.com/LazyRig/lazyrig-server/releases), open **LazyRig Server v0.42** and download **`LazyRig_Server_v0.42.zip`** under **Assets**.
 2. **Extract the whole ZIP** into a writable folder, then open `lazyrig-server`.
 3. Double-click **`start-server.bat`**. The first run prepares Python and installs
    dependencies; leave the console open.
-4. Open **http://127.0.0.1:8765** in your browser when the server is ready.
+4. The launcher opens the dashboard in your default browser when the server is ready. The console also prints the address.
 5. Choose **Models → Add local model**, select a compatible OpenVINO export folder,
    inspect it and register it. Then open **Chat**, choose the model and send a message.
 
-No model yet? **Imports** can download existing OpenVINO exports or convert
-supported source models. Follow the [illustrated guide](docs/GETTING-STARTED.md)
+In **Imports**, paste a model URL or browse to a downloaded checkpoint to convert it
+locally. INT4 exports have an optional weight ratio under **Revision and conversion options**. Follow the [illustrated guide](docs/GETTING-STARTED.md)
 for both routes and your first text, vision and image requests.
 
 Initial setup and model downloads need internet. Model weights and GPU drivers
@@ -58,6 +62,31 @@ compatibility depends on the model export, runtime and driver.
 Other detected accelerators are experimental. This release has no NVIDIA CUDA
 or AMD GPU backend. See [device and memory settings](docs/MODEL-SETTINGS.md).
 
+## Worked examples
+
+### Swap an outfit with two images
+
+In LazyRig Chat, the portrait is the base image and the second picture supplies the pullover hoodie. The optional multi-reference preview can run with a compatible distilled FLUX.2 [klein] 4B export on Intel Iris Xe, as shown here.
+
+![LazyRig Chat showing a two-image Klein 4B pullover hoodie edit on Intel Iris Xe](docs/images/tutorial/v042-klein-4b-hoodie-dashboard.png)
+
+### Furnish a room from four pictures
+
+The base room, sofa, coffee table and floor lamp were supplied as four ordered images to Qwen Image 2.1 Turbo on an Intel Arc Pro B60. For a longer example, see [Furnish a room with Qwen](docs/GETTING-STARTED.md#furnish-a-room-with-qwen).
+
+![LazyRig dashboard showing the completed four-image Qwen Image 2.1 Turbo room edit on Arc Pro B60](docs/images/tutorial/v042-qwen-b60-room-dashboard.png)
+
+[Try a cottage scene with Blender MCP](docs/MCP.md#try-it-with-a-blender-scene) to see a Blender viewport screenshot returned inline in Chat. For adapters, see [Create a named Klein LoRA preset](docs/IMAGE-SETTINGS.md#named-klein-lora-presets).
+
+## Use MCP tools in Chat
+
+Chat’s MCP client is included in normal LazyRig setup. Open the plug button in
+**Chat → Manage connections** to add a local command or HTTP/SSE endpoint, or
+import a JSON configuration or `.mcpb` bundle. Click **Connect**, then select
+the connection for the conversation.
+Tool calls ask for approval by default. The [MCP guide](docs/MCP.md) covers
+connection setup, bundle imports, permissions and a Blender example.
+
 ## Connect another application
 
 Use **`http://127.0.0.1:8765/v1`** as the base URL and your registered **API model
@@ -73,28 +102,31 @@ See [client setup](docs/CONNECTING.md) and the [API reference](docs/API.md).
 | Configure devices, memory, context or MTP | [Model settings](docs/MODEL-SETTINGS.md) |
 | Change image sizes, steps or editing options | [Image settings](docs/IMAGE-SETTINGS.md) |
 | Enable optional prompt enhancement | [Prompt enhancement](docs/PROMPT-ENHANCEMENT.md) |
+| Use MCP tools in Chat | [MCP connections](docs/MCP.md) |
 | Connect a client or configure network access | [Connections](docs/CONNECTING.md) |
 | Build an integration | [API reference](docs/API.md) |
 | Update the inference runtime | [Runtime updates](docs/RUNTIME-UPDATES.md) |
-| Upgrade from v0.41 beta | [Upgrade guide](docs/UPGRADING.md) |
+| Upgrade from an existing installation | [Upgrade guide](docs/UPGRADING.md) |
 | Configure context protection | [Automatic context compaction](docs/CONTEXT-COMPACTION.md) |
 
 ## Current limits
 
-Designed for **trusted local use**. Image editing uses one source image.
+Designed for **trusted local use**. MCP needs a compatible tool-calling model
+and an installed or reachable MCP server; application-specific servers remain
+separate installations. Classic diffusion edits accept one source image. Klein defaults to one; the multi-reference preview supports up to four total inputs on compatible distilled 4B or 9B exports. Qwen-Image-2.1 and Turbo support multiple references on a compatible runtime.
 Multi-device splitting is experimental. Work sharing a device runs serially;
 a server restart interrupts unfinished inference. The API supports a documented
 subset of OpenAI endpoints, and there is no isolation between users' jobs or files.
-See [known limits](docs/BETA-TEST.md#current-limits) before using advanced workflows.
+See [known limits](docs/BETA-TEST.md#current-limits) for advanced workflows.
 
 [Report a problem](https://github.com/lazyrig/lazyrig-server/issues) with your device,
 model/export, runtime and driver versions, and the steps that reproduce it.
 
 ## Data and upgrades
 
-Conversations are stored in your browser; jobs, generated files and settings are
-stored on the server. Back them up separately. For an existing installation,
-follow [upgrade and rollback instructions](docs/UPGRADING.md).
+Copying the release over your existing installation keeps the local environment,
+models, server settings and generated files. Use the same browser profile and
+dashboard address to see your existing conversations. See [backup and rollback](docs/UPGRADING.md#backup-and-rollback).
 
 ## License and acknowledgements
 

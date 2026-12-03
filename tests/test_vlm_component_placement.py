@@ -1,5 +1,4 @@
 import copy
-from pathlib import Path
 import tempfile
 import unittest
 
@@ -162,14 +161,12 @@ class VLMComponentPlacementTests(unittest.TestCase):
     def test_native_vlm_bare_hetero_forwards_exact_target_language_properties(self):
         if 'CPU' not in ov.Core().available_devices:
             self.skipTest('OpenVINO CPU plugin is unavailable')
-        from openvino import opset13 as ops
+        from support import write_vlm_placement_fixture
         with tempfile.TemporaryDirectory() as folder:
-            parameter = ops.parameter([1, -1, 4], ov.Type.f32, name='inputs_embeds')
-            logits = ops.add(parameter, ops.constant(1, ov.Type.f32))
-            logits.output(0).get_tensor().set_names({'logits'})
-            ov.serialize(ov.Model([logits], [parameter]), Path(folder) / 'openvino_language_model.xml')
+            embedding_roles = write_vlm_placement_fixture(folder)
             with self.assertRaisesRegex(RuntimeError, 'Wrong value for property key INFERENCE_NUM_THREADS'):
                 genai.VLMPipeline(folder, 'HETERO', ATTENTION_BACKEND='SDPA', MULTI_DEVICE_PRIORITIES='CPU',
+                                  MODEL_PROPERTIES=embedding_roles,
                                   DEVICE_PROPERTIES={'HETERO': {'DEVICE_PROPERTIES': {
                                       'CPU': {'INFERENCE_NUM_THREADS': 'LAZYRIG_INVALID_THREADS'}}}})
 

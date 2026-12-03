@@ -2,20 +2,21 @@
 import copy
 import io
 import json
-import os
 import sys
 import tempfile
 import threading
 import time
 import types
 import unittest
+import urllib.error
 import zipfile
 from pathlib import Path
 from unittest.mock import patch
 from support import DEFAULT
 from lazyrig.context import TokenizerService
 from lazyrig.conversion import conversion_task, select_profile, run_logged
-from lazyrig.downloads import hf_files, hf_documents
+from lazyrig.downloads import DownloadManager, hf_files, hf_documents
+from lazyrig.diffusion_settings import QWEN_TURBO_SIGMAS, klein_generation_defaults, qwen_generation_defaults
 from support import Service
 from lazyrig.templates import render_chat
 from lazyrig.worker import Cancelled, ProcessWorker
@@ -111,6 +112,135 @@ class ImportTests(unittest.TestCase):
         self.assertNotIn(jid, self.service.downloads.running)
         return next(j for j in self.service.downloads.snapshot() if j['id'] == jid)
 
+    def test_worker_start_failure_releases_destination_and_slot(self):
+        source, destination = self.root / 'source', self.root / 'published'
+        fixture_export(source)
+        manager = self.service.downloads
+        body = {'url': str(source), 'destination': str(destination)}
+        with patch.object(threading.Thread, 'start', side_effect=RuntimeError('thread limit')):
+            with self.assertRaisesRegex(RuntimeError, 'thread limit'):
+                manager.start(body)
+        self.assertEqual(manager.running, {})
+        failed, = json.loads(manager.path.read_text()).values()
+        self.assertEqual(failed['status'], 'failed')
+        self.assertIn('thread limit', failed['error'])
+        self.assertFalse(destination.exists())
+        self.assertEqual(self.wait(manager.start(body)['id'])['status'], 'completed')
+
+    def test_final_write_error_releases_slot_and_restart_recognizes_published_export(self):
+        source, destination = self.root / 'source', self.root / 'published'
+        fixture_export(source)
+        manager = self.service.downloads
+        write = manager._write_history
+        def fail_terminal(rows):
+            if any(j['status'] == 'completed' for j in rows.values()):
+                raise OSError('fixture disk full')
+            write(rows)
+        body = {'url': str(source), 'destination': str(destination), 'register': True, 'id': 'recovered', 'device': 'TEST.CPU'}
+        with self.assertLogs('lazyrig.downloads', 'WARNING'), patch.object(manager, '_write_history', side_effect=fail_terminal):
+            jid = manager.start(body)['id']
+            row = self.wait(jid)
+        self.assertEqual(row['status'], 'completed')
+        self.assertIn('disk full', row['storage_error'])
+        self.assertIn('disk full', manager.history(include_active=True)['downloads'][0]['storage_error'])
+        self.assertEqual(json.loads(manager.path.read_text())[jid]['status'], 'validating')
+        self.assertEqual(manager.running, {})
+        with patch('lazyrig.conversion.convert') as convert, patch.object(self.service, 'register') as register:
+            restored, = DownloadManager(self.service).snapshot()
+            self.assertEqual((restored['status'], restored['model_id']), ('completed', 'recovered'))
+            self.assertNotIn('storage_error', restored)
+            self.assertEqual(json.loads(manager.path.read_text())[jid]['status'], 'completed')
+            self.assertEqual(DownloadManager(self.service).snapshot(), [restored])
+            convert.assert_not_called()
+            register.assert_not_called()
+        self.assertEqual((source / 'openvino_model.bin').read_bytes(), (destination / 'openvino_model.bin').read_bytes())
+        self.assertFalse(list(self.root.glob('.lazyrig-download-*')))
+        other = manager.start({'url': str(source), 'destination': str(self.root / 'next')})
+        self.assertEqual(self.wait(other['id'])['status'], 'completed')
+        self.assertNotIn('storage_error', next(j for j in manager.snapshot() if j['id'] == jid))
+
+    def test_restart_does_not_claim_unrelated_incomplete_or_unmarked_exports(self):
+        manager = self.service.downloads
+        for case in ('other', 'missing-marker', 'broken-ir', 'needs-registration'):
+            dest = self.root / case
+            fixture_export(dest)
+            if case != 'missing-marker':
+                marker = {'job_id': 'another-job' if case == 'other' else case}
+                (dest / 'lazyrig-export.json').write_text(json.dumps({'import': marker}))
+            if case == 'broken-ir':
+                (dest / 'openvino_model.bin').unlink()
+            manager.save({'id': case, 'created': 1, 'status': 'validating', 'destination': str(dest),
+                          'registration': {'id': 'unregistered'}})
+        rows = {j['id']: j for j in DownloadManager(self.service).snapshot()}
+        for case in ('other', 'missing-marker', 'broken-ir'):
+            self.assertEqual(rows[case]['status'], 'interrupted')
+            self.assertTrue((self.root / case).exists())
+        self.assertEqual(rows['needs-registration']['status'], 'completed')
+        self.assertIn('Register saved model', rows['needs-registration']['registration_error'])
+        self.assertNotIn('model_id', rows['needs-registration'])
+
+    def test_klein_reimport_preserves_variant_and_origin_across_copies(self):
+        from test_image_edits import klein_export_fixture
+        manager = self.service.downloads
+        for case, expected in [('base', (50, 4.0)), ('base-flag', (50, 4.0)), ('distilled', (4, 1.0)), ('unknown', None)]:
+            with self.subTest(case=case):
+                original = klein_export_fixture(self.root / case)
+                index = original / 'model_index.json'
+                fields = json.loads(index.read_text())
+                fields.pop('is_distilled')
+                index.write_text(json.dumps(fields))
+                old = {'source': 'my-org/custom', 'revision': 'abc', 'precision': 'int4',
+                       'converted': True, 'ratio': .8, 'import': {'job_id': 'old'}}
+                if case == 'base':
+                    old['source'] = 'https://huggingface.co/black-forest-labs/FLUX.2-klein-base-4B'
+                if case == 'base-flag':
+                    old['source_is_distilled'] = False
+                if case == 'distilled':
+                    old['source_is_distilled'] = True
+                if case == 'unknown':
+                    old['source_is_distilled'] = 'false'
+                (original / 'lazyrig-export.json').write_text(json.dumps(old))
+                previous = original
+                for n in (1, 2):
+                    dest = self.root / f'{case}-copy-{n}'
+                    job = manager.start({'url': str(previous), 'destination': str(dest), 'precision': 'int4', 'ratio': 1})
+                    row = self.wait(job['id'])
+                    self.assertEqual(row['status'], 'completed', row['error'])
+                    self.assertFalse(row['converted'])
+                    provenance = json.loads((dest / 'lazyrig-export.json').read_text())
+                    for key in ('source', 'revision', 'precision', 'ratio', 'converted'):
+                        self.assertEqual(provenance[key], old[key])
+                    self.assertEqual(provenance['import'], {'job_id': job['id'], 'source': str(previous), 'revision': None})
+                    defaults = klein_generation_defaults({'path': str(dest), 'pipeline': 'image'})
+                    self.assertEqual((defaults['steps'], defaults['guidance_scale']) if defaults else None, expected)
+                    previous = dest
+                self.assertEqual(json.loads((original / 'lazyrig-export.json').read_text()), old)
+                registered = self.service.register({'id': 'last-' + case, 'device': 'TEST.CPU',
+                                                    'path': str(previous), 'generation': {'seed': 42}})
+                generation = registered['generation']
+                self.assertEqual(generation['seed'], 42)
+                if expected:
+                    self.assertEqual((generation['steps'], generation['guidance_scale']), expected)
+                else:
+                    self.assertNotIn('guidance_scale', generation)
+
+    def test_qwen_reimport_recovers_origin_or_schedule_only_from_valid_provenance(self):
+        from test_image_edits import full_qwen_fixture
+        source = full_qwen_fixture(self.root / 'existing-ir')
+        for name, prior, steps, guidance in [
+            ('official', {'source': 'https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo'}, 8, 1.0),
+            ('schedule', {'source_sample_sigmas': QWEN_TURBO_SIGMAS}, 8, 1.0),
+            ('unknown', {'source': {'invalid': 1}, 'source_sample_sigmas': [False, .9]}, 40, None)
+        ]:
+            with self.subTest(name=name):
+                (source / 'lazyrig-export.json').write_text(json.dumps(prior))
+                dest = self.root / name
+                job = self.service.downloads.start({'url': str(source), 'destination': str(dest)})
+                row = self.wait(job['id'])
+                self.assertEqual(row['status'], 'completed', row['error'])
+                defaults = qwen_generation_defaults({'path': str(dest)})
+                self.assertEqual((defaults['steps'], defaults.get('guidance_scale')), (steps, guidance))
+
     def test_source_download_convert_validate_register(self):
         files = {'config.json': b'{"model_type":"llama"}', 'model.safetensors': b'fixture, not actual weights',
                  'tokenizer_config.json': b'{}', 'modeling_remote.py': b'raise Exception("must not run")',
@@ -118,7 +248,8 @@ class ImportTests(unittest.TestCase):
                  'README.md': b'Model card with usage restrictions', 'USE_POLICY.md': b'Model use policy',
                  'LICENSE.py': b'raise Exception("must not download code disguised as a license")'}
         destination = self.root / 'converted'
-        def export(source, output, profile, task, precision, cancel, log, logfile, phase):
+        def export(source, output, profile, task, precision, cancel, log, logfile, phase, observe, *, ratio):
+            self.assertIsNone(ratio)
             self.assertEqual(profile, 'standard')
             self.assertEqual(task, 'text-generation-with-past')
             self.assertEqual(precision, 'int4')
@@ -147,11 +278,40 @@ class ImportTests(unittest.TestCase):
         fixture_export(self.root / 'fixture')
         files = {p.name: p.read_bytes() for p in (self.root / 'fixture').iterdir()}
         with self.remote(files), patch('lazyrig.conversion.ensure_profile') as prepare, patch('lazyrig.conversion.convert') as convert:
-            job = self.service.downloads.start({'url': 'https://huggingface.co/test/export', 'destination': str(self.root / 'export')})
+            job = self.service.downloads.start({'url': 'https://huggingface.co/test/export', 'destination': str(self.root / 'export'),
+                                                'precision': 'int4', 'ratio': .8})
             result = self.wait(job['id'])
         self.assertEqual(result['status'], 'completed', result.get('error'))
         self.assertFalse(result['converted'])
+        self.assertNotIn('ratio', json.loads((self.root / 'export/lazyrig-export.json').read_text()))
+        self.assertTrue(any('not applied' in line for line in result['log']))
+        self.assertIn('Downloading openvino_model.xml', result['log'])
         prepare.assert_not_called(); convert.assert_not_called()
+
+    def test_qwen_conversion_preserves_checkpoint_steps_when_exporter_omits_schedule(self):
+        sigmas = [1.0, .978453, .954180, .926626, .895080, .845148, .704534, .414568]
+        index = {'_class_name': 'QwenImage21Pipeline'}
+        files = {'model_index.json': json.dumps({**index, 'sample_sigmas': sigmas}).encode(),
+                 'transformer/weights.safetensors': b'fixture'}
+        destination = self.root / 'qwen-export'
+
+        def convert(source, output, profile, task, precision, cancel, log, logfile, phase, observe, *, ratio):
+            output.mkdir()
+            (output / 'model_index.json').write_text(json.dumps(index))
+            for component in ['scheduler', 'vae_decoder', 'transformer']:
+                (output / component).mkdir()
+            (output / 'transformer/openvino_model.xml').write_text('<net/>')
+            (output / 'transformer/openvino_model.bin').write_bytes(b'fixture')
+
+        with self.remote(files, 'text-to-image'), patch('lazyrig.conversion.ensure_profile'), patch('lazyrig.conversion.convert', side_effect=convert):
+            job = self.service.downloads.start({'url': 'https://huggingface.co/test/checkpoint', 'destination': str(destination),
+                                               'precision': 'int4', 'register': True, 'device': 'TEST.GPU', 'id': 'qwen-test'})
+            result = self.wait(job['id'])
+        self.assertEqual(result['status'], 'completed', result.get('error'))
+        self.assertEqual(json.loads((destination / 'model_index.json').read_text()), index)
+        self.assertEqual(json.loads((destination / 'lazyrig-export.json').read_text())['source_sample_sigmas'], sigmas)
+        self.assertEqual(self.service.model('qwen-test')['generation']['steps'], 8)
+        self.assertEqual(self.service.model('qwen-test')['generation']['guidance_scale'], 1.0)
 
     def test_nested_export_keeps_ancestor_notices_and_separate_model_card(self):
         fixture_export(self.root / 'fixture')
@@ -174,6 +334,48 @@ class ImportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Unsafe'):
             hf_documents({'siblings': [{'rfilename': '../LICENSE'}]}, '')
 
+    def test_remote_incomplete_shard_index_never_starts_conversion(self):
+        missing = 'model-00002-of-00002.safetensors'
+        files = {
+            'config.json': b'{}',
+            'model-00001-of-00002.safetensors': b'fixture',
+            'model.safetensors.index.json': json.dumps({'weight_map': {'layer1': missing}}).encode(),
+        }
+        destination = self.root / 'incomplete'
+        with self.remote(files), patch('lazyrig.conversion.ensure_profile'), patch('lazyrig.conversion.convert') as convert:
+            job = self.service.downloads.start({'url': 'https://huggingface.co/test/source', 'destination': str(destination)})
+            result = self.wait(job['id'])
+        self.assertIn('Missing Safetensors shard ' + missing, result['error'])
+        convert.assert_not_called()
+        self.assertFalse(destination.exists())
+
+    def test_import_uses_model_context_when_nested_text_config_is_null(self):
+        source, destination = self.root / 'export', self.root / 'copy'
+        fixture_export(source)
+        (source / 'config.json').write_text('{"text_config": null, "max_position_embeddings": 65536}')
+        job = self.service.downloads.start({'url': str(source), 'destination': str(destination)})
+        result = self.wait(job['id'])
+        self.assertEqual(result['status'], 'completed', result['error'])
+        self.assertEqual(result['inspection']['declared_context_limit'], 65536)
+
+    def test_nested_multicomponent_image_export_is_imported_without_conversion(self):
+        files = {
+            'exports/int4/model_index.json': b'{"_class_name": "ImagePipeline"}',
+            'exports/int4/scheduler/scheduler_config.json': b'{}',
+        }
+        for name in ('transformer', 'vae_decoder', 'text_encoder'):
+            files[f'exports/int4/{name}/openvino_model.xml'] = b'<net/>'
+            files[f'exports/int4/{name}/openvino_model.bin'] = b'fixture'
+        destination = self.root / 'image-export'
+        with self.remote(files), patch('lazyrig.conversion.convert') as convert:
+            job = self.service.downloads.start({'url': 'https://huggingface.co/test/export',
+                                                'destination': str(destination), 'conversion': 'never'})
+            result = self.wait(job['id'])
+        self.assertEqual(result['status'], 'completed', result.get('error'))
+        convert.assert_not_called()
+        self.assertEqual(result['inspection']['ir_components'], 3)
+        self.assertTrue((destination / 'model_index.json').is_file())
+
     def test_zip_keeps_license_outside_enclosing_export_without_overwriting(self):
         fixture_export(self.root / 'fixture')
         buffer = io.BytesIO()
@@ -181,17 +383,36 @@ class ImportTests(unittest.TestCase):
             for path in (self.root / 'fixture').iterdir():
                 archive.writestr('export/' + path.name, path.read_bytes())
             archive.writestr('LICENSE', b'Archive terms')
+            archive.writestr('licenses/NOTICE.txt', b'Component terms')
+            archive.writestr('export/lazyrig-export.json', json.dumps({
+                'source': 'https://example.test/earlier.zip?ticket=old-ticket'}))
             archive.writestr('export/lazyrig-source-documents/LICENSE', b'Previous terms')
         response = io.BytesIO(buffer.getvalue())
         response.headers = {'Content-Length': str(len(buffer.getvalue()))}
         destination = self.root / 'zip-export'
-        with patch('lazyrig.downloads.urllib.request.urlopen', return_value=response):
-            job = self.service.downloads.start({'url': 'https://example.test/export.zip',
-                                               'destination': str(destination)})
+        url = 'https://example.test/export.zip?ticket=download-ticket'
+        with patch('lazyrig.downloads.urllib.request.urlopen', return_value=response) as fetch:
+            job = self.service.downloads.start({'url': url, 'destination': str(destination)})
             result = self.wait(job['id'])
+        self.assertEqual(fetch.call_args.args[0].full_url, url)
+        self.assertEqual(job['source'], 'https://example.test/export.zip')
+        self.assertNotIn('download-ticket', self.service.downloads.path.read_text())
+        metadata = json.loads((destination / 'lazyrig-export.json').read_text())
+        self.assertEqual(metadata['source'], 'https://example.test/earlier.zip')
+        self.assertEqual(metadata['import']['source'], job['source'])
+        self.assertEqual((destination / 'lazyrig-source-documents-2/licenses/NOTICE.txt').read_bytes(),
+                         b'Component terms')
         self.assertEqual(result['status'], 'completed', result.get('error'))
         self.assertEqual((destination / 'lazyrig-source-documents/LICENSE').read_bytes(), b'Previous terms')
         self.assertEqual((destination / 'lazyrig-source-documents-2/LICENSE').read_bytes(), b'Archive terms')
+
+    def test_old_import_history_removes_signed_url_parameters_on_restart(self):
+        manager = self.service.downloads
+        history = {'id': {'id': 'id', 'status': 'failed', 'source': 'https://example.test/part?ticket=test#fragment'}}
+        manager.path.write_text(json.dumps(history), encoding='utf-8')
+        recovered = DownloadManager(self.service)
+        self.assertEqual(recovered.jobs['id']['source'], 'https://example.test/part')
+        self.assertEqual(json.loads(manager.path.read_text()), recovered.jobs)
 
     def test_failed_or_cancelled_conversion_never_publishes_or_registers(self):
         files = {'config.json': b'{"model_type":"llama"}', 'model.safetensors': b'test'}
@@ -209,7 +430,7 @@ class ImportTests(unittest.TestCase):
     def test_duplicate_destination_blocked_during_conversion(self):
         files = {'config.json': b'{}', 'model.safetensors': b'test'}
         entered = threading.Event()
-        def exporting(source, output, profile, task, precision, cancel, *args):
+        def exporting(source, output, profile, task, precision, cancel, *args, ratio):
             entered.set(); cancel.wait(5); raise Cancelled()
         body = {'url': 'https://huggingface.co/test/source', 'destination': str(self.root / 'pending')}
         with self.remote(files), patch('lazyrig.conversion.ensure_profile'), patch('lazyrig.conversion.convert', side_effect=exporting):
@@ -219,6 +440,26 @@ class ImportTests(unittest.TestCase):
                 self.service.downloads.start(body)
             self.service.downloads.cancel(job['id']); self.wait(job['id'])
 
+    def test_invalid_ratios_are_rejected_before_queuing(self):
+        body = {'url': 'https://huggingface.co/test/source', 'destination': str(self.root / 'ratio'), 'precision': 'int4'}
+        for options in ({'ratio': 0}, {'ratio': -1}, {'ratio': 1.01}, {'ratio': True}, {'ratio': '0.8'},
+                        {'ratio': float('nan')}, {'ratio': float('inf')}, {'ratio': .8, 'precision': 'int8'},
+                        {'ratio': 1, 'conversion': 'never'}):
+            with self.subTest(options=options), self.assertRaisesRegex(ValueError, 'ratio'):
+                self.service.downloads.start({**body, **options})
+        self.assertEqual(self.service.downloads.snapshot(), [])
+
+    def test_denied_hub_download_points_to_local_import(self):
+        url = 'https://huggingface.co/test/gated'
+        for status in (401, 403):
+            error = urllib.error.HTTPError(url, status, 'Denied', {}, None)
+            with self.subTest(status=status), patch('urllib.request.urlopen', side_effect=error) as fetch:
+                result = self.wait(self.service.downloads.start({'url': url, 'destination': str(self.root / 'gated')})['id'])
+                self.assertEqual(result['status'], 'failed')
+                self.assertIn(f'HTTP {status}', result['error'])
+                self.assertIn('choose its folder', result['error'])
+                fetch.assert_called_once()
+
     def test_qwen_profile_and_unsupported_formats(self):
         self.assertEqual(select_profile({'_class_name': 'QwenImage21Pipeline'}), 'qwen-image-21')
         self.assertEqual(conversion_task({}, {'_class_name': 'QwenImage21Pipeline'}, None), 'text-to-image')
@@ -226,6 +467,139 @@ class ImportTests(unittest.TestCase):
             hf_files({'siblings': [{'rfilename': 'model.gguf'}]}, '')
         with self.assertRaisesRegex(ValueError, 'currently supports'):
             conversion_task({}, {}, 'automatic-speech-recognition')
+
+    def test_local_checkpoint_uses_only_model_assets_and_preserves_source(self):
+        directory = self.root / 'downloaded model'
+        directory.mkdir()
+        (directory / 'LICENSE').write_text('Local model terms')
+        source = directory / 'checkpoint'
+        source.mkdir()
+        (source / 'config.json').write_text('{"model_type":"llama"}')
+        (source / 'model.safetensors').write_bytes(b'weight fixture')
+        (source / 'modeling_remote.py').write_text('raise RuntimeError()')
+        (source / 'pytorch_model.bin').write_bytes(b'unsupported alternate')
+        destination = self.root / 'output'
+        def export(view, output, profile, task, precision, cancel, log, logfile, phase, observe, *, ratio):
+            self.assertEqual(ratio, .8)
+            self.assertEqual((profile, task, precision), ('standard', 'text-generation-with-past', 'int4'))
+            self.assertEqual({p.name for p in view.iterdir()}, {'config.json', 'model.safetensors'})
+            self.assertEqual((view / 'model.safetensors').read_bytes(), b'weight fixture')
+            fixture_export(output)
+        with patch('urllib.request.urlopen') as network, patch('lazyrig.conversion.convert', side_effect=export):
+            job = self.service.downloads.start({'url': f'"{directory}"', 'subfolder': 'checkpoint',
+                                                'destination': str(destination), 'register': True, 'device': 'TEST.CPU',
+                                                'precision': 'int4', 'ratio': .8, 'id': 'local-llama'})
+            result = self.wait(job['id'])
+            network.assert_not_called()
+        self.assertEqual(result['status'], 'completed', result['error'])
+        self.assertEqual(result['model_id'], 'local-llama')
+        self.assertEqual(result['ratio'], .8)
+        self.assertEqual(json.loads((destination / 'lazyrig-export.json').read_text())['ratio'], .8)
+        self.assertEqual((result['source_kind'], result['bytes'], result['total_bytes']), ('local', 0, None))
+        self.assertEqual((destination / 'lazyrig-source-documents/LICENSE').read_text(), 'Local model terms')
+        self.assertTrue((source / 'modeling_remote.py').exists())
+        self.assertEqual({p.name for p in directory.iterdir()}, {'LICENSE', 'checkpoint'})
+
+    def test_local_cache_snapshot_follows_its_blobs_and_records_the_revision(self):
+        repo = self.root / 'models--org--Local-Llama'
+        rev = 'a' * 40
+        snapshot = repo / 'snapshots' / rev
+        snapshot.mkdir(parents=True)
+        (snapshot / 'config.json').write_text('{}')
+        (repo / 'refs').mkdir()
+        (repo / 'refs/main').write_text(rev)
+        (repo / 'blobs').mkdir()
+        (repo / 'blobs/data').write_bytes(b'cached fixture')
+        try:
+            (snapshot / 'model.safetensors').symlink_to('../../blobs/data')
+        except OSError as exc:
+            self.skipTest(f'File symlinks unavailable: {exc}')
+        def export(view, output, *args, ratio):
+            self.assertEqual((view / 'model.safetensors').read_bytes(), b'cached fixture')
+            fixture_export(output)
+        destination = self.root / 'export'
+        with patch('lazyrig.conversion.convert', side_effect=export):
+            job = self.service.downloads.start({'url': str(repo), 'destination': str(destination)})
+            result = self.wait(job['id'])
+        self.assertEqual(result['status'], 'completed', result['error'])
+        self.assertEqual(json.loads((destination / 'lazyrig-export.json').read_text())['revision'], rev)
+        (snapshot / 'model.safetensors').unlink()
+        outside = self.root / 'unrelated'
+        outside.write_bytes(b'outside the model')
+        (snapshot / 'model.safetensors').symlink_to(outside)
+        job = self.service.downloads.start({'url': str(snapshot), 'destination': str(self.root / 'rejected')})
+        result = self.wait(job['id'])
+        self.assertIn('outside the selected folder', result['error'])
+        self.assertFalse((self.root / 'rejected').exists())
+
+    def test_local_existing_ir_is_copied_independently_and_inputs_cannot_be_overwritten(self):
+        source = self.root / 'source'
+        fixture_export(source)
+        destination = self.root / 'imported'
+        for overlap in (source, source / 'result', self.root):
+            with self.assertRaisesRegex(ValueError, 'separate output'):
+                self.service.downloads.start({'url': str(source), 'destination': str(overlap)})
+        with patch('lazyrig.conversion.convert') as convert, patch('urllib.request.urlopen') as network:
+            job = self.service.downloads.start({'url': str(source), 'destination': str(destination), 'conversion': 'never'})
+            result = self.wait(job['id'])
+            convert.assert_not_called()
+            network.assert_not_called()
+        self.assertEqual(result['status'], 'completed', result['error'])
+        self.assertFalse(result['converted'])
+        self.assertFalse((source / 'lazyrig-export.json').exists())
+        self.assertFalse((destination / 'openvino_model.bin').samefile(source / 'openvino_model.bin'))
+
+    def test_local_partial_or_cancelled_imports_can_retry_without_touching_weights(self):
+        folder = self.root / 'weights'
+        folder.mkdir()
+        destination = self.root / 'output'
+        body = {'url': str(folder), 'destination': str(destination)}
+        (folder / 'config.json').write_text('{}')
+        (folder / 'model.safetensors').write_text('version https://git-lfs.github.com/spec/v1\n')
+        result = self.wait(self.service.downloads.start(body)['id'])
+        self.assertIn('Git LFS pointer', result['error'])
+        (folder / 'model.safetensors').write_bytes(b'real fixture bytes')
+        result = self.wait(self.service.downloads.start({**body, 'conversion':'never'})['id'])
+        self.assertIn('Enable automatic conversion', result['error'])
+        index = folder / 'model.safetensors.index.json'
+        index.write_text(json.dumps({'weight_map': {'layer.weight': 'model-00002-of-00002.safetensors'}}))
+        with patch('lazyrig.conversion.convert') as converter:
+            result = self.wait(self.service.downloads.start(body)['id'])
+            self.assertIn('Missing Safetensors shard model-00002-of-00002.safetensors', result['error'])
+            converter.assert_not_called()
+        index.unlink()
+        entered = threading.Event()
+        def exporting(source, output, profile, task, precision, cancel, *unused, ratio):
+            entered.set()
+            cancel.wait(5)
+            raise Cancelled()
+        with patch('lazyrig.conversion.convert', side_effect=exporting):
+            jid = self.service.downloads.start(body)['id']
+            self.assertTrue(entered.wait(3))
+            self.service.downloads.cancel(jid)
+            self.assertEqual(self.wait(jid)['status'], 'cancelled')
+        self.assertFalse(destination.exists())
+        self.assertFalse(list(self.root.glob('.lazyrig-download-*')))
+        self.assertEqual((folder / 'model.safetensors').read_bytes(), b'real fixture bytes')
+
+
+    def test_stalled_export_fails_and_removes_its_temporary_files(self):
+        from lazyrig.export_activity import ExportActivity
+        files = {'config.json': b'{}', 'model.safetensors': b'fixture'}
+        destination = self.root / 'idle-output'
+        def idle_worker(source, output, profile, task, precision, cancel, log, logfile, phase, observe, *, ratio):
+            phase('converting')
+            monitor = ExportActivity(output, observe, interval=.04, idle_limit=.75)
+            run_logged([sys.executable, '-u', '-c', "import time; print('Applying Weight Compression 100%'); time.sleep(30)"],
+                       logfile, cancel, log, timeout=9, monitor=monitor)
+        with self.remote(files), patch('lazyrig.conversion.ensure_profile'), patch('lazyrig.conversion.convert', side_effect=idle_worker):
+            job = self.service.downloads.start({'url':'https://huggingface.co/test/source', 'destination':str(destination)})
+            result = self.wait(job['id'])
+        self.assertEqual((result['status'], result['error_code']), ('failed', 'converter_stalled'))
+        self.assertTrue(result['compression_pass_finished'])
+        self.assertGreaterEqual(result['finished_at'], result['created'])
+        self.assertFalse(destination.exists())
+        self.assertFalse(list(self.root.glob('.lazyrig-download-*')))
 
 
 class ProcessTests(unittest.TestCase):
@@ -245,16 +619,14 @@ class ProcessTests(unittest.TestCase):
             self.assertTrue(started.exists()); cancel.set(); thread.join(8)
             self.assertFalse(thread.is_alive()); self.assertIsInstance(errors[0], Cancelled)
 
-    def test_external_interpreter_ipc_and_termination(self):
+    def test_qwen_load_uses_the_regular_worker_without_installing(self):
+        model = {'id':'qwen', 'runtime_profile':'qwen-image-21', 'pipeline':'image', 'path':'/missing-contract-model', 'device':'CPU'}
         worker = ProcessWorker.__new__(ProcessWorker)
-        cancel = threading.Event()
-        worker._external(sys.executable, 'openvino', {'pipeline': 'llm', 'path': '/missing-contract-model', 'device': 'CPU'}, cancel)
-        try:
+        with patch('lazyrig.conversion.ensure_profile') as install:
             with self.assertRaises(RuntimeError):
-                next(worker._receive(20, cancel))
-        finally:
-            worker.close()
-        self.assertFalse(worker.process.is_alive())
+                worker.__init__('openvino', model, 20, threading.Event())
+            self.assertFalse(worker.process.is_alive())
+            install.assert_not_called()
 
 
 if __name__ == '__main__': unittest.main()

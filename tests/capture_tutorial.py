@@ -23,9 +23,10 @@ from lazyrig.server import handler
 
 
 class TutorialService(Service):
-    def discover(self):
+    def discover(self, config=None):
         import openvino
-        return {'devices': self.config['devices'], 'available': True,
+        config = self.config if config is None else config
+        return {'devices': config['devices'], 'available': True,
                 'note': 'Illustrative documentation configuration; not a hardware benchmark',
                 'openvino_version': openvino.__version__}
 

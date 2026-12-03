@@ -1,6 +1,6 @@
 # Model settings
 
-Open **Models → Settings** for a registered model. The controls and advanced JSON edit the same stored properties. A blank control removes that override and leaves OpenVINO's default in effect. Saving requires an idle server. Display names, prompt templates, sampling defaults and idle timers reuse healthy resident workers. Changes to the model path, device, pipeline, native plugin/KV settings, MTP enablement or image scheduler unload only the affected worker; **Load** or the next request compiles it. Device budget/policy changes evict only the occupants needed to satisfy the new policy. Failed validation does not alter the saved configuration or unload a working model.
+Open **Models → Settings** for a registered model. The controls and advanced JSON edit the same stored properties. A blank control removes that override and leaves OpenVINO's default in effect. Saving requires an idle server. Display names, prompt templates, sampling defaults and idle timers reuse healthy resident workers. Changes to the model path, device, pipeline, native plugin/KV settings, MTP enablement or image scheduler reload the affected resident worker in the background. A model that was unloaded compiles on **Load** or its next request. Device budget/policy changes evict only the occupants needed to satisfy the new policy. Failed validation does not alter the saved configuration or unload a working model.
 
 The model name or gear opens a foreground settings dialog. Its tabs group General,
 Devices, Generation, Runtime and Advanced controls; **Save model settings** applies
@@ -43,9 +43,10 @@ change precision, expand weights, raise memory budgets, or disable devices by
 brand. Whole-model CPU fallback requires CPU selected and fallback explicitly allowed in Automatic; it is
 not an RTX GPU fix.
 
-References:
+Related upstream information
+
 - [OpenVINO 2026 GPU enumeration](https://docs.openvino.ai/2026/openvino-workflow/running-inference/inference-devices-and-modes/gpu-device.html)
-- [A separate NVIDIA OpenCL FP16 failure report](https://github.com/openvinotoolkit/openvino/issues/33600#issuecomment-3758837071) — a possible limitation, not evidence about this machine.
+- [NVIDIA OpenCL FP16 failure report](https://github.com/openvinotoolkit/openvino/issues/33600#issuecomment-3758837071)
 
 The **Device** menu in each model row has checkboxes. Select the devices
 allowed to run that model, choose the **Primary device**, and click **Apply**.
@@ -108,18 +109,14 @@ alone do not prove incompatibility, and selecting multiple devices does not
 force an even split or establish measured VRAM usage. Native model, runtime and
 driver limitations still apply. This control does not implement tensor parallelism.
 
-**Known Windows split failure:** an operator-reported Arc Pro B60 + Iris Xe
-HETERO attempt compiled but crashed during the first generation probe with
-`0xC0000005` in `igdrcl64.dll` (driver `32.0.101.9150`, reported OpenVINO/GenAI
-2026.4.0). No probe token was produced. The supplied memory readings did not
-show the configured host-RAM or process-commit guard being reached. Different
-GPU architectures or driver branches are possible factors, not a confirmed cause.
-A later dashboard showing a newer runtime does not establish that splitting is fixed.
+**Known Windows split failure.** One Arc Pro B60 and Iris Xe HETERO configuration
+on OpenVINO/GenAI 2026.4.0 and driver `32.0.101.9150` compiled, then exited
+with `0xC0000005` in `igdrcl64.dll` during its first generation probe.
 
 Use **Single device** for the basic setup. For a failed split, expand
 **Recent activity → Load plan & attempts → Copy load details** to retain the
 runtime versions, native exit code, bounded Python fault trace and probe stage.
-These diagnostics are not a native crash dump, and the failure remains unresolved.
+Use those details to identify the configuration that failed.
 
 References:
 - [OpenVINO Heterogeneous Execution](https://docs.openvino.ai/2026/openvino-workflow/running-inference/inference-devices-and-modes/hetero-execution.html)
@@ -146,9 +143,8 @@ budgets. It is a process commit limit, not a cap on VRAM, every driver-managed
 allocation or total machine usage. Without a valid RAM reading no commit limit
 is installed. Other applications can still consume RAM after the limit is set.
 The terminal's `load memory guard v2` entries report the installed limit and
-lowest sampled free RAM. Actual protection against the reported RTX shared-RAM
-growth still requires native validation; these checks do not establish its
-cause or guarantee that a split will load.
+lowest sampled free RAM. Compare these with the worker's peak commit and the
+device driver's memory readings when diagnosing a failed load.
 
 The full-GPU weight check reads only the exported language `.bin` file size,
 not the tensor contents. It compares against the configured GPU budget. It is conservative screening,
@@ -250,10 +246,52 @@ that an export fits. To keep multiple models loaded together under the budget
 policy, enter measured peak reservations that cover weights, caches and runtime
 buffers. Model size on disk alone does not establish peak runtime memory.
 
+## Sparse prefill
+
+In **Models → Settings → Runtime**, choose **Sparse prefill** for a language model.
+**Off** keeps ordinary prompt processing. **Tri-shape** attends to the beginning
+and recent part of a long prompt. **XAttention** selects blocks according to their
+estimated importance. Both apply while the model reads input. Token generation
+then uses the full available context.
+
+Selecting a mode uses the installed OpenVINO GenAI defaults. Open **Advanced
+sparse settings** to see the values the runtime reports. Fill in a field to
+override it for this model, or clear it to inherit the runtime value again.
+For example, the XAttention defaults in GenAI 2026.4.1 and the November 18
+2027.0 nightly are a threshold of 0.8, a block size of 64 and a stride of 8.
+The best values depend on the model, device and prompt length. Batch size, KV
+cache budget and checkpoint interval remain independent settings.
+
+OpenVINO 2026.4.1 (build `e213a147257`) and the November 18 nightly
+(`6043682ab0e`) can automatically select a four-bit KV cache for a model
+with INT4 weights. The Intel GPU XAttention kernel in those builds accepts
+FP16 and signed eight-bit cache tensors. For GPU XAttention, choose
+**INT8 · u8** or **FP16** under **KV-cache precision**. The Intel GPU plugin
+maps the eight-bit setting to signed INT8. The model weights retain their
+original precision. See the
+[GPU precision selection](https://github.com/openvinotoolkit/openvino/blob/e213a147257/src/plugins/intel_gpu/src/runtime/execution_config.cpp#L286-L303),
+[eight-bit precision conversion](https://github.com/openvinotoolkit/openvino/blob/e213a147257/src/plugins/intel_gpu/src/runtime/execution_config.cpp#L361-L367)
+and [XAttention kernel requirements](https://github.com/openvinotoolkit/openvino/blob/e213a147257/src/plugins/intel_gpu/src/graph/impls/cm/paged_attention.hpp#L24-L79).
+
+If a load reports **No layout format available for
+pagedattentionextension** with XAttention enabled, set **KV-cache precision**
+to **FP16**, save and reload with the same device and sparse settings. This
+resolved the reported `Qwen3.8-27B-int4-ov` failure on OpenVINO 2026.4.1
+with all four advanced XAttention fields left blank. A short chat request can
+confirm the model loads before you run a longer benchmark.
+
+Sparse prefill needs a compatible CPU or GPU running a continuous-batching
+pipeline. If a load reports an unsupported kernel or placement, select **Off**
+to restore the model's previous attention behavior.
+
+See the [OpenVINO GenAI sparse prefill guide](https://openvinotoolkit.github.io/openvino.genai/docs/concepts/optimization-techniques/sparse-attention-prefill/) for the algorithms and parameters.
+
 ## Text sampling and Qwen3.8 presets
 
-The default output token budget is **8,192** when neither the model nor the
-request specifies one. It includes reasoning, tool calls and the visible answer.
+When neither the model nor the request specifies an output budget, the server
+uses half the context window, rounded down and capped at **8,192 tokens**.
+A 2,048-token model therefore defaults to 1,024 tokens for output. The budget
+includes reasoning, tool calls and the visible answer.
 A saved model budget or an explicit conversation/API value still takes precedence;
 clear an override to inherit the default. The configured context limit still
 covers input plus output, and context-overflow checks remain in effect.
@@ -348,6 +386,12 @@ also release it. A zero idle timeout disables timed unloading. Changing retentio
 alone does not recompile a healthy worker; the new choice applies to subsequent
 requests.
 
+For example, with the chat model on an Arc B60 and Qwen-Image-2.1 on Iris Xe,
+**Automatic** and an idle timeout of **0** let both models stay loaded between
+turns. Generating a picture and then editing it switches Qwen to its editing
+pipeline on the Iris Xe. Chat reports that switch. Consecutive edits can reuse
+the editing pipeline, and selecting **Load** on the Models page preserves it.
+
 Idle workers release the previous request's input/output tensors and random
 generator references. A retained native runtime may cache compiled models and
 working allocations. Process exit releases that worker's owned allocations;
@@ -363,7 +407,7 @@ Image models have an **Image editing** section showing capability detection and 
 
 Use the same alias at `/v1/images/generations` and `/v1/images/edits`. The server changes the native pipeline automatically, unloading the previous worker first. The **Load** button loads the generation pipeline; the first edit switches it to editing. Both modes use the selected device and plugin settings. Memory reservation must cover the larger of the generation/editing peaks, including editing's extra encoders and working memory. A text model displaced by an edit reloads when next requested. Enable **Text model after images → Restore previous text models** for eager restoration instead.
 
-Qwen-Image-2.1 uses source-image conditioning and has no denoising-strength control. Compatible classic diffusion models expose **Default edit denoising strength**, saved as `generation.strength`, in `(0, 1]` (default 0.8). This is separate from guidance and inference steps. One source image is supported, without a mask. The **Chat → Edit image** task sends the selected image to the real edit API.
+Qwen-Image-2.1 uses source-image conditioning and has no denoising-strength control. Compatible classic diffusion models expose **Default edit denoising strength**, saved as `generation.strength`, in `(0, 1]` (default 0.8). This is separate from guidance and inference steps. Qwen accepts 1–10 ordered reference images. FLUX.2 [klein] accepts one reference and uses it for image conditioning. Describe the change in the prompt and omit denoising strength, masks and negative prompts for Klein. Classic adapters accept one reference. The **Chat → Edit image** task sends the pictures in the order shown in the composer.
 
 Omitted API `size` or `size: "auto"` uses the model's saved output dimensions. Hermes may request 1536×1024 or 1024×1536 for landscape/portrait output. To permit this, raise **Maximum width/height** and the memory reservation as appropriate, or ask Hermes for square 1024×1024 output. The server rejects requests beyond configured maxima instead of silently resizing them.
 
@@ -375,7 +419,13 @@ Choose **VLM · text + images** for a complete vision-language OpenVINO export. 
 
 The settings panel detects a bundled OpenVINO MTP head: both `openvino_mtp_model.xml` and `openvino_mtp_model.bin` must exist in the model directory. Detection makes the enable option available; the native runtime validates architecture/device compatibility during Load. A source architecture's MTP layer does not establish that an existing export contains it. Download a compatible export containing the head or export it using that model's supported OpenVINO procedure. The importer preserves an existing export's XML/BIN files; this setting does not convert missing MTP weights.
 
-Enable **MTP decoding**, choose **MTP device**, then set **Draft tokens per step** (integer 1–64, default 2). **Same as model** is the default and follows the main model's resolved device, including automatic fallback. Choose a configured CPU or GPU to run the bundled head there explicitly. This does not change the main model's device or select another model. The console visibly changes the model temperature to **0** and prefix caching to **Disabled** before saving. Frontend requests must also use temperature 0; conflicting requests fail with an explanatory error. MTP and `prompt_lookup` cannot be combined. Enabling/disabling MTP or changing its device unloads the worker; **Load** or the next request applies the new configuration. Changing only the draft-token count reuses a healthy worker.
+Enable **MTP decoding**, choose **MTP device**, then set **Draft tokens per step** (integer 1–64, default 2). **Same as model** is the default and follows the main model's resolved device, including automatic fallback. Choose a configured CPU or GPU to run the bundled head there explicitly. This does not change the main model's device or select another model. The console sets temperature to **0**. On GenAI builds with synchronized main and draft caches, **Reuse cached prompt prefixes** stays editable with MTP on. Older builds pause reuse until MTP is switched off. The dashboard preserves the saved choice. Frontend requests must also use temperature 0; conflicting requests fail with an explanatory error. MTP and `prompt_lookup` cannot be combined. Enabling/disabling MTP or changing its device unloads the worker; **Load** or the next request applies the new configuration. Changing only the draft-token count reuses a healthy worker.
+
+The GenAI 2026.4.1 MTP graph omits the `xattention_block_size` input required by XAttention. Choose **Off** or **Tri-shape** under **Sparse prefill** to enable MTP. The dashboard and API enforce this for new settings. An older model saved with both options can be repaired by switching either one off. [OpenVINO GenAI MTP graph construction](https://github.com/openvinotoolkit/openvino.genai/blob/ab01d1771e4/src/cpp/src/speculative_decoding/continuous_batching/mtp_strategy.cpp#L65-L72)
+
+For a Bench run measuring prompt processing at a cached depth, **LazyRig default · Enabled** and **Enabled** both request prefix reuse on paged-attention workers. If a previous build saved **Disabled**, select the default or **Enabled** and save once. The original GenAI scheduler constructor defaults to disabled. LazyRig enables reuse when it builds a scheduler, matching GenAI’s paged pipeline default. GenAI 2026.4.1 requires reuse to be off during hybrid MTP. Newer builds that include [GenAI #4499](https://github.com/openvinotoolkit/openvino.genai/pull/4499) support greedy MTP with shared prefixes. The worker receives the applicable setting on every load, including after a runtime upgrade or rollback.
+
+On the November 21 GenAI nightly, a Qwen3.5-0.8B CPU test with MTP reported zero hits after a priming request limited to one output token. Priming with either two or eight output tokens made 512 prompt tokens reusable on the next request. For cached-depth benchmarks with MTP, verify the hit count on the measured request.
 
 With MTP enabled, LazyRig currently loads the main language model on one device
 and skips automatic multi-device splitting. Moving the MTP head does not offload
@@ -388,7 +438,7 @@ to try automatic model splitting. Runtime, cache and head memory still need
 headroom beyond the main weights; increasing the configured budget does not
 increase physical memory.
 
-This follows the [official OpenVINO Qwen3.8-27B example](https://huggingface.co/OpenVINO/Qwen3.8-27B-int4-ov): `genai.draft_model(model_path, device)` is supplied to the LLM/VLM constructor, `SchedulerConfig.enable_prefix_caching` is false, and generation uses greedy decoding with `num_assistant_tokens`. The [native draft-model API](https://docs.openvino.ai/2026/api/genai_api/_autosummary/openvino_genai.draft_model.html) accepts the head's selected device. Native architecture/device compatibility is still checked during loading and generation; CPU/GPU routing tests do not establish support or speed gains for every hardware pair. Managed multi-device SDPA splitting still requires MTP disabled.
+LazyRig supplies `genai.draft_model(model_path, device)` to the LLM/VLM constructor and uses greedy decoding with `num_assistant_tokens`. GenAI applies the main scheduler’s cache preference to the bundled MTP head. [OpenVINO GenAI speculative decoding](https://openvinotoolkit.github.io/openvino.genai/docs/concepts/optimization-techniques/speculative-decoding/) The [native draft-model API](https://docs.openvino.ai/2026/api/genai_api/_autosummary/openvino_genai.draft_model.html) accepts the head's selected device. Native architecture/device compatibility is still checked during loading and generation; CPU/GPU routing tests do not establish support or speed gains for every hardware pair. Managed multi-device SDPA splitting still requires MTP disabled.
 
 LazyRig reserves both participating devices for the request. A separate head device reserves its full configured budget while resident, because the head also needs output-layer weights and runtime cache; its BIN file alone is not a peak-memory estimate. This is scheduler accounting, not an allocation of all that memory. On the same device, include head/cache overhead in the main model's reservation. A CPU head uses the Devices CPU inference-thread default unless explicitly overridden in the model's properties. A different-device head uses its own latency preference instead of inheriting GPU-only main-model properties. Loading logs and worker state report the selected MTP device.
 
@@ -398,12 +448,11 @@ For API configuration, send to `POST /api/settings`:
 {
   "model": "my-vlm",
   "mtp": {"enabled": true, "num_assistant_tokens": 2, "device": "CPU"},
-  "generation": {"max_tokens": 8192, "temperature": 0},
-  "scheduler_config": {"enable_prefix_caching": false}
+  "generation": {"max_tokens": 8192, "temperature": 0}
 }
 ```
 
-These objects replace previous values, so include other settings you want to keep. Omit `mtp.device` or set it to `""` for **Same as model**. Per-request `num_assistant_tokens` overrides the saved count only when MTP is enabled; it survives retries and image-generation handoffs without changing model defaults. Responses report applied generation settings in `x_mtp`. The head's device is a saved load-time setting, not a request parameter. Set `mtp.enabled` to false to disable MTP; choose any desired temperature/prefix settings separately afterward.
+These objects replace previous values, so include other settings you want to keep. Omit `mtp.device` or set it to `""` for **Same as model**. Per-request `num_assistant_tokens` overrides the saved count only when MTP is enabled; it survives retries and image-generation handoffs without changing model defaults. Responses report applied generation settings in `x_mtp`. The head's device is a saved load-time setting, not a request parameter. The worker checks the installed GenAI build when applying `scheduler_config.enable_prefix_caching`. Older registrations with `mtp.pause_prefix_caching` are accepted. Temperature can be adjusted separately.
 
 ## KV cache
 
@@ -414,15 +463,24 @@ These objects replace previous values, so include other settings you want to kee
 | Key / value group size | `KEY_CACHE_GROUP_SIZE`, `VALUE_CACHE_GROUP_SIZE` | Nonnegative integers; layout and head-dimension compatibility are checked by OpenVINO |
 | Key quantization mode | `KEY_CACHE_QUANT_MODE` | `BY_CHANNEL` or `BY_TOKEN` |
 | Initial attention cache | `scheduler_config.cache_size` | Whole GiB, including KV and linear-attention state; 0 or omitted allocates on demand. Not a hard RAM/VRAM cap |
-| Reuse prompt prefixes | `enable_prefix_caching` | Boolean; omitted keeps the native default |
+| Reuse prompt prefixes | `enable_prefix_caching` | Enabled by default on paged-attention workers. Explicit `false` opts out for this model |
 | Tokens per scheduler step | `max_num_batched_tokens` | Positive integer |
 | Sequence limit | `max_num_seqs` | Positive integer; blank defaults to **1**, matching the one active request per model worker. Higher values do not enable concurrent requests in LazyRig |
-| Hybrid checkpoint interval | `cache_interval_multiplier` | Optional nonnegative integer multiplier; 0 requires prefix caching disabled |
+| Hybrid checkpoint multiplier | `cache_interval_multiplier` | KV cache blocks per checkpoint. Editable with sparse prefill Off or Tri-shape. |
+| Checkpoint spacing (tokens) | `checkpoint_spacing_tokens` (LazyRig) | Editable with XAttention. The worker converts the token count to a native multiplier for its placement. |
 | Dynamic split / fuse | `dynamic_split_fuse` | Boolean |
 
 **Device support:** these are real runtime properties, not guarantees that every device/model supports every value. Intel documents GPU INT4 KV compression with `u4` from OpenVINO 2026.2; support and precision defaults change with runtime, device and attention backend. The settings catalog leaves final device/model validation to OpenVINO during Load instead of silently replacing your choice. Separate key/value overrides can supersede the shared precision, so clear them when you want one precision for both. INT4 can affect output quality; compare it with INT8 for your model.
 
 The supported Python GenAI binding takes an integer `cache_size`; fractional GiB are rejected before saving. Advanced JSON may use `num_kv_blocks` for a smaller explicit allocation, or `num_linear_attention_blocks` for supported hybrid models. Do not set both nonzero `cache_size` and `num_kv_blocks`. The hybrid checkpoint multiplier trades memory for prefix reuse granularity and has no effect on models without linear-attention state. Leave it blank to retain the runtime's adaptive value.
+
+The dashboard shows the token spacing and its multiplier side by side for the selected primary device. For example, 4,096 tokens corresponds to a multiplier of 256 on an Intel GPU with dense attention or Tri-shape, or 16 with GPU XAttention. The larger XAttention KV pages hold 256 tokens each. The separate **Attention scoring block size** controls prefill scoring. On CPU, paged attention uses 32 tokens per KV block.
+
+Switching modes keeps the token interval. If it falls between two whole cache blocks, enter a supported interval or clear the editable field for **Runtime default · adaptive**. In advanced scheduler JSON, supply one of the two keys or omit both. A stored native multiplier keeps its literal meaning. A stored token interval is resolved for the worker's placement on load. With the default cache preference, a saved zero interval disables prefix reuse. Explicitly enabling reuse requires a positive interval or adaptive spacing.
+
+With on-demand allocation, hybrid checkpoints spaced farther apart than **Tokens per scheduler step** can yield zero cache hits across requests. In a native Qwen CPU test at 16K, both dense attention and XAttention returned zero hits with 4,096-token checkpoints and 1,024-token steps. On the same XAttention workload, changing only the scheduler step to 4,096 restored all 16,384 tokens. In a dense run with a 4,352-token step, the runtime restored only 4,096 tokens. On dense attention, a 1 GiB **Initial attention cache** held all 16,384 tokens with the original 1,024-token step and the same effective checkpoint multiplier. The cache budget a larger model needs depends on its weights, recurrent state, KV precision and available memory.
+
+The dashboard flags on-demand allocation when the scheduler step is smaller than the fixed checkpoint interval or is not a whole multiple of it. To keep a small scheduler step, set an initial cache allocation the device can accommodate. With on-demand allocation, try matching the step to the checkpoint spacing. A smaller checkpoint interval also consumes more recurrent-state memory. Check actual reuse in `usage.prompt_tokens_details.cached_tokens`. For workers with explicit scheduler options, `/api/state` lists the values passed to the resident worker under `scheduler.workers[].scheduler_config`, including the cache flag and step size. The load-complete line in the terminal shows both.
 
 For hybrid models such as Qwen3.8, a fixed cache allocation with prefix caching
 disabled reserves a full recurrent state per scheduler sequence. GenAI's bare

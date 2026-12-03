@@ -1,6 +1,72 @@
 # Image settings and official reference values
 
-Checked against the [Qwen-Image-2.1 model card](https://huggingface.co/Qwen/Qwen-Image-2.1), its [scheduler configuration](https://huggingface.co/Qwen/Qwen-Image-2.1/blob/main/scheduler/scheduler_config.json), the [OpenVINO notebook](https://github.com/openvinotoolkit/openvino_notebooks/tree/latest/notebooks/qwen-image-2.1), and the native GenAI implementation on September 28, 2026.
+Use the image model’s registered alias for generation or editing. With a compatible Qwen-Image-2.1 or Turbo export, supply up to ten inputs and describe how each should guide the edit. See [Edit with ordered references](GETTING-STARTED.md#edit-with-ordered-references) for the general workflow and a ten-picture room example. Model-specific settings below follow the [Qwen-Image-2.1 model card](https://huggingface.co/Qwen/Qwen-Image-2.1) and its [scheduler configuration](https://huggingface.co/Qwen/Qwen-Image-2.1/blob/main/scheduler/scheduler_config.json).
+
+## Edit one image with FLUX.2 [klein]
+
+New registrations use these settings when the export identifies the checkpoint.
+
+| FLUX.2 [klein] checkpoint | Steps | Guidance |
+| --- | ---: | ---: |
+| Distilled 4B or 9B | 4 | 1.0 |
+| Base 4B or 9B | 50 | 4.0 |
+
+LazyRig reads the export's `is_distilled` flag, saved source metadata, or an official checkpoint ID. An unidentified export keeps the generic settings. You can override either value per model or per request. For an existing registration, choose **Model settings → Generation → Use model defaults**, then **Save model settings** to apply both values. [Distilled model card](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B) · [Base model card](https://huggingface.co/black-forest-labs/FLUX.2-klein-base-4B)
+
+Register a native-compatible Klein OpenVINO export with its VAE encoder. In
+Chat, select the Klein image model, choose **Edit image**, attach one picture
+and describe the change. API clients can send the same prompt and picture to
+`POST /v1/images/edits` under the registered alias. Omit `strength`,
+`negative_prompt` and `mask`.
+
+Leave **Image size** on **Automatic** to follow the reference when recoloring or
+retouching. LazyRig uses the source dimensions when they fit the configured
+limits and 64-pixel grid. Otherwise it fits the same aspect ratio where
+possible, or a nearby grid size. A 1280 × 720 reference with 1024-pixel
+limits produces a 1024 × 576 edit. Use **Custom dimensions** to request a
+different canvas.
+
+LazyRig runs the edit through OpenVINO GenAI's `Image2ImagePipeline`, which
+accepts one Klein reference per request. Intel's older multi-reference example
+runs the Optimum Intel pipeline during inference. LazyRig uses Optimum during
+conversion and runs inference through native GenAI. [Intel's Optimum example](https://github.com/openvinotoolkit/openvino_notebooks/tree/695dd8242f299860126740c0fe2387a3eef13632/notebooks/flux.2-klein)
+
+## Named Klein LoRA presets
+
+Open **Models**, select the registered Klein model, then choose **General → Create LoRA preset**. Enter a new API alias, choose a local transformer LoRA in Diffusers `.safetensors` format, and set its strength. Start with the strength recommended for that adapter. Each preset points to the same export and copies the base model's saved generation, device, and memory settings at creation. Edit the preset's own settings to change its adapter or strength.
+
+Some Klein exports use a split in the transformer attention graph. When a preset loads, LazyRig prepares a temporary view for OpenVINO so it can attach the adapter to the correct split output. The view shares the original files where the filesystem permits. If file links are unavailable, allow enough temporary disk space for the model components. The worker releases the view after unloading.
+
+Select the alias for **Generate image** or **Edit image** in Chat. Edits take one reference image. For an API request, set `model` to the same alias. A worker is specific to its alias and operation. Removing a preset from the registry preserves the model and adapter files.
+
+Match the adapter to the checkpoint it was trained for. LazyRig checks paired `transformer.…lora_A.weight` and `lora_B.weight` tensors (also `down` and `up`) against the export's transformer layer names. GenAI checks the weights during native loading. The adapter file stays on the server. [GenAI adapter guide](https://openvinotoolkit.github.io/openvino.genai/docs/guides/lora-adapters/)
+
+### Compare a Klein LoRA on Intel Iris Xe
+
+This comparison uses the distilled **FLUX.2 [klein] 4B** export and a checkpoint-matched pixel-art adapter. Download the local Diffusers transformer adapter from its model card. The example prompt includes its trigger phrase. [Pixel Art Sprite LoRA](https://huggingface.co/Limbicnation/pixel-art-lora)
+
+1. In **Devices**, find **Intel Iris Xe Graphics** and note its OpenVINO device ID. In the base model’s **Device** menu, choose **Single device**, select Iris Xe as the primary device and select **Apply**. Device numbering varies by system.
+2. From the base model’s **General → Create LoRA preset**, enter an alias such as `klein-pixel`, browse to the adapter and set **Adapter strength** to `0`. Select **Create preset**. Check that the preset also targets Iris Xe.
+3. In Chat choose **Generate image** and select the **base** model. Open **Conversation settings** and set **Image size → Custom dimensions** to `640 × 384`, **Steps** to `4`, **Guidance** to `1` and **Seed** to `529`. Leave prompt enhancement off. Send the following prompt and download the result:
+
+   > Pixel art sprite of a small orange maintenance robot, full body, facing left, on a plain dark background.
+
+4. Select `klein-pixel` in the same task. Repeat the exact prompt with identical settings at strength `0`. Then open the preset’s model settings, change **General → Adapter strength** to `1`, select **Save model settings**, and generate a third image. Record the device each job actually used in **Models → Recent activity → Load plan & attempts** for the associated load. Match the successful device ID to the full name in **Devices**.
+5. Compare the three downloaded PNGs side by side. Base and strength zero provide the control. At strength one, inspect the robot’s outline, palette and individual pixel shapes for the adapter’s effect.
+
+
+## Image timings
+
+Expand **Image timings** below an image or in its Activity entry for queue, worker load or reuse, denoising, VAE decode, and total time to the saved PNG. These measurements are also returned in `x_inference.timings`. [Image API](API.md#image-timings)
+
+## Mark a picture for a follow-up edit
+
+Click an input thumbnail or generated image in Chat to open its full preview.
+Choose **Pen**, **Circle**, or **Arrow**, select an ink color and width, and drag
+over the detail. **Undo** removes the last mark. **Send to chat** places a copy in
+the current composer so you can add your next instruction. Marking a draft
+attachment keeps its position among the other pictures. The original picture
+and any saved server PNG stay intact.
 
 ## Dimensions
 
@@ -24,7 +90,7 @@ Existing registrations keep their maxima. Click **Allow all listed preset sizes*
 
 **AUTO / Export default** is the recommended starting point. OpenVINO reads `scheduler/scheduler_config.json`. The settings section shows that file's values and permits supported overrides through `diffusion_scheduler`, separate from the LLM batching/KV `scheduler_config`.
 
-Qwen-Image-2.1's official scheduler configuration:
+The base Qwen-Image-2.1 checkpoint supplies these scheduler settings. Turbo disables dynamic shifting, uses a static shift of 1.0, and has a null terminal shift.
 
 | Setting | Reference value | Meaning |
 | --- | --- | --- |
@@ -40,55 +106,54 @@ Blank named fields inherit the exported value. Advanced override JSON supports t
 
 Qwen's sampler selector allows AUTO or FLOW_MATCH_EULER_DISCRETE. Compatible classic diffusion exports additionally offer the native DDIM/Euler/PNDM/LCM selections; loading and inference validate compatibility, and changing the sampler changes the output. LCM generally requires a matching model. Unknown export families retain AUTO.
 
-The checked Qwen path directly computes `calculate_shift(image_seq_len)` and calls `set_timesteps_with_mu`, which applies exponential shifting. Its generic `time_shift_type` field is visible in the export snapshot but is not an effective switch on that path. The checked FlowMatch parser also does not consume the Diffusers `use_karras_sigmas`, `use_beta_sigmas`, `use_exponential_sigmas`, `invert_sigmas` or `stochastic_sampling` flags. These flags remain in the source configuration; LazyRig rejects them as override controls rather than presenting ineffective options.
+On the native Qwen path, the image sequence length determines the timestep shift. The export snapshot can contain other Diffusers options. LazyRig rejects unsupported overrides, including `use_karras_sigmas`, `use_beta_sigmas`, `use_exponential_sigmas`, `invert_sigmas` and `stochastic_sampling`.
 
 ## Reference generation and runtime settings
 
-**Use Qwen official defaults** selects AUTO with no scheduler overrides and uses the official model-card dimensions and step count: 2048×2048 output and 40 steps. LazyRig uses seed -1 (fresh noise per job); the example seed 42 is reproducibility data, not a quality recommendation. Width/height admission caps reset to 2752. Guidance, negative prompt and text-encoder limit are omitted so the exported pipeline supplies their defaults. There is no notebook-specific optimized generation preset. Save applies the reset. Existing saved custom settings remain until explicitly changed.
+New Qwen-Image-2.1 registrations use 2048 × 2048 for a square output. The base checkpoint starts at 40 steps. For Qwen-Image-2.1-Turbo, LazyRig selects **8 steps, guidance scale 1.0, and the export's FlowMatch Euler scheduler**, with the default negative prompt disabled. Both presets use a fresh seed per job and accept explicit output dimensions. For an existing official Turbo import, open **Model settings → Runtime → Diffusion scheduler**, choose **Use Qwen Turbo defaults**, then **Save**. This resets the generation dimensions as well. To compare two exports, use identical dimensions, references, prompt, and a fixed seed on both.
+
+Turbo's checkpoint stores eight specific noise levels in `model_index.json` as `sample_sigmas`. The OpenVINO GenAI Qwen pipeline used in v0.42 builds its own schedule from the step count. Eight native steps can therefore produce a different result from Qwen's published Diffusers examples. [Official Turbo checkpoint](https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo) · [Checkpoint schedule](https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo/blob/main/model_index.json) · [Native scheduler implementation](https://github.com/openvinotoolkit/openvino.genai/blob/473df22fa3d8f2e1e4ed135b8db358e9ac47d34c/src/cpp/src/image_generation/schedulers/flow_match_euler_discrete.cpp#L286-L324)
 
 | Control | Native option / behavior |
 | --- | --- |
 | Inference steps | `num_inference_steps` |
 | Guidance scale | `guidance_scale`; blank inherits the export/native default |
 | Negative prompt | `negative_prompt`; disabled means omitted, enabled may be empty |
-| Text encoder token limit | `max_sequence_length`, Qwen native default 8192; blank keeps native default |
-| Seed | `-1` resolves to a random seed once per job; nonnegative values remain exact. `TorchGenerator(seed)` for Qwen; native RNG for other exports |
+| Text encoder token limit | `max_sequence_length`, Qwen native default 8192. For multi-reference edits, Auto adds room for the pictures’ visual tokens. An explicit limit covers text and pictures together. |
+| Seed | `-1` resolves to a random seed once per job; nonnegative values remain exact. The main server uses OpenVINO’s seeded generator. An image created with the former Torch generator can differ at the same seed. |
 | Default width/height | Explicit `width`/`height`, including edits |
 | Memory after requests | Automatic retention by default; keeps a successful worker until required restoration or another request needs the memory, with explicit keep/unload overrides |
 | Runtime tuning | Existing device, compute-precision hint, performance hint, streams, CPU threads and compiled-model cache controls |
 
-Qwen's extra CFG pass requires a supplied negative prompt and guidance greater than 1. Merely raising guidance without a negative prompt does not enable that pass in the checked implementation. The official reset leaves the negative-prompt checkbox disabled. An enabled empty string is different from omission. The token limit controls prompt encoding; scheduler sequence-length anchors control image latent timesteps.
+Qwen-Image-2.1 uses separate OpenVINO pipelines for generation and editing. Switching operations replaces the image worker on its selected device. Consecutive edits reuse a retained edit worker, including when the reference image or output size changes. A chat model on a separate GPU can stay loaded throughout. An explicit idle timeout, manual unload, or device memory policy still applies.
 
-The checked notebook uses the chosen device with the pipeline's default plugin settings. It does not establish universal NUM_STREAMS, CPU-thread or KV-quantization values for every image model or Intel GPU. Leave runtime overrides blank unless validating a specific device setting. Image diffusion settings do not accept LLM SchedulerConfig or MTP controls.
+Qwen's extra classifier-free guidance pass requires an enabled negative prompt and guidance greater than 1. The official reset leaves the negative-prompt checkbox disabled. An enabled, empty prompt still counts as supplied. The token limit controls prompt encoding. The scheduler’s sequence-length settings control image latent timesteps.
+
+Leave image runtime overrides blank to use the chosen device’s plugin defaults. LLM scheduler and MTP settings apply to text models.
 
 ## Supported capabilities and limits
 
 The dimensions, sampler, shift controls, steps, guidance, seed, negative prompt, text-encoder limit, runtime properties and worker-retention settings are exposed. Several upstream features require more than settings:
 
-- The current Qwen OpenVINO image-edit adapter accepts one reference image and no separate mask. The model card's up-to-ten-image and broader editing features are not all available through this adapter.
-- Explicit transparency/background selection, multiple outputs per request, LoRA workflows and component-by-component device/offload configuration are not exposed/validated as Qwen controls in LazyRig. The checked PyTorch CPU-offload example is not an OpenVINO plugin property.
-- TaylorSeer is a generic GenAI generation option, but the checked Qwen native pipeline does not consume it; no Qwen acceleration toggle is advertised.
-- Native automatic edit sizing follows the source aspect ratio when dimensions are omitted. LazyRig continues using saved/explicit dimensions so that its configured output caps remain enforceable.
-
-The 2026-10-22 [tutorial captures](GETTING-STARTED.md#5-generate-an-image) show a returned Qwen image and VLM continuation, followed by a nighttime edit and completed VLM continuation on the operator's Windows/Intel setup. They are workflow examples, not a performance benchmark or broad quality assessment. Image-edit fidelity depends on the model, export, settings and target hardware; a completed job alone does not establish visual correctness.
+- Qwen-Image-2.1 accepts 1–10 ordered reference pictures, each with its own dimensions. Describe their roles with Picture 1, Picture 2 and so on. Each edit returns one RGB image. Larger reference sets increase the memory needed for attention, even at a small output size. The number that fits depends on the export and device.
+- LazyRig v0.42 has no Qwen-Image-2.1 controls for transparent backgrounds, multiple outputs per call, component-by-component offloading or LoRA adapters. Intel’s [OpenVINO GenAI image support table](https://openvinotoolkit.github.io/openvino.genai/docs/supported-models/#image-generation-models) lists native LoRA support separately for each architecture.
+- The Qwen-Image-2.1 pipeline used here does not use GenAI’s TaylorSeer option.
+- On Automatic, edit output follows the first reference within the selected model grid and bounds. Other references are conditions, not canvas sizes. Choose Custom dimensions to use a different size.
 
 ## Noisy or unchanged Qwen edits
 
-The chat image tool requests a fresh seed for each invocation, including chained edits. Newly registered Qwen models and the official-defaults reset use seed `-1`. Existing saved fixed seeds are preserved: use `-1` in model settings or the direct image/edit request for fresh noise, or supply a different fixed edit seed. The chat sampling seed does not control the chat image tool.
+Check the **resolved seed** in **Response JSON**. If the edited picture closely resembles the first generation and shows halos or excessive saturation, try a different edit seed. The chat image tool requests a fresh seed for each invocation. In direct **Edit image**, choose `-1` for a fresh seed or enter a specific seed in **Conversation settings**.
 
-A Qwen contributor traced a closely matching haloed, oversaturated near-copy to reusing the generation noise for editing: the same RNG, seed and output shape can reproduce the original noise. The reporter confirmed that changing only the edit seed resolved that case. LazyRig previously used 42 by default for both operations. This is a strong explanation to test, not confirmation that every failed edit has that cause. A separate report describes degradation despite different seeds.
-
-For a controlled check, edit the **original** source again with the same prompt, 1280×960 dimensions, 40 steps and existing scheduler/guidance settings, changing only the seed to `12345` (provided the original seed differed). If it succeeds, the preset was not the deciding variable. If it still fails, compare another seed and then a smaller target such as 768×576; keep the source image unchanged. OpenVINO's Qwen implementation resizes the conditioning image independently, so changing LazyRig's output size is not equivalent to changing every Diffusers `output_resolution` behavior. Do not silently resize user requests or add a second editing pass.
-
-The native path performs one denoising loop followed by VAE decoding. LazyRig publishes the PNG after `generate()` returns and atomic encoding finishes, while still holding the device lease. A callback-reported early return now fails the job instead of publishing an artifact. `x_inference` records the runtime, actual seed, effective guidance/negative prompt, requested steps, callback step count, actual output dimensions and normal return. If callbacks are unavailable, their total remains unknown. `x_seed` and artifact metadata expose the resolved seed; idempotent retries retain it.
-
-A completed job confirms a saved file, not visual compliance. The dashboard's tool result distinguishes the requested prompt from evidence. Vision-model continuations also receive the output pixels in an ordinary user image message after the text tool results. Text-only models receive the file report without being instructed to invent its appearance. Neither path guarantees semantic correctness or starts an automatic quality retry.
-
-Related troubleshooting reports: [Diffusers #14824, author correction](https://github.com/huggingface/diffusers/issues/14824#issuecomment-5770745487), [Qwen contributor's explanation](https://github.com/huggingface/diffusers/issues/14824#issuecomment-5763057767), [separate unresolved report #14858](https://github.com/huggingface/diffusers/issues/14858), [ComfyUI #16607](https://github.com/Comfy-Org/ComfyUI/issues/16607). Checked 2026-10-03. These reports describe specific environments and do not establish a universal fix.
-
+For a comparison, attach the original input again and keep the prompt, dimensions, guidance, steps and scheduler fixed. Change only the edit seed. If the problem persists across seeds, check the export and runtime. To inspect a completed request, **Response JSON** reports the effective seed, dimensions and denoising information in `x_inference`. [Seed discussion in Diffusers](https://github.com/huggingface/diffusers/issues/14824#issuecomment-5763057767)
 
 ## Automatic GPU error recovery
 
 During image generation/editing, `CL_OUT_OF_RESOURCES` and `CL_MEM_OBJECT_ALLOCATION_FAILURE` trigger one retry in a fresh worker, after the failed process has been confirmed stopped. LazyRig keeps the same source, effective prompt, resolved seed, dimensions and other settings. The dashboard and terminal show the recovery, and Response JSON records its outcome and original error. Stop and the original request deadline still apply. A repeated error ends the job; no automatic resolution reduction or retry loop is used. Successful image workers remain reusable under the selected retention policy.
 
-This handles a recoverable failure without proving its cause. On 2026-10-18 an Arc Pro B60 edit failed before its first denoising callback after two successful edits. A later fresh worker completed two further edits and a third reached step 5/40 in the supplied log. The accompanying screenshot showed 23.5/24.0 GB dedicated memory usage in Task Manager. That is limited headroom, not proof of a memory leak or a particular driver defect. Native validation of the new automatic recovery path is still pending.
+If the retry also fails, open **Response JSON** for the device and native error. Try fewer reference images or a smaller output in a new request, and keep the original file for comparison.
+
+## Klein multi-reference preview
+
+In **Models > Settings > General**, enable **Klein multi-reference (preview)** on a compatible distilled FLUX.2 Klein 4B or 9B OpenVINO export. It is off by default. Put the base image first, then up to three ordered references. The dashboard and /v1/models report the effective limit. Use a single device, the automatic scheduler, and a current OpenVINO GenAI runtime; this preview targets the Windows Arc Pro B60 configuration first. LoRA presets, unsupported exports and single-image edits keep the existing stock path. Automatic output follows the base within the Klein 16-pixel grid and size limits. Exact placement and object counts are not guaranteed.
+
+In dashboard Chat, an explicitly requested unsupported pixel size is fitted to the nearest canvas on the selected model's grid and reported with the output. Automatic ignores unrequested dimensions proposed by a chat model. Direct API dimensions remain strict.

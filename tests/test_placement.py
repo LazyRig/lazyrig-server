@@ -1,5 +1,4 @@
 import copy
-from pathlib import Path
 import tempfile
 import unittest
 from types import SimpleNamespace
@@ -248,17 +247,13 @@ class PlacementTests(unittest.TestCase):
         intentionally incomplete VLM interface. The expected property error
         proves the setting reached the actual language-model compiler.
         """
-        from openvino import opset13 as ops
+        from support import write_vlm_placement_fixture
         if 'CPU' not in native_ov.Core().available_devices:
             self.skipTest('OpenVINO CPU plugin is unavailable')
         with tempfile.TemporaryDirectory() as folder:
-            parameter = ops.parameter([1, -1, 4], native_ov.Type.f32, name='inputs_embeds')
-            logits = ops.add(parameter, ops.constant(1, native_ov.Type.f32))
-            logits.output(0).get_tensor().set_names({'logits'})
-            native_ov.serialize(native_ov.Model([logits], [parameter]),
-                                Path(folder) / 'openvino_language_model.xml')
+            embedding_roles = write_vlm_placement_fixture(folder)
             model = {**self.model, 'path': folder, 'pipeline': 'vlm',
-                     'plugin_config': {'DEVICE_PROPERTIES': {
+                     'plugin_config': {'MODEL_PROPERTIES': embedding_roles, 'DEVICE_PROPERTIES': {
                          'CPU': {'INFERENCE_NUM_THREADS': 'LAZYRIG_INVALID_THREADS'}}},
                      '_placement': {'target': 'HETERO:CPU', 'devices': ['CPU'],
                                     'properties': {'ATTENTION_BACKEND': 'SDPA'}}}
@@ -268,7 +263,7 @@ class PlacementTests(unittest.TestCase):
             # A role-level override must beat the injected CPU device default
             # even after nested properties reach the native HETERO compiler.
             model['_cpu_inference_threads'] = 8
-            model['plugin_config'] = {'MODEL_PROPERTIES': {
+            model['plugin_config'] = {'MODEL_PROPERTIES': {**embedding_roles,
                 'language_model': {'INFERENCE_NUM_THREADS': 'LAZYRIG_INVALID_THREADS'}}}
             props = pipeline_properties(native_genai, model)
             with self.assertRaisesRegex(RuntimeError, 'Wrong value for property key INFERENCE_NUM_THREADS'):

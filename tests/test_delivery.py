@@ -5,7 +5,6 @@ import socket
 import struct
 import sys
 import threading
-import time
 import unittest
 import urllib.error
 from unittest.mock import patch
@@ -65,7 +64,7 @@ class DeliveryTests(unittest.TestCase):
             self.assertFalse(workers.release.is_set())
         finally:
             workers.release.set()
-        job = wait_job(self.service, receipt['id'])
+        wait_job(self.service, receipt['id'])
         result = self.json(receipt['result_url'])
         self.assertEqual(result['choices'][0]['message']['content'], 'The bicycle image is ready.')
         self.assertEqual(result, self.json(receipt['result_url']))

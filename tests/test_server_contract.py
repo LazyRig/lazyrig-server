@@ -10,6 +10,7 @@ import unittest
 import urllib.error
 import urllib.parse
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -18,7 +19,6 @@ import test_http
 from test_core import wait_job
 from lazyrig.config import SERVER_DEFAULT, restore_settings, validate
 from lazyrig.downloads import extract_zip, source_spec
-from support import Service
 
 class ServerContractTests(unittest.TestCase):
     setUp = test_http.HTTPTests.setUp
@@ -78,10 +78,34 @@ class ServerContractTests(unittest.TestCase):
         self.assertEqual(job['status'], 'completed', job['error'])
         self.service.config['models'][0]['context_limit'] = 8192
         with self.assertRaises(urllib.error.HTTPError) as error:
-            self.json('/v1/chat/completions', {'model': 'qwen-chat',
+            self.json('/v1/chat/completions', {'model': 'qwen-chat', 'max_tokens': 8192,
                 'messages': [{'role': 'user', 'content': 'Hello'}]})
         self.assertEqual(error.exception.code, 400)
         self.assertIn('Context overflow', error.exception.read().decode())
+
+    def test_short_model_inherits_a_usable_output_budget_across_entry_points(self):
+        model_id = 'qwen-chat'
+        self.json('/api/settings', {'model': model_id, 'generation': {}, 'context_limit': 2048})
+        model = next(m for m in self.json('/api/state?summary=dashboard')['models'] if m['id'] == model_id)
+        self.assertEqual(model['default_output_tokens'], 1024)
+        self.assertNotIn('max_tokens', model['generation'])
+        messages = {'model': model_id, 'messages': [{'role': 'user', 'content': 'Hi'}]}
+        session_id = self.json('/api/sessions', {'title': 'Short context'})['id']
+        session = {'session_id': session_id, 'model': model_id, 'prompt': 'Hi', 'tools_enabled': False}
+        self.assertEqual(self.json('/api/context', {**session, 'draft': 'Hi'})['output_budget'], 1024)
+        self.assertEqual(self.json('/api/context', messages)['output_budget'], 1024)
+        job = wait_job(self.service, self.json('/api/jobs', session)['id'])
+        self.assertEqual(job['status'], 'completed', job['error'])
+        self.assertEqual(job['request']['max_tokens'], 1024)
+        for overrides, expected in (({}, 1024), ({'max_completion_tokens': 73}, 73)):
+            with self.subTest(overrides=overrides):
+                result = self.json('/v1/chat/completions', {**messages, **overrides})
+                self.assertEqual(result['x_context']['output_budget'], expected)
+        self.json('/api/settings', {'model': model_id, 'generation': {'max_tokens': 512}})
+        self.assertEqual(self.json('/api/context', messages)['output_budget'], 512)
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self.json('/v1/chat/completions', {**messages, 'max_tokens': 2049})
+        self.assertEqual(error.exception.code, 400)
 
     def test_image_tool_preference_is_unique_persisted_and_keeps_worker(self):
         other = copy.deepcopy(self.service.config['models'][1])
@@ -158,6 +182,67 @@ class ServerContractTests(unittest.TestCase):
         self.assertFalse(self.service.running)
         self.assertFalse(self.service.scheduler.resident)
 
+    def test_global_chat_tool_limits_merge_and_survive_restart(self):
+        read_path = '/api/server/chat-tool-limits'
+        defaults = {'max_tool_rounds': 64, 'max_tool_calls': 256, 'max_tool_calls_per_round': 32}
+        self.assertEqual(self.json(read_path), {'chat_tool_limits': defaults})
+        original = copy.deepcopy(self.service.config)
+        original.pop('chat_tool_limits')
+        # Older installations have no saved limits; all dashboards start with the defaults.
+        self.assertEqual(validate(copy.deepcopy(original))['chat_tool_limits'], defaults)
+        with ThreadPoolExecutor(2) as pool:
+            updates = [{'max_tool_rounds': 80}, {'max_tool_calls': 320}]
+            results = [pool.submit(self.json, '/api/server', {'chat_tool_limits': edit}) for edit in updates]
+            for result in results:
+                self.assertFalse(result.result()['server']['restart_required'])
+        expected = {**defaults, 'max_tool_rounds': 80, 'max_tool_calls': 320}
+        # Saving another setting from an older dashboard must preserve the newer limits.
+        self.assertEqual(self.json('/api/server', {'terminal_metrics': False})['server']['chat_tool_limits'], expected)
+        self.assertEqual(self.json('/api/state?summary=dashboard')['server']['chat_tool_limits'], expected)
+        self.assertEqual(restore_settings(original)['chat_tool_limits'], expected)
+        with patch.object(self.service, 'state', side_effect=AssertionError('unexpected full state read')):
+            self.assertEqual(self.json(read_path), {'chat_tool_limits': expected})
+        self.assertEqual(self.json('/api/server', {'chat_tool_limits': defaults})['server']['chat_tool_limits'], defaults)
+
+    def test_invalid_global_chat_tool_limits_leave_previous_values_intact(self):
+        expected = self.json('/api/server', {'chat_tool_limits': {'max_tool_rounds': 96}})['server']['chat_tool_limits']
+        saved = self.service.settings_path.read_bytes()
+        for value in (None, [], {'rounds': 3}, {'max_tool_rounds': 0}, {'max_tool_calls': -1},
+                      {'max_tool_calls_per_round': 1.5}, {'max_tool_rounds': True},
+                      {'max_tool_rounds': 5, 'max_tool_calls': '5'}, {'max_tool_calls': 2**53}):
+            with self.subTest(value=value), self.assertRaises(urllib.error.HTTPError) as error:
+                self.json('/api/server', {'chat_tool_limits': value})
+            self.assertEqual(error.exception.code, 400)
+        self.assertEqual(self.service.settings_path.read_bytes(), saved)
+        self.assertEqual(self.json('/api/server/chat-tool-limits')['chat_tool_limits'], expected)
+
+    def test_numeric_settings_are_usable_after_save_and_restart(self):
+        server = self.json('/api/server', {'port': '9876', 'download_max_gib': '2.5',
+                           'load_timeout_seconds': '90', 'request_timeout_seconds': '120'})['server']
+        self.assertIs(type(server['port']), int)
+        self.assertEqual(server['port'], 9876)
+        self.assertEqual(server['download_max_gib'], 2.5)
+        self.assertEqual(server['load_timeout_seconds'], 90)
+        self.assertEqual(server['request_timeout_seconds'], 120)
+        settings = {'model': 'qwen-chat', 'context_limit': '4096', 'idle_timeout_seconds': '20'}
+        self.json('/api/settings', settings)
+        self.assertEqual(self.json('/api/context', {'model': 'qwen-chat', 'max_tokens': 16,
+                         'messages': [{'role': 'user', 'content': 'Hello'}]})['context_limit'], 4096)
+        saved = self.service.settings_path.read_bytes()
+        for path, invalid in [('/api/server', {'port': 9876.5}),
+                              ('/api/server', {'download_max_gib': True}),
+                              ('/api/settings', {'model': 'qwen-chat', 'context_limit': 4096.5}),
+                              ('/api/settings', {'model': 'qwen-chat', 'idle_timeout_seconds': False})]:
+            with self.subTest(invalid=invalid), self.assertRaises(urllib.error.HTTPError) as error:
+                self.json(path, invalid)
+            self.assertEqual(error.exception.code, 400)
+        self.assertEqual(self.service.settings_path.read_bytes(), saved)
+        restored = restore_settings(self.service.config)
+        self.assertEqual(restored['port'], 9876)
+        model = next(m for m in restored['models'] if m['id'] == 'qwen-chat')
+        self.assertEqual(model['idle_timeout_seconds'], 20)
+        self.assertEqual(model['context_limit'], 4096)
+
     def test_api_key_cors_and_persisted_server_settings(self):
         key = 'test-key-at-least-16-characters'
         result = self.json('/api/server', {'api_key': key, 'allowed_origins': ['https://example.test'], 'port': 9876})
@@ -190,6 +275,10 @@ class ServerContractTests(unittest.TestCase):
         expected_path = str(model.resolve())
         report = self.json('/api/models/inspect', {'path': str(model)})
         self.assertEqual(report['pipeline'], 'llm')
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self.json('/api/models', {'path': str(model), 'id': 'fractional', 'context_limit': 2048.5})
+        self.assertEqual(error.exception.code, 400)
+        self.assertIn('whole number', error.exception.read().decode())
         registered = self.json('/api/models', {'id': 'local-model', 'path': str(model), 'device': 'TEST.CPU', 'memory_gib': 1, 'context_limit': 1024})
         self.assertEqual(registered['path'], expected_path)
         folders = self.json('/api/folders?path=' + urllib.parse.quote(self.temp.name))

@@ -5,7 +5,6 @@ import json
 import threading
 import unittest
 import urllib.error
-from pathlib import Path
 import test_http
 from test_core import wait_job
 from lazyrig.context import IMAGE_TOOL, parse_image_tool
@@ -72,8 +71,9 @@ class ToolFormatTests(unittest.TestCase):
 
 
 class FixtureWorkers:
-    def __init__(self, responses):
+    def __init__(self, responses, *, cached_tokens=()):
         self.responses = list(responses)
+        self.cached_tokens = iter(cached_tokens)
         self.calls = []
         self.lifecycle = []
 
@@ -101,7 +101,9 @@ class FixtureWorkers:
                     yield {'kind': 'progress', 'step': 1, 'steps': 1}
                 else:
                     text, count = owner.responses.pop(0)
+                    cached = next(owner.cached_tokens, None)
                     yield {'kind': 'result', 'text': text, 'generated_tokens': count,
+                           **({'cached_tokens': cached} if cached is not None else {}),
                            'input_tokens': payload['prepared']['context']['input_tokens'], 'accuracy': 'estimated-test'}
         return Worker()
 

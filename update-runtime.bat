@@ -1,7 +1,7 @@
 @echo off
 setlocal DisableDelayedExpansion
 cd /d "%~dp0"
-echo LazyRig - stable OpenVINO runtime updater
+echo LazyRig - OpenVINO runtime updater (use --nightly to check Intel nightly builds)
 echo.
 if not exist ".venv\Scripts\python.exe" (
   echo Run start-server.bat first to install LazyRig.

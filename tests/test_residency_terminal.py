@@ -6,7 +6,6 @@ import threading
 import unittest
 import urllib.error
 from contextlib import redirect_stderr
-from unittest.mock import patch
 import test_http
 from test_core import wait_job
 from test_handoff import FixtureWorkers, qwen_call
@@ -94,7 +93,7 @@ class ResidencyTests(unittest.TestCase):
         self.assertEqual([c['temperature'] for c in workers.calls], [1.0,.7])
         self.assertNotEqual(workers.calls[0]['prepared']['messages'],workers.calls[1]['prepared']['messages'])
 
-    def test_request_defaults_keep_workers_and_load_settings_only_evict_changed_model(self):
+    def test_request_defaults_keep_workers_and_load_settings_only_reload_changed_model(self):
         self.configure()
         second = {**copy.deepcopy(self.service.config['models'][0]), 'id':'second-llm','memory_gib':10}
         self.service.config['models'].append(second)
@@ -113,10 +112,15 @@ class ResidencyTests(unittest.TestCase):
         self.assertEqual(workers.lifecycle,[('load','qwen-chat'),('load','second-llm')])
         self.assertEqual(workers.calls[-1]['temperature'],.8)
         self.assertEqual(workers.calls[-1]['generation']['top_p'],.83)
-        self.json('/api/settings',{'model':'second-llm','plugin_config':{'INFERENCE_NUM_THREADS':2}})
-        self.assertIs(self.service.scheduler.resident['qwen-chat'][1],original)
-        self.assertNotIn('second-llm',self.service.scheduler.resident)
-        self.assertEqual(workers.lifecycle[-1],('close','second-llm'))
+        state = self.json('/api/settings', {'model': 'second-llm', 'plugin_config': {'INFERENCE_NUM_THREADS': 2}})
+        effects = state['settings_effects']
+        self.assertEqual(effects['reloading_models'], ['second-llm'])
+        job = wait_job(self.service, effects['reload_job_id'])
+        self.assertEqual(job['status'], 'completed', job.get('error'))
+        self.assertIs(self.service.scheduler.resident['qwen-chat'][1], original)
+        self.assertEqual(self.service.scheduler.resident['second-llm'][0]['plugin_config']['INFERENCE_NUM_THREADS'], 2)
+        self.assertEqual(workers.lifecycle, [('load', 'qwen-chat'), ('load', 'second-llm'),
+                                            ('close', 'second-llm'), ('load', 'second-llm')])
 
     def test_budget_change_evicts_only_older_resident_and_logs_reason(self):
         self.configure()
@@ -269,7 +273,16 @@ class TerminalTests(unittest.TestCase):
             wait_job(self.service, result['x_job_id'])
         self.assertFalse(workers.calls[-1]['timings_per_token'])
 
-    def test_live_output_is_throttled_and_final_native_metrics_win(self):
+    def test_load_log_displays_the_native_scheduler_choices(self):
+        reporter = Reporter({'mode': 'openvino'}, {'id': 'a' * 32, 'model': 'llm'})
+        with self.assertLogs('lazyrig.runtime', level='INFO') as logs:
+            reporter.event('loaded', model='llm', scheduler_config={
+                'enable_prefix_caching': True, 'max_num_batched_tokens': 2048})
+            reporter.event('loaded', model='llm', scheduler_config={'enable_prefix_caching': False})
+        self.assertIn('prefix reuse enabled | scheduler step 2,048 tokens', logs.output[0])
+        self.assertIn('prefix reuse disabled', logs.output[1])
+
+    def test_live_and_final_decode_use_the_worker_rate(self):
         clock = [0.0]
         reporter = Reporter({'mode': 'openvino'}, {'id': 'a' * 32, 'model': 'llm'}, clock=lambda: clock[0])
         context = {'input_tokens': 40, 'output_budget': 20, 'generated_tokens': 10,
@@ -279,14 +292,27 @@ class TerminalTests(unittest.TestCase):
             clock[0] = .5
             reporter.text(context, {'predicted_per_second': 1})
             clock[0] = 2
-            reporter.text(context, {'predicted_per_second': 5})
+            reporter.text(context, {'predicted_per_second': 29.22, 'x_prompt_rate_basis': 'total_prompt_tokens', 'prompt_n': 40})
             reporter.text({**context, 'accuracy': 'exact', 'visual_tokens_included': True},
-                {'predicted_per_second': 5, 'x_openvino_metrics': {'tokens_per_second': 13}}, final=True)
+                {'predicted_per_second': 29.22, 'x_openvino_metrics': {'tokens_per_second': 15, 'ttft_ms': 125},
+                 'x_prompt_rate_basis': 'uncached_prompt_tokens', 'x_prompt_rate_tokens': 8, 'prompt_n': 40}, final=True)
         self.assertEqual(len(logs.output), 3)
         self.assertIn('visual tokens pending', logs.output[0])
-        self.assertIn('13.0 t/s (native)', logs.output[-1])
-        self.assertIn('prompt n/a (TTFT estimate)', logs.output[-1])
+        for line in logs.output[1:]:
+            self.assertIn('decode 29.2 t/s (worker clock)', line)
+        self.assertIn('TTFT 125.0 ms (native)', logs.output[-1])
+        self.assertIn('40 total / worker TTFT, cache count pending', logs.output[1])
+        self.assertIn('8 new / worker TTFT, 32 cached', logs.output[-1])
         self.assertIn('context 50/100 (50.0%; exact)', logs.output[-1])
+
+    def test_final_decode_is_unavailable_without_a_worker_rate(self):
+        reporter = Reporter({}, {'id': 'a' * 32, 'model': 'llm'})
+        context = {'generated_tokens': 1, 'used_tokens': 41, 'context_limit': 100}
+        for timing in ({'predicted_per_second': None}, {}):
+            with self.subTest(timing=timing):
+                with self.assertLogs('lazyrig.runtime', level='INFO') as logs:
+                    reporter.text(context, {**timing, 'x_openvino_metrics': {'tokens_per_second': 15}}, final=True)
+                self.assertIn('output 1 | decode n/a (worker clock)', logs.output[-1])
 
     def test_provider_probes_remain_404_with_original_logs(self):
         for path in ('/api/v1/models', '/api/tags', '/v1/props', '/props', '/version'):

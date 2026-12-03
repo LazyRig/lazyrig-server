@@ -72,6 +72,14 @@ def save_state(path, value):
     write_atomic(path, json.dumps(value, indent=2).encode())
 
 
+def read_state(path, selected_url):
+    saved = json.loads(Path(path).read_text(encoding='utf-8'))
+    saved['server'] = base_url(saved['server'])
+    if selected_url and saved['server'] != base_url(selected_url):
+        raise ValueError('This state file belongs to another server')
+    return saved
+
+
 def summary(base, result):
     jid = result.get('x_job_id') or result.get('id')
     artifacts = result.get('x_artifacts', [])
@@ -89,7 +97,8 @@ def summary(base, result):
 
 
 def run(args):
-    base = base_url(args.url or os.environ.get('LAZYRIG_URL', 'http://127.0.0.1:8765'))
+    selected_url = args.url or os.environ.get('LAZYRIG_URL')
+    base = base_url(selected_url or 'http://127.0.0.1:8765')
     if args.command == 'list':
         query = '?model=' + urllib.parse.quote(args.model, safe='') if args.model else ''
         result = request(base, '/api/image/jobs' + query)
@@ -102,9 +111,7 @@ def run(args):
                 raise ValueError('Request file must contain a JSON object')
             body.setdefault('response_format', 'b64_json')
         if state_path.exists():
-            saved = json.loads(state_path.read_text(encoding='utf-8'))
-            if args.url and base != saved['server']:
-                raise ValueError('This state file belongs to another server')
+            saved = read_state(state_path, selected_url)
             if body is not None and body != saved['request']:
                 raise ValueError('This state file belongs to a different request; use a new state file for a new image')
             if args.request_id and args.request_id != saved['request_id']:
@@ -133,9 +140,7 @@ def run(args):
         save_state(state_path, saved)
         return {**summary(base, result), 'state_file': str(state_path), 'request_id': saved['request_id']}
     if args.state:
-        saved = json.loads(Path(args.state).read_text(encoding='utf-8'))
-        if args.url and base != saved['server']:
-            raise ValueError('This state file belongs to another server')
+        saved = read_state(args.state, selected_url)
         base, jid = saved['server'], saved.get('job_id')
         if not jid:
             raise ValueError('The submission receipt was not saved. Run submit with this SAME --state file to recover the job.')

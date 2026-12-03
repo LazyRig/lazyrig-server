@@ -5,13 +5,13 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from support import DEFAULT
 from lazyrig.context import parse_image_tool
 from support import TokenizerService
 from lazyrig.scheduler import Scheduler
 from support import Service
 from lazyrig.service import TERMINAL
-from lazyrig.storage import Store
 
 def wait_job(service, jid, timeout=20):
     end = time.monotonic() + timeout
@@ -53,6 +53,34 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(job["context"]["accuracy"], "estimated-test")
         self.assertIsNone(job["context"]["cache_occupancy"])
         self.assertEqual(set(self.service.scheduler.resident), {"qwen-chat"})
+
+    def test_chat_leaves_device_queue_before_context_preparation(self):
+        entered, release = threading.Event(), threading.Event()
+        prepare = self.service.compactor.prepare
+
+        def pause_preparation(*args, **kwargs):
+            entered.set()
+            if not release.wait(5):
+                raise AssertionError("Timed out waiting to resume context preparation")
+            return prepare(*args, **kwargs)
+
+        with patch.object(self.service.compactor, "prepare", side_effect=pause_preparation):
+            try:
+                with self.service.scheduler.lease(["TEST.GPU"], threading.Event()):
+                    jid = self.submit(tools_enabled=False)["id"]
+                    queued = self.service.job(jid)
+                    self.assertEqual((queued["status"], queued["phase"]), ("queued", "Waiting for device"))
+                self.assertTrue(entered.wait(5))
+                active = self.service.job(jid)
+                self.assertEqual((active["status"], active["phase"]), ("running", "Preparing conversation"))
+            finally:
+                release.set()
+            self.assertEqual(wait_job(self.service, jid)["status"], "completed")
+        events = self.service.store.events(jid)
+        phases = [(e["kind"], e["phase"]) for e in events if e["kind"] in {"device_acquired", "context", "text"}]
+        self.assertEqual(phases[:2], [("device_acquired", "Preparing conversation"), ("context", "Processing conversation")])
+        self.assertGreater(len(phases), 2)
+        self.assertTrue(all(phase == ("text", "Generating response") for phase in phases[2:]))
 
     def test_context_overflow_rejected_before_model_load_or_history_mutation(self):
         self.service.config["models"][0]["context_limit"] = 512

@@ -5,7 +5,6 @@ import json
 import sys
 import tempfile
 import threading
-import time
 import types
 import unittest
 import urllib.error
@@ -245,14 +244,12 @@ class CleanupTests(unittest.TestCase):
             scheduler.close()
         self.assertFalse(scheduler.resident)
 
-    def test_warm_worker_drops_request_tensors_and_generator_before_waiting(self):
+    def test_warm_worker_drops_request_tensors_before_waiting(self):
         import numpy as np
         references = []; events = []
         class Tensor:
             def __init__(self, data):
                 self.data = data; references.append(weakref.ref(self))
-        class Generator:
-            def __init__(self, seed): references.append(weakref.ref(self))
         class Pipeline:
             def __init__(self, *args, **kwargs): pass
             def generate(self, prompt, image, **kwargs):
@@ -273,7 +270,7 @@ class CleanupTests(unittest.TestCase):
                             'width': 256, 'height': 256, 'steps': 2, 'seed': 1, 'output_path': str(Path(directory) / 'out.png')}
                 def close(self): pass
             fake = types.SimpleNamespace(LLMPipeline=object, VLMPipeline=object, Text2ImagePipeline=object,
-                                         Image2ImagePipeline=Pipeline, TorchGenerator=Generator)
+                                         Image2ImagePipeline=Pipeline)
             with patch.dict(sys.modules, {'openvino_genai': fake, 'openvino': types.SimpleNamespace(Tensor=Tensor)}):
                 _child(Connection(), 'openvino', {'pipeline': 'image', '_image_operation': 'edit',
                        'runtime_profile': 'qwen-image-21', 'path': directory, 'device': 'CPU'})

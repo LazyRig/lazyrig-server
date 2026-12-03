@@ -55,7 +55,7 @@ def main():
                 page.goto(origin)
                 expect(page.locator('#connection')).to_have_text('Server online')
                 page.locator('nav [data-view="chat"]').click()
-                page.locator('#chat-history-toggle').click()
+                expect(page.locator('#chat-history')).to_be_visible()
 
                 def active_id():
                     return page.locator('[data-thread][aria-current="true"]').get_attribute('data-thread')
@@ -153,7 +153,7 @@ def main():
                 page.reload()
                 expect(page.locator('#connection')).to_have_text('Server online')
                 page.locator('nav [data-view="chat"]').click()
-                page.locator('#chat-history-toggle').click()
+                expect(page.locator('#chat-history')).to_be_visible()
                 expect(page.locator('[data-thread]')).to_have_count(1)
                 assert active_id() == replacement and stored_ids() == [replacement]
                 expect(page.locator('#chat-prompt')).to_have_value('')

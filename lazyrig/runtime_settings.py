@@ -1,16 +1,36 @@
 """Serializable model controls and validation for native OpenVINO properties.
 
-Omitted properties retain runtime defaults except the serial-worker sequence
-limit, which defaults to one. Actual device/model support is
-checked by OpenVINO when compiling; this catalog is not a hardware capability list.
+Paged-attention workers default to prompt prefix reuse. An explicit scheduler
+defaults to one sequence for the serial worker. OpenVINO checks device and
+model support when compiling.
 """
 import math
 import copy
-from .mtp import enabled as mtp_enabled, ensure_export, device as mtp_device, draft_properties as mtp_draft_properties, cpu_threads as mtp_cpu_threads
+import re
+from .mtp import (enabled as mtp_enabled, ensure_export, device as mtp_device,
+                  draft_properties as mtp_draft_properties, cpu_threads as mtp_cpu_threads,
+                  supports_prefix_caching as mtp_supports_prefix_caching)
 
 
 PRECISIONS = [("u8", "INT8 · u8"), ("u4", "INT4 · u4"), ("f16", "FP16"),
               ("bf16", "BF16"), ("f32", "FP32"), ("undefined", "Automatic precision")]
+
+SPARSE_SCHEDULER_KEYS = {"use_sparse_attention", "sparse_attention_config"}
+# Continuous-batching KV pages in GenAI's CacheManager (openvino.genai,
+# 1030cba8). xattention_block_size controls prefill scoring independently.
+CHECKPOINT_BLOCK_TOKENS = {"GPU": {"default": 16, "XATTENTION": 256},
+                           "CPU": {"default": 32, "XATTENTION": 32}}
+MAX_MULTIPLIER = 2147483647
+# These GPU plugin builds can auto-select a packed 4-bit KV layout on INT4
+# models that their XAttention kernel cannot execute.
+XATTENTION_GPU_KV_BUILDS = {'e213a147257', '6043682ab0e'}
+SPARSE_INTEGER_MINIMUMS = {
+    "num_last_dense_tokens_in_prefill": 0,
+    "num_retained_start_tokens_in_cache": 0,
+    "num_retained_recent_tokens_in_cache": 0,
+    "xattention_block_size": 1,
+    "xattention_stride": 1,
+}
 
 
 def _field(scope, key, label, kind="integer", **extra):
@@ -20,14 +40,19 @@ def _field(scope, key, label, kind="integer", **extra):
 CONTROLS = [
     _field("plugin_config", "KV_CACHE_PRECISION", "KV-cache precision", "select", section="kv", options=PRECISIONS),
     _field("scheduler_config", "cache_size", "Initial attention cache (GiB)", section="kv", minimum=0,
-           help="Whole GiB, including KV and linear-attention state. Blank or 0 allocates on demand. This is not a hard RAM or VRAM limit."),
-    _field("scheduler_config", "enable_prefix_caching", "Reuse cached prompt prefixes", "boolean", section="kv"),
-    _field("scheduler_config", "max_num_batched_tokens", "Tokens per scheduler step", section="kv", minimum=1),
+           help="Initial allocation in whole GiB for KV and linear-attention state. Blank or 0 grows on demand. A sized cache can retain hybrid checkpoints across requests with short scheduler steps."),
+    _field("scheduler_config", "enable_prefix_caching", "Reuse cached prompt prefixes", "boolean", section="kv",
+           help="LazyRig enables prefix reuse on paged-attention workers. Older GenAI builds pause reuse during MTP. An explicit Disabled choice is saved for this model."),
+    _field("scheduler_config", "max_num_batched_tokens", "Tokens per scheduler step", section="kv", minimum=1,
+           help="Maximum prompt tokens processed in one scheduler step. On hybrid models, step size can affect which checkpoints are available to the next request."),
     _field("scheduler_config", "max_num_seqs", "Scheduler sequence limit", section="kv", minimum=1,
            default_label="1 · one request",
            help="Blank uses 1: each LazyRig model worker runs one request at a time. Higher values can reserve more attention state; they do not enable concurrent requests."),
-    _field("scheduler_config", "cache_interval_multiplier", "Hybrid cache checkpoint interval", section="kv", minimum=0,
-           help="Block-size multiplier for hybrid / linear-attention models. Blank keeps adaptive allocation; larger values use less checkpoint memory."),
+    _field("scheduler_config", "cache_interval_multiplier", "Hybrid checkpoint multiplier", section="checkpoints", minimum=0,
+           help="With sparse prefill off or set to Tri-shape, enter the number of KV cache blocks between checkpoints. XAttention calculates this from token spacing."),
+    _field("scheduler_config", "checkpoint_spacing_tokens", "Checkpoint spacing (tokens)", section="checkpoints", minimum=0,
+           block_tokens=CHECKPOINT_BLOCK_TOKENS,
+           help="With XAttention, enter the tokens between hybrid cache checkpoints. Off and Tri-shape show the spacing calculated from the multiplier."),
     _field("plugin_config", "KEY_CACHE_PRECISION", "Key precision override", "select", section="kv_advanced", options=PRECISIONS),
     _field("plugin_config", "VALUE_CACHE_PRECISION", "Value precision override", "select", section="kv_advanced", options=PRECISIONS),
     _field("plugin_config", "KEY_CACHE_GROUP_SIZE", "Key quantization group size", section="kv_advanced", minimum=0),
@@ -64,10 +89,75 @@ def _integer(value, minimum, key):
         raise ValueError(f"{key} must be a whole number between {minimum} and 2147483647")
 
 
+def scheduler_defaults(genai):
+    """Read optional defaults from the installed continuous-batching runtime."""
+    try:
+        scheduler = genai.SchedulerConfig()
+    except (AttributeError, TypeError, RuntimeError):
+        return {}
+    values = {}
+    for key, expected in [('enable_prefix_caching', bool), ('max_num_batched_tokens', int)]:
+        value = getattr(scheduler, key, None)
+        if type(value) is expected:
+            values[key] = value
+    return values
+
+
+def sparse_prefill_defaults(genai):
+    """Return the numeric defaults the installed binding can report to the dashboard."""
+    try:
+        options = genai.SparseAttentionConfig()
+    except (AttributeError, TypeError, RuntimeError):
+        return {}
+    values = {key: getattr(options, key, None) for key in (*SPARSE_INTEGER_MINIMUMS, "xattention_threshold")}
+    return {key: value for key, value in values.items() if type(value) in (int, float)}
+
+
+def _validate_sparse_attention(scheduler):
+    if type(scheduler.get("use_sparse_attention", False)) is not bool:
+        raise ValueError("use_sparse_attention must be true or false")
+    options = scheduler.get("sparse_attention_config", {})
+    if not isinstance(options, dict):
+        raise ValueError("sparse_attention_config must be a JSON object")
+    if options.get("mode", "TRISHAPE") not in ("TRISHAPE", "XATTENTION"):
+        raise ValueError("Sparse attention mode must be TRISHAPE or XATTENTION")
+    for key, value in options.items():
+        if key in SPARSE_INTEGER_MINIMUMS:
+            _integer(value, SPARSE_INTEGER_MINIMUMS[key], key)
+        elif key == "xattention_threshold":
+            if type(value) not in (int, float) or not 0 <= value <= 1:
+                raise ValueError("xattention_threshold must be a number between 0 and 1")
+        elif key != "mode":
+            raise ValueError("Unsupported sparse attention setting: " + key)
+
+
+def checkpoint_multiplier(model, scheduler):
+    """Resolve a LazyRig token interval for this worker's paged-attention target."""
+    if "cache_interval_multiplier" in scheduler:
+        raise ValueError("Choose either checkpoint_spacing_tokens or cache_interval_multiplier")
+    plan = model.get("_placement", {})
+    target = plan.get("target") or model.get("device", "")
+    devices = plan.get("devices") or target.removeprefix("HETERO:").split(",")
+    kinds = {device.split(".")[0] for device in devices}
+    if not kinds or not kinds <= CHECKPOINT_BLOCK_TOKENS.keys():
+        raise ValueError("Fixed checkpoint spacing needs a paged-attention CPU or GPU placement")
+    layout = CHECKPOINT_BLOCK_TOKENS["GPU" if kinds == {"GPU"} else "CPU"]
+    sparse = scheduler.get("sparse_attention_config", {}) if scheduler.get("use_sparse_attention") else {}
+    block = layout.get(sparse.get("mode"), layout["default"])
+    tokens = scheduler["checkpoint_spacing_tokens"]
+    if type(tokens) is not int or not 0 <= tokens <= block * MAX_MULTIPLIER or tokens % block:
+        raise ValueError(f"Checkpoint spacing must be a whole multiple of {block} tokens, up to {block * MAX_MULTIPLIER}")
+    if tokens == 0 and scheduler.get("enable_prefix_caching"):
+        raise ValueError("Checkpoint spacing must be positive when prefix caching is enabled")
+    return tokens // block
+
+
 def validate_runtime(model):
     plugin, scheduler = model.get("plugin_config", {}), model.get("scheduler_config", {})
     known_scheduler = {c["key"] for c in CONTROLS if c["scope"] == "scheduler_config"}
     known_scheduler.update({"num_kv_blocks", "num_linear_attention_blocks"})
+    known_scheduler.update(SPARSE_SCHEDULER_KEYS)
+    _validate_sparse_attention(scheduler)
     for key, value in scheduler.items():
         if key not in known_scheduler:
             raise ValueError("Unsupported scheduler setting: " + key)
@@ -78,7 +168,9 @@ def validate_runtime(model):
         if key not in values:
             continue
         value, kind = values[key], control["kind"]
-        if kind == "integer":
+        if key == "checkpoint_spacing_tokens":
+            checkpoint_multiplier(model, scheduler)
+        elif kind == "integer":
             _integer(value, control.get("minimum", 0), key)
         elif kind == "boolean" and type(value) is not bool:
             raise ValueError(key + " must be true or false")
@@ -157,6 +249,58 @@ def pipeline_target(model):
     if _vlm_embedding_device(model) is not None:
         return 'HETERO'
     return model.get('_placement', {}).get('target', model['device'])
+
+
+def language_model_properties(properties, target):
+    """Resolve GenAI continuous batching's global, device, then language-role settings."""
+    devices, roles = properties.get('DEVICE_PROPERTIES', {}), properties.get('MODEL_PROPERTIES', {})
+    if not isinstance(devices, dict) or not isinstance(roles, dict):
+        return None
+    device, language = devices.get(target, {}), roles.get('language_model', {})
+    if not isinstance(device, dict) or not isinstance(language, dict):
+        return None
+    shared = {k: v for k, v in properties.items() if k not in {'DEVICE_PROPERTIES', 'MODEL_PROPERTIES'}}
+    return {**shared, **device, **language}
+
+
+def xattention_int4_limited(ov):
+    return not XATTENTION_GPU_KV_BUILDS.isdisjoint(str(getattr(ov, '__version__', '')).split('-'))
+
+
+def xattention_kv_warning(ov, model, target, properties):
+    """Describe the GPU KV restriction without overriding the native configuration."""
+    scheduler = model.get('scheduler_config', {})
+    if (not scheduler.get('use_sparse_attention') or
+            scheduler.get('sparse_attention_config', {}).get('mode') != 'XATTENTION' or
+            model.get('pipeline') not in {'llm', 'vlm', 'vlm-text'} or
+            not re.fullmatch(r'GPU(?:\.\d+)*', target) or not xattention_int4_limited(ov)):
+        return None
+    effective = language_model_properties(properties, target)
+    if effective is None:
+        return None
+    nested = effective.get('DEVICE_PROPERTIES', {})
+    if not isinstance(nested, dict):
+        return None
+    scopes = [effective]
+    for device in {target, 'GPU'}:
+        scopes.extend((nested.get(device, {}), effective.get('DEVICE_PROPERTIES_' + device, {})))
+    if any(not isinstance(scope, dict) for scope in scopes):
+        return None
+    precisions = {str(s['KV_CACHE_PRECISION']) for s in scopes if 'KV_CACHE_PRECISION' in s}
+    if precisions - {'undefined', 'u4', 'i4'} or len(precisions) > 1:
+        return None
+    explicit_int4 = bool(precisions & {'u4', 'i4'})
+    if not explicit_int4 and any(s.get('KEY_CACHE_QUANT_MODE') == 'BY_TOKEN' for s in scopes):
+        return None
+    try:
+        device_name = ov.Core().get_property(target, 'FULL_DEVICE_NAME')
+    except (AttributeError, RuntimeError):
+        return None
+    if not re.search(r'\bIntel\b', str(device_name), re.IGNORECASE):
+        return None
+    reason = ('INT4 KV is unsupported.' if explicit_int4 else
+              'Automatic KV precision can select unsupported INT4 on an INT4 model.')
+    return f'XAttention on {target} requires an INT8 or FP16 KV cache. {reason} Choose INT8 · u8 or FP16.'
 
 
 def _merge_device_properties(base, overlay):
@@ -288,7 +432,21 @@ def pipeline_properties(genai, model):
     _route_vlm_device_properties(properties, model, device_overrides)
     _pin_vlm_embedding_device(properties, model)
     stateful = properties.get('ATTENTION_BACKEND') == 'SDPA'
-    if (model.get("scheduler_config") or mtp_enabled(model)) and model["pipeline"] != "image" and not stateful:
+    configured = model.get("scheduler_config", {})
+    sparse_enabled = configured.get("use_sparse_attention", False)
+    target = model.get('_placement', {}).get('target') or model.get('device', '')
+    paged = model["pipeline"] != "image" and not stateful and target.split('.')[0] != "NPU"
+    if sparse_enabled and not paged:
+        raise ValueError("Sparse prefill requires a continuous-batching text pipeline. "
+                         "Choose a compatible CPU or GPU placement or turn sparse prefill off.")
+    # An explicit Off must leave the same pipeline selection as an omitted setting.
+    options = {key: value for key, value in configured.items() if key not in SPARSE_SCHEDULER_KEYS}
+    # With no scheduler overrides, LLMPipeline and VLMPipeline already enable
+    # reuse on their paged path and can fall back for stateful-only exports.
+    if paged and (options or sparse_enabled or mtp_enabled(model)):
+        if "checkpoint_spacing_tokens" in options:
+            del options["checkpoint_spacing_tokens"]
+            options["cache_interval_multiplier"] = checkpoint_multiplier(model, configured)
         scheduler = genai.SchedulerConfig()
         # LazyRig leases each model worker exclusively and generates one beam /
         # one returned sequence. GenAI's batching default (256 sequences) can
@@ -297,18 +455,38 @@ def pipeline_properties(genai, model):
         # Preserve explicit operator overrides; never increase cache_size to
         # compensate for this unnecessary reservation.
         scheduler.max_num_seqs = 1
-        for key, value in model.get("scheduler_config", {}).items():
+        for key, value in options.items():
             if not hasattr(scheduler, key):
                 raise ValueError("Installed GenAI does not expose scheduler option " + key + "; rerun setup-windows.bat")
             setattr(scheduler, key, value)
+        # A bare SchedulerConfig defaults to false, unlike the scheduler GenAI
+        # creates internally. Preserve explicit opt-outs and legacy zero intervals.
+        if hasattr(scheduler, "enable_prefix_caching"):
+            reuse = options.get("enable_prefix_caching", options.get("cache_interval_multiplier") != 0)
+            scheduler.enable_prefix_caching = reuse and (not mtp_enabled(model) or mtp_supports_prefix_caching(genai))
+        if sparse_enabled:
+            if not (hasattr(scheduler, "use_sparse_attention") and hasattr(scheduler, "sparse_attention_config")
+                    and hasattr(genai, "SparseAttentionConfig") and hasattr(genai, "SparseAttentionMode")):
+                raise ValueError("This OpenVINO GenAI runtime lacks sparse attention support. "
+                                 "Use Update runtime or turn sparse prefill off.")
+            sparse = dict(configured.get("sparse_attention_config", {}))
+            mode = sparse.pop("mode", "TRISHAPE")
+            native_mode = getattr(genai.SparseAttentionMode, mode, None)
+            if native_mode is None:
+                raise ValueError(f"This OpenVINO GenAI runtime lacks {mode} support. "
+                                 "Use Update runtime or choose another sparse prefill mode.")
+            scheduler.sparse_attention_config = genai.SparseAttentionConfig(mode=native_mode, **sparse)
+            scheduler.use_sparse_attention = True
         properties["scheduler_config"] = scheduler
     if mtp_enabled(model):
         if stateful:
             raise ValueError('Disable MTP before using a stateful multi-device split')
+        if not paged:
+            raise ValueError('MTP requires a CPU or GPU paged-attention text pipeline')
         ensure_export(model)
         if not hasattr(genai, "draft_model"):
             raise ValueError("Installed OpenVINO GenAI lacks draft_model; rerun setup-windows.bat")
-        properties["scheduler_config"].enable_prefix_caching = False
+        # The native MTP head inherits the main scheduler's cache preference.
         properties["draft_model"] = genai.draft_model(model["path"], mtp_device(model), **mtp_draft_properties(model))
     return properties
 

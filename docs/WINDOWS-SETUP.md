@@ -4,11 +4,15 @@
 `start-server.bat`.** It runs setup if the application environment is missing,
 then starts LazyRig. You do not need to install Python manually.
 
-> **Testing v0.41:** read [upgrade and rollback](UPGRADING.md) before using an existing installation.
+> **Already installed?** Stop LazyRig, copy the new release files over your existing installation, and start again. See [upgrade and rollback](UPGRADING.md).
 
 ## First run
 
-1. Use the supplied `LazyRig_Server_v0.41.zip`.
+Choose a short writable installation path, such as `C:\AI\lazyrig-server`, if
+you plan to convert models. With Windows long paths disabled, installing the
+converter in a deeply nested folder can fail while pip writes PyTorch headers.
+
+1. Use the supplied `LazyRig_Server_v0.42.zip`.
 2. Right-click the ZIP and choose **Extract All**. Use a writable location such
    as `C:\LazyRig`; open the extracted `lazyrig-server` folder. Keep the package
    together rather than moving a launcher out of it.
@@ -19,9 +23,9 @@ then starts LazyRig. You do not need to install Python manually.
 4. Keep the console open. On the first run, it may download Python and runtime
    packages before checking detected OpenVINO devices. This can take several
    minutes depending on your connection. Model weights are not downloaded here.
-5. Wait for the server address, then open **http://127.0.0.1:8765** in your browser.
-   The dashboard does not open automatically. **Server online** confirms the
-   browser is connected; an empty model list is normal on a fresh installation.
+5. The launcher opens the dashboard in your default browser when the server is ready.
+   The console prints the address for manual access. **Server online** confirms the
+   browser is connected. A fresh installation starts with an empty model list.
 
 Continue with the [illustrated getting-started tutorial](GETTING-STARTED.md#2-add-your-first-model).
 
@@ -48,7 +52,7 @@ See [Microsoft's explanation of Attachment Manager](https://support.microsoft.co
 - Reuses a compatible application environment when possible. For a new environment,
   it looks for standard 64-bit CPython 3.13 on your computer; otherwise it downloads
   a private Python 3.13 runtime into the application folder.
-- Creates `.venv/` and installs the packages in `requirements-openvino.txt` there.
+- Creates `.venv/` and installs the server dependencies there, including Chat’s MCP client.
 - Checks dependency consistency and OpenVINO's detected devices.
 - Records setup output in `logs/setup-*.log`.
 
@@ -66,7 +70,6 @@ and server startup after extraction.
 | File | Purpose | What happens afterward |
 | --- | --- | --- |
 | **`start-server.bat`** | First run and everyday launch | Sets up a missing environment, then runs the server |
-| `setup-windows.bat` | Install or repair without starting the server | When setup succeeds, run `start-server.bat` |
 | `setup-portable.bat` | Force a private Python runtime for installation or repair | When setup succeeds, run `start-server.bat` |
 | `setup-windows.ps1` | Installer called by the launchers | Leave it beside the BAT files |
 
@@ -75,8 +78,8 @@ not permanently change the computer's PowerShell execution policy.
 
 ## Everyday use
 
-Double-click **`start-server.bat`**, then open the dashboard address. The existing
-Python environment is reused. Keep one server window open for that installation.
+Double-click **`start-server.bat`** to start the server and open the dashboard. For
+headless use, run `start-server.bat --no-browser`. Keep the server window open.
 
 To stop, press **Ctrl+C** in the server window and let cleanup finish. The BAT
 launcher may then ask you to press a key before closing. Closing only the browser
@@ -85,8 +88,13 @@ runs; later conversation/tool stages need the browser again.
 
 ## Repair an interrupted or moved installation
 
-Stop the server first, then run **`setup-windows.bat`** again. If you want an
-independent Python runtime, use **`setup-portable.bat`** instead.
+Stop the server first. To repair the standard installation, open Command Prompt in the LazyRig folder and run:
+
+```bat
+powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File ".\setup-windows.ps1"
+```
+
+Use **`setup-portable.bat`** instead if you want a private Python runtime.
 
 The start launcher checks whether its Python executable exists. If that executable
 exists but a dependency download was interrupted, use a setup file to repair the
@@ -101,17 +109,11 @@ absolute paths. Use `setup-portable.bat` if the installation uses a private runt
 
 ## Upgrade without losing your work
 
-Stop the original server, extract this release into a fresh folder and preserve the
-original installation and original data untouched. Reuse external model paths and
-copy the whole stopped `server-data/` directory into the new installation. If
-using `--data-dir`, point it at that separate copy. Run setup in the new location.
-Never run two servers against the same data directory. To roll back, use the
-original application with the original data, not the upgraded copy. Follow
-[the upgrade procedure](UPGRADING.md).
+Stop LazyRig, copy the contents of the new ZIP’s `lazyrig-server` folder into your existing LazyRig folder, choose **Replace** for matching files, then start as usual.
 
-The browser stores chat history separately in IndexedDB. Keep the same browser,
-host and port, and use **History → Export** for an additional conversation copy.
-See [Data and upgrades](../README.md#data-and-upgrades).
+You do not need a fresh folder or another setup run. Your settings, models and
+server data stay in place. Use the same browser profile and dashboard address
+for your existing chats. See [upgrade and rollback](UPGRADING.md).
 
 ## Quick troubleshooting
 
@@ -119,7 +121,7 @@ See [Data and upgrades](../README.md#data-and-upgrades).
 | --- | --- |
 | No `start-server.bat` | Extract the complete release; check inside its `lazyrig-server` folder and enable filename extensions if needed |
 | Setup failed | Read the final console message and `logs/setup-*.log`; rerun setup after correcting it |
-| Missing Python module when starting | Run `setup-windows.bat` to repair dependencies |
+| Missing Python module when starting | Follow the repair steps above |
 | Address already in use | Stop the previous LazyRig instance; do not start a second copy on the same port |
 | Browser cannot connect | Keep the server console open and use the address printed there; the default is `http://127.0.0.1:8765` |
 | GPU missing | Install/check the appropriate drivers, use **Refresh devices**, and inspect the console's device list |

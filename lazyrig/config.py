@@ -8,13 +8,21 @@ from .compaction import DEFAULTS as COMPACTION_DEFAULTS, validate as validate_co
 from .runtime_settings import validate_runtime
 from .mtp import validate_settings as validate_mtp
 from .image_sizes import validate_settings as validate_image_settings
-from .image_options import validate_options as validate_image_options
+from .image_lora import validate_preset
+from .image_options import IMAGE_INTEGER_LIMITS, compatible_defaults, image_integer, validate_options as validate_image_options
 from .diffusion_settings import validate_settings as validate_diffusion_settings
 from .sampling import FIELDS as SAMPLING_FIELDS, validate as validate_sampling
 from .placement import validate_placement, migrate_manual_allocations
 
+CHAT_TOOL_LIMIT_DEFAULTS = {
+    "max_tool_rounds": 64,
+    "max_tool_calls": 256,
+    "max_tool_calls_per_round": 32,
+}
+
 SERVER_DEFAULT = {
     "context_compaction": copy.deepcopy(COMPACTION_DEFAULTS),
+    "chat_tool_limits": CHAT_TOOL_LIMIT_DEFAULTS.copy(),
     "mode": "openvino", "data_dir": "server-data", "host": "127.0.0.1", "port": 8765,
     "api_key": "", "inference_api_key": "", "allowed_origins": [], "tls_cert": "", "tls_key": "", "models_dir": str(Path.cwd() / "models"),
     "browser_access": "origins",
@@ -39,12 +47,44 @@ def normalize_origin(value):
     return parsed.scheme + "://" + authority
 
 
-def validate(config):
+def chat_tool_limits(values, current=None):
+    if not isinstance(values, dict):
+        raise ValueError("chat_tool_limits must be an object")
+    unknown = values.keys() - CHAT_TOOL_LIMIT_DEFAULTS.keys()
+    if unknown:
+        raise ValueError("Unknown chat tool limit: " + ", ".join(sorted(unknown)))
+    limits = dict(CHAT_TOOL_LIMIT_DEFAULTS if current is None else current)
+    for key, value in values.items():
+        # The dashboard snapshots and counts these values as JavaScript integers.
+        if type(value) is not int or not 1 <= value <= 2**53 - 1:
+            raise ValueError(f"{key} must be a positive whole number up to 9007199254740991")
+        limits[key] = value
+    return limits
+
+
+def _number(value, name, *, integer=False):
+    """Normalize numeric settings before the listener, scheduler or worker uses them."""
+    if isinstance(value, str):
+        try:
+            value = int(value) if integer else float(value)
+        except ValueError:
+            raise ValueError(f"{name} must be a number") from None
+    if type(value) not in (int, float) or (isinstance(value, float) and not math.isfinite(value)):
+        raise ValueError(f"{name} must be a finite number")
+    if integer and isinstance(value, float):
+        if not value.is_integer():
+            raise ValueError(f"{name} must be a whole number")
+        return int(value)
+    return value
+
+
+def validate(config, *, from_disk=False):
     # Older settings must not turn plain client chats into server-managed jobs.
     # The chat image tool is now an explicit, per-request option only.
     for retired in ("default_auto_image", "default_image_model"):
         config.pop(retired, None)
     config["context_compaction"] = validate_compaction(config.get("context_compaction", {}))
+    config["chat_tool_limits"] = chat_tool_limits(config.get("chat_tool_limits", {}))
     config.setdefault("mode", "openvino")
     config.setdefault('terminal_metrics', True)
     if not isinstance(config['terminal_metrics'], bool):
@@ -72,7 +112,8 @@ def validate(config):
         if parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
             raise ValueError("public_base_url must be an HTTP(S) origin without a path, query or fragment")
         config["public_base_url"] = normalize_origin(public_url)
-    if not 1 <= int(config.get("port", 8765)) <= 65535:
+    config["port"] = _number(config.get("port", 8765), "Port", integer=True)
+    if not 1 <= config["port"] <= 65535:
         raise ValueError("Port must be 1–65535")
     host = config.get("host", "127.0.0.1")
     if host not in {"127.0.0.1", "0.0.0.0", "localhost"}:
@@ -99,10 +140,14 @@ def validate(config):
             raise ValueError(key + " must be a PEM file path")
     if bool(config.get("tls_cert")) != bool(config.get("tls_key")):
         raise ValueError("HTTPS requires both a TLS certificate and private key path")
-    if not 0 < float(config.get("download_max_gib", 100)) <= 10000:
+    config["download_max_gib"] = _number(config.get("download_max_gib", 100), "Download limit")
+    if not 0 < config["download_max_gib"] <= 10000:
         raise ValueError("Download limit must be greater than zero and at most 10000 GiB")
     for key in ("load_timeout_seconds", "request_timeout_seconds"):
-        if not 1 <= float(config.get(key, 3600)) <= 86400:
+        if key not in config:
+            continue
+        config[key] = _number(config[key], key)
+        if not 1 <= config[key] <= 86400:
             raise ValueError("Timeout must be between 1 second and 24 hours")
     devices = {d["id"] for d in config["devices"]}
     if len(devices) != len(config["devices"]):
@@ -139,8 +184,10 @@ def validate(config):
             raise ValueError("Task and pipeline disagree")
         if not 0 < float(m["memory_gib"]) < 10000:
             raise ValueError("Invalid memory reservation")
-        if m["task"] == "text-generation" and not 128 <= int(m["context_limit"]) <= 1048576:
-            raise ValueError("Invalid context limit")
+        if "context_limit" in m or m["task"] == "text-generation":
+            m["context_limit"] = _number(m.get("context_limit"), "Context limit", integer=True)
+            if m["task"] == "text-generation" and not 128 <= m["context_limit"] <= 1048576:
+                raise ValueError("Invalid context limit")
         if not isinstance(m.get("plugin_config", {}), dict) or not isinstance(m.get("generation", {}), dict):
             raise ValueError("Plugin and generation settings must be JSON objects")
         m.setdefault("enabled", True)
@@ -151,6 +198,8 @@ def validate(config):
         if m['pipeline'] == 'image':
             m.setdefault('keep_image_model_loaded', 'auto')
             m.setdefault('restore_text_after_image', False)
+        if 'klein_multi_reference' in m and (m['pipeline'] != 'image' or type(m['klein_multi_reference']) is not bool):
+            raise ValueError('klein_multi_reference must be a boolean for an image model')
         if 'default_image_tool' in m and (m['pipeline'] != 'image' or not isinstance(m['default_image_tool'], bool)):
             raise ValueError('default_image_tool must be a boolean for an image model')
         if 'keep_image_model_loaded' in m:
@@ -166,6 +215,8 @@ def validate(config):
                 raise ValueError("Unsupported generation setting: " + key)
             if isinstance(value, (int, float)) and not math.isfinite(value):
                 raise ValueError("Generation numbers must be finite")
+        if from_disk and m['pipeline'] == 'image':
+            m['generation'] = compatible_defaults(m)
         generation = m["generation"]
         validate_sampling(generation)
         if m['pipeline'] == 'image' and {'min_p', 'presence_penalty', 'frequency_penalty'} & generation.keys():
@@ -174,7 +225,7 @@ def validate(config):
             from .image_edit import capabilities as edit_capabilities
             value = generation['strength']
             if not edit_capabilities(m)['supports_strength']:
-                raise ValueError('Denoising strength is only supported by compatible classic image-to-image exports; omit it for Qwen-Image-2.1')
+                raise ValueError('Denoising strength is only supported by compatible classic image-to-image exports')
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value <= 1:
                 raise ValueError('strength must be greater than 0 and at most 1')
         ranges = {"max_tokens": (1, m.get("context_limit", 1048576)),
@@ -188,12 +239,18 @@ def validate(config):
         if "stop_strings" in generation and (not isinstance(generation["stop_strings"], list) or any(not isinstance(s, str) or not s for s in generation["stop_strings"])):
             raise ValueError("stop_strings must be an array of nonempty strings")
         if m["task"] == "text-to-image":
+            for field in IMAGE_INTEGER_LIMITS.keys() & generation.keys():
+                # Older releases saved fractional defaults and truncated them at inference.
+                value = int(float(generation[field])) if from_disk else generation[field]
+                generation[field] = image_integer(field, value)
             validate_image_settings(m)
             validate_image_options(m, generation)
         elif 'max_sequence_length' in generation:
             raise ValueError('max_sequence_length is an image generation setting')
-        if not 0 <= float(m["idle_timeout_seconds"]) <= 86400:
+        m["idle_timeout_seconds"] = _number(m["idle_timeout_seconds"], "Idle unload timeout")
+        if not 0 <= m["idle_timeout_seconds"] <= 86400:
             raise ValueError("Idle unload timeout must be 0–86400 seconds")
+        validate_preset(m)
         validate_runtime(m)
         validate_diffusion_settings(m)
         validate_mtp(m, config)
@@ -209,8 +266,10 @@ def load(path=None, data_dir=None):
         for m in config["models"]:
             if m.get("path"):
                 m["path"] = str((base / m["path"]).resolve())
+            if isinstance(m.get("lora"), dict) and isinstance(m["lora"].get("path"), str):
+                m["lora"]["path"] = str((base / m["lora"]["path"]).resolve())
     config["data_dir"] = str(Path(data_dir or config.get("data_dir", "data")).resolve())
-    return validate(migrate_manual_allocations(config))
+    return validate(migrate_manual_allocations(config), from_disk=True)
 
 
 def restore_settings(config):
@@ -230,4 +289,4 @@ def restore_settings(config):
                             and int(model.get('context_limit', 0)) > DEFAULT_OUTPUT_TOKENS):
                         generation['max_tokens'] = DEFAULT_OUTPUT_TOKENS
     config.setdefault('output_token_defaults_version', 1)
-    return validate(migrate_manual_allocations(config))
+    return validate(migrate_manual_allocations(config), from_disk=True)

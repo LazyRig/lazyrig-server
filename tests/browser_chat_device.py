@@ -1,4 +1,4 @@
-"""Check readable chat device names and selection-row alignment in Chromium."""
+"""Check the model status indicator, device tooltip and accessible description in Chromium."""
 import copy
 import json
 import os
@@ -45,9 +45,11 @@ def main():
                 page.locator('nav [data-view="chat"]').click()
                 state = page.locator('#chat-model-state')
                 expect(state).to_have_text('unloaded · GPU.1 · Intel(R) Arc(TM) A770 Graphics')
-                a, b = state.bounding_box(), page.locator('#chat-model').bounding_box()
-                assert abs(a['y'] + a['height']/2 - b['y'] - b['height']/2) < 1, (a, b)
-                evidence['checks'].append('Detected full hardware name and device ID align with the selected-model value')
+                model, dot = page.locator('#chat-model'), page.locator('#chat-model-dot')
+                expect(model).to_have_accessible_description(state.inner_text())
+                expect(model).to_have_attribute('title', 'Qwen3.8-27B-int4-ov · ' + state.inner_text())
+                expect(dot).to_have_attribute('data-state', 'unloaded')
+                evidence['checks'].append('The model tooltip and accessible description include the state, device ID and detected hardware name')
                 page.locator('#chat-model').select_option('CPU-chat')
                 assert state.inner_text() == 'unloaded · TEST.CPU · Test CPU'
                 evidence['checks'].append('Changing models updates device identity; configured name is a fallback')
@@ -57,7 +59,9 @@ def main():
                 expect(page.locator('#chat-stop')).not_to_be_visible(timeout=15000)
                 expect(page.locator('.message.assistant')).to_be_visible()
                 expect(state).to_have_text('loaded · GPU.1 · Intel(R) Arc(TM) A770 Graphics')
-                page.locator('#chat-history-toggle').click()
+                expect(dot).to_have_attribute('data-state', 'loaded')
+                if not page.locator('#chat-history').is_visible():
+                    page.locator('#chat-history-toggle').click()
                 page.screenshot(path=str(out/'desktop-history.png'))
                 page.locator('#chat-folder-new').click()
                 page.locator('#chat-folder-form [name="folder_name"]').fill('Outfit ideas')
@@ -75,13 +79,14 @@ def main():
                 page.locator('#chat-history-toggle').click()
                 for width in (1100, 820, 390):
                     page.set_viewport_size({'width': width, 'height': 844})
-                    expect(state).to_be_visible()
-                    box = state.bounding_box()
+                    expect(dot).to_be_visible()
+                    expect(model).to_have_accessible_description('loaded · GPU.1 · Intel(R) Arc(TM) A770 Graphics')
+                    box, indicator = model.bounding_box(), dot.bounding_box()
                     assert box['x'] >= 0 and box['x'] + box['width'] <= width, box
-                    assert state.evaluate('e => e.scrollWidth <= e.clientWidth'), width
+                    assert abs(indicator['y'] + indicator['height']/2 - box['y'] - box['height']/2) < 1, (width, indicator, box)
                     assert page.locator('.chat-toolbar').evaluate('e => e.scrollWidth <= e.clientWidth'), width
                     page.screenshot(path=str(out/f'chat-device-{width}.png'))
-                evidence['checks'].append('Full device label stays visible and contained at 1100, 820 and 390px widths')
+                evidence['checks'].append('The status dot stays aligned and the full device description remains accessible at 1100, 820 and 390px')
                 assert not errors, errors
                 evidence['checks'].append('No JavaScript errors during selection, generation and folder actions')
                 browser.close()

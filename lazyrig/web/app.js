@@ -6,7 +6,8 @@ const fmtMemory=n=>Number(n||0).toLocaleString(undefined,{minimumFractionDigits:
 const views=['models','devices','server','downloads','chat'];
 let runtimeUpdateState=null, runtimeUpdatePending=sessionStorage.getItem('lazyrig.runtime-update')||'', runtimeUpdateTimer, runtimeUpdatePolling=false;
 let modelFilter='all';
-let state, view='models', key=sessionStorage.getItem('lazyrig.key')||'', selectedModel, toastTimer, toastKind='', folderTarget, folderState, pendingRefresh=false;
+let dashboardAuthenticated=false;
+let state, view='models', key=sessionStorage.getItem('lazyrig.key')||'', selectedModel, toastTimer, toastKind='', folderTarget, folderState, pendingRefresh=null;
 // Keep refresh in this tab's current section; chat restores its own conversation.
 try{const savedView=sessionStorage.getItem('lazyrig.view');if(views.includes(savedView))view=savedView;}catch{}
 function hideToast(){clearTimeout(toastTimer);const notice=$('#toast');notice.hidden=true;toastKind='';document.body.append(notice);}
@@ -21,7 +22,11 @@ function toast(s,kind=''){
   clearTimeout(toastTimer);toastTimer=setTimeout(hideToast,7000);
 }
 document.addEventListener('close',event=>{if(event.target.tagName==='DIALOG'&&!event.target.open&&event.target.contains($('#toast')))hideToast();},true);
-async function api(path,body,timeout=0){const response=await fetch(path,{...(timeout?{signal:AbortSignal.timeout(timeout)}:{}),method:body===undefined?'GET':'POST',headers:{...(body!==undefined?{'Content-Type':'application/json'}:{}),...(key?{Authorization:'Bearer '+key}:{})},...(body!==undefined?{body:JSON.stringify(body)}:{})});const data=await response.json();if(!response.ok){if(response.status===401&&!$('#key-dialog').open)$('#key-dialog').showModal();const error=new Error(data.error?.message||data.error||response.statusText);error.data=data;error.status=response.status;throw error;}return data;}
+function requireClientKey(){
+  dashboardAuthenticated=false;
+  if(!$('#key-dialog').open)$('#key-dialog').showModal();
+}
+async function api(path,body,timeout=0){const response=await fetch(path,{...(timeout?{signal:AbortSignal.timeout(timeout)}:{}),method:body===undefined?'GET':'POST',headers:{...(body!==undefined?{'Content-Type':'application/json'}:{}),...(key?{Authorization:'Bearer '+key}:{})},...(body!==undefined?{body:JSON.stringify(body)}:{})});const data=await response.json();if(!response.ok){if(response.status===401)requireClientKey();const error=new Error(data.error?.message||data.error||response.statusText);error.data=data;error.status=response.status;throw error;}return data;}
 function formObject(form){return Object.fromEntries(new FormData(form));}
 function numbers(o,keys){for(const k of keys)if(k in o)o[k]=Number(o[k]);return o;}
 function status(s){return `<span class="status ${esc(s)}">${esc(s)}</span>`;}
@@ -71,28 +76,58 @@ function placementSummary(value,mtp){
   return note;
 }
 function devicePicker(m,value){
-  return `<details class="device-picker" data-device-picker><summary title="${esc(value.devices.map(placementName).join(' + '))}" aria-label="Devices for ${esc(m.id)}"><span data-device-caption>${esc(placementCaption(value))}</span></summary><div class="device-picker-menu">
+  return `<details class="device-picker" data-device-picker><summary title="${esc(value.devices.map(placementName).join(' + '))}" aria-label="Devices for ${esc(m.id)}"><span data-device-caption>${esc(placementCaption(value))}</span></summary><div class="device-picker-menu"><div class="device-picker-body">
     <label>Execution mode<select data-placement-mode aria-label="Execution mode"><option value="auto">Automatic</option><option value="single">Single device</option><option value="split">Split across selected devices</option></select></label>
     <label>Primary device<select data-placement-primary aria-label="Primary device for ${esc(m.id)}"></select></label>
     <fieldset class="device-picker-choices"><legend>Devices</legend>${placementDevices().map(d=>`<label class="checkbox"><input type="checkbox" value="${esc(d.id)}" data-placement-device><span>${esc(placementName(d.id))}</span></label>`).join('')}</fieldset>
     <label class="checkbox placement-policy"><input type="checkbox" data-placement-fallback><span>Allow whole-model fallback to another selected device</span></label>
     <label class="checkbox placement-policy"><input type="checkbox" data-placement-shared><span>Allow primary GPU shared-memory attempt above its planning budget</span></label>
     <p class="fine placement-shared-help">The driver decides whether system RAM can be used. This permits an attempt; it does not allocate extra VRAM. System RAM guards remain active.</p>
-    <p class="fine device-picker-note" data-placement-note role="status"></p>
+    <p class="fine device-picker-note" data-placement-note role="status"></p></div>
     <div class="actions"><button type="button" class="primary" data-placement-apply>Apply</button><button type="button" class="secondary" data-placement-cancel>Cancel</button></div>
   </div></details>`;
 }
+// Position the floating device form inside the visible viewport and its modal, if any.
+function positionDeviceMenu(picker) {
+  if (!picker.open) return;
+  const trigger = picker.querySelector('summary').getBoundingClientRect();
+  const menu = picker.querySelector('.device-picker-menu');
+  const modal = picker.closest('dialog')?.getBoundingClientRect();
+  const viewport = window.visualViewport;
+  const x = viewport?.offsetLeft ?? 0;
+  const y = viewport?.offsetTop ?? 0;
+  const left = Math.max(x, modal?.left ?? x) + 8;
+  const top = Math.max(y, modal?.top ?? y) + 8;
+  const right = Math.min(x + (viewport?.width ?? document.documentElement.clientWidth), modal?.right ?? Infinity) - 8;
+  const bottom = Math.min(y + (viewport?.height ?? innerHeight), modal?.bottom ?? Infinity) - 8;
+  const scroller = picker.closest('.settings-scroll')?.getBoundingClientRect();
+  if (trigger.bottom <= Math.max(top, scroller?.top ?? top) || trigger.top >= Math.min(bottom, scroller?.bottom ?? bottom)) {
+    picker.open = false;
+    return;
+  }
+  const width = Math.min(370, right - left);
+  menu.style.width = width + 'px';
+  menu.style.left = Math.max(left, Math.min(trigger.left, right - width)) + 'px';
+  const below = Math.max(0, bottom - trigger.bottom - 6);
+  const above = Math.max(0, trigger.top - top - 6);
+  const body = menu.querySelector('.device-picker-body');
+  const naturalHeight = menu.offsetHeight + body.scrollHeight - body.clientHeight;
+  const opensBelow = naturalHeight <= below || below >= above;
+  const room = opensBelow ? below : above;
+  // A short viewport can leave too little room on either side for the fields and actions.
+  if (room < 160 && naturalHeight > room) {
+    menu.style.maxHeight = (bottom - top) + 'px';
+    menu.style.top = top + 'px';
+  } else {
+    menu.style.maxHeight = room + 'px';
+    menu.style.top = (opensBelow ? trigger.bottom + 6 : trigger.top - 6 - menu.offsetHeight) + 'px';
+  }
+}
+
 function bindDevicePicker(container,m,initial,onApply){
   const picker=container.querySelector('[data-device-picker]'),primary=picker.querySelector('[data-placement-primary]'),choices=[...picker.querySelectorAll('[data-placement-device]')],apply=picker.querySelector('[data-placement-apply]'),note=picker.querySelector('[data-placement-note]'),mode=picker.querySelector('[data-placement-mode]'),fallback=picker.querySelector('[data-placement-fallback]'),shared=picker.querySelector('[data-placement-shared]');
   const mtpEnabled=()=>container.closest('form')?.elements.mtp_enabled?.value==='true'||(!container.closest('form')?.elements.mtp_enabled&&m.mtp?.enabled);
   let saved=normalizedPlacement(m,initial),draft=structuredClone(saved),busy=false,errorMessage='';
-  const position=()=>{
-    if(!picker.open)return;
-    const panel=picker.querySelector('.device-picker-menu'),rect=picker.querySelector('summary').getBoundingClientRect(),width=Math.min(370,innerWidth-24);
-    panel.style.width=width+'px';panel.style.left=Math.max(12,Math.min(rect.left,innerWidth-width-12))+'px';
-    const height=Math.min(panel.scrollHeight,innerHeight-24),below=rect.bottom+6;
-    panel.style.top=(below+height<=innerHeight-12?below:Math.max(12,rect.top-height-6))+'px';
-  };
   const render=()=>{
     const multiple=placementAllowsMultiple(m)&&draft.mode!=='single',npu=draft.devices.some(id=>id.startsWith('NPU')),custom=!!m.placement_info?.custom_properties;
     const problem=placementProblem(m,draft,mtpEnabled());
@@ -109,7 +144,7 @@ function bindDevicePicker(container,m,initial,onApply){
     const experimental=draft.devices.some(id=>placementDevices().find(d=>d.id===id)?.support_level==='experimental');
     const allocationNote=custom?(m.placement_info.reason||'Custom runtime properties control placement. Remove those properties and save before using these controls.'):problem||placementSummary(draft,mtpEnabled());
     note.textContent=errorMessage||[allocationNote,experimental?'Experimental devices remain selectable; compatibility is not validated.':''].filter(Boolean).join(' ');
-    position();
+    positionDeviceMenu(picker);
   };
   const updateCaption=()=>{const summary=picker.querySelector('summary'),names=saved.devices.map(placementName).join(' + ');picker.querySelector('[data-device-caption]').textContent=placementCaption(saved);summary.title=names;summary.setAttribute('aria-label',`Devices for ${m.id}: ${names}`);};
   picker.querySelector('summary').addEventListener('click',event=>{
@@ -117,7 +152,7 @@ function bindDevicePicker(container,m,initial,onApply){
     if(picker.open){for(const other of document.querySelectorAll('[data-device-picker][open]'))if(other!==picker)other.open=false;draft=structuredClone(saved);errorMessage='';render();}
   });
   // Native toggle is queued: it must not reset a draft after a quick change.
-  picker.addEventListener('toggle',()=>{if(picker.open)position();});
+  picker.addEventListener('toggle',()=>positionDeviceMenu(picker));
   for(const choice of choices)choice.addEventListener('change',()=>{
     errorMessage='';
     if(choice.checked){
@@ -137,12 +172,23 @@ function bindDevicePicker(container,m,initial,onApply){
     const devices=!placementAllowsMultiple(m)||draft.mode==='single'||selected.startsWith('NPU')?[selected]:[selected,...draft.devices.filter(id=>id!==selected&&!id.startsWith('NPU'))];
     draft=normalizedPlacement(m,{...draft,devices});render();
   });
-  picker.querySelector('[data-placement-cancel]').onclick=()=>{picker.open=false;draft=structuredClone(saved);render();};
-  picker.addEventListener('keydown',event=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();picker.open=false;picker.querySelector('summary').focus();}});
+  const dismiss = () => {
+    picker.open = false;
+    picker.querySelector('summary').focus({preventScroll:true});
+  };
+  picker.querySelector('[data-placement-cancel]').onclick = dismiss;
+  picker.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || !picker.open || event.defaultPrevented) return;
+    // Let the browser dismiss an open select before dismissing its parent menu.
+    if (CSS.supports('selector(select:open)') && picker.querySelector('select:open')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    dismiss();
+  });
   apply.onclick=async()=>{
     if(busy||m.placement_info?.custom_properties||placementProblem(m,draft,mtpEnabled()))return;
     busy=true;render();
-    try{await onApply(structuredClone(draft));saved=structuredClone(draft);updateCaption();picker.open=false;}
+    try{await onApply(structuredClone(draft));saved=structuredClone(draft);updateCaption();dismiss();}
     catch(error){errorMessage=error.message;}
     finally{busy=false;render();}
   };
@@ -174,14 +220,37 @@ function bindPlacementEditor(form,m){
     warning.textContent=value.mode!=='split'&&weights!=null&&weights>Number(form.elements.memory_gib.value)?`The reservation is below the stored language weights (${fmtMemory(weights)} GiB). Full-GPU loads reserve at least this amount; cache and buffers need extra headroom.`:'';
     warning.hidden=!warning.textContent;
   };
-  bindDevicePicker(container,m,value,next=>{value=normalizedPlacement(m,next);const previous=form.elements.device.value;form.elements.device.value=value.devices[0];if(previous!==value.devices[0])form.elements.device.dispatchEvent(new Event('change'));render();});
+  const device=form.elements.device;
+  const statefulSplit=()=>String(value.mode==='split'&&value.devices.includes('CPU')&&value.devices.some(id=>id.startsWith('GPU')));
+  device.dataset.statefulSplit=statefulSplit();
+  bindDevicePicker(container,m,value,next=>{
+    const previousDevice=device.value,previousSplit=device.dataset.statefulSplit;
+    value=normalizedPlacement(m,next);
+    device.value=value.devices[0];
+    device.dataset.statefulSplit=statefulSplit();
+    if(previousDevice!==device.value)device.dispatchEvent(new Event('change'));
+    else if(previousSplit!==device.dataset.statefulSplit)form.elements.scheduler_config?.dispatchEvent(new Event('input'));
+    render();
+  });
   render();
   form.elements.memory_gib.addEventListener('input',render);form.elements.mtp_enabled?.addEventListener('change',render);
   return ()=>{if(m.placement_info?.custom_properties)return undefined;const problem=placementProblem(m,value,form.elements.mtp_enabled?.value==='true');if(problem)throw new Error(problem);return placementPayload(value);};
 }
 document.addEventListener('click',event=>{for(const picker of document.querySelectorAll('[data-device-picker][open]'))if(!picker.contains(event.target))picker.open=false;});
-window.addEventListener('resize',()=>{for(const picker of document.querySelectorAll('[data-device-picker][open]'))picker.open=false;});
-document.addEventListener('scroll',event=>{for(const picker of document.querySelectorAll('[data-device-picker][open]'))if(!picker.contains(event.target))picker.open=false;},true);
+let deviceMenuFrame = 0;
+function queueDeviceMenuPosition(event) {
+  if (deviceMenuFrame) return;
+  const picker = document.querySelector('[data-device-picker][open]');
+  if (!picker || (event.target instanceof Node && picker.contains(event.target))) return;
+  deviceMenuFrame = requestAnimationFrame(() => {
+    deviceMenuFrame = 0;
+    if (picker.isConnected) positionDeviceMenu(picker);
+  });
+}
+window.addEventListener('resize', queueDeviceMenuPosition);
+document.addEventListener('scroll', queueDeviceMenuPosition, true);
+window.visualViewport?.addEventListener('resize', queueDeviceMenuPosition);
+window.visualViewport?.addEventListener('scroll', queueDeviceMenuPosition);
 function updateMemoryDefault(form, apply=false){
   const device=state?.scheduler.devices.find(d=>d.id===form.elements.device.value);
   const input=form.elements.memory_gib, button=form.querySelector('[data-memory-default]');
@@ -198,6 +267,7 @@ function bindMemoryDefault(form, apply=false){
 function modelOptions(task){return state.models.filter(m=>m.task===task&&m.enabled!==false).map(m=>`<option value="${esc(m.id)}">${esc(m.id)}</option>`).join('');}
 function show(name){
   if(!views.includes(name))name='models';
+  if(view==='downloads' && name!=='downloads')resetImportHistory();
   window.Help?.hide();view=name;$('#view-label').textContent={models:'Models',devices:'Devices',server:'API & server',downloads:'Imports',chat:'Chat'}[name];
   try{sessionStorage.setItem('lazyrig.view',name);}catch{}
   for(const v of views)$(`#${v}-view`).hidden=v!==name;
@@ -212,27 +282,144 @@ function show(name){
   window.Help?.install();
 }
 function modelState(id){return state.jobs.some(j=>!done(j.status)&&j.reload_models?.includes(id))?'reloading':state.scheduler.states[id]||'unloaded';}
-function settingsNotice(result){return result.settings_effects?.reload_job_id?'Settings saved. Reloading the affected model automatically…':'Settings saved and applied.';}
-async function refresh(full=false){if(pendingRefresh)return;pendingRefresh=true;try{state=await api('/api/state?summary=1');if(toastKind==='authentication')hideToast();$('#connection').textContent='Server online';const versionLabel='v'+state.version.replace(/beta(-test)?$/, ' beta$1');$('#version').textContent=versionLabel;document.title='LazyRig · '+versionLabel;$('#backend-label').textContent='OpenVINO™';$('#backend-version').textContent=state.hardware.openvino_version||state.hardware.note;$('#base-url').textContent=location.origin+'/v1';$('#registered-count').textContent=state.models.length;$('#loaded-count').textContent=Object.values(state.scheduler.states).filter(s=>s==='loaded').length;$('#job-count').textContent=state.jobs.filter(j=>!done(j.status)&&j.status!=='queued').length+' / '+state.jobs.filter(j=>j.status==='queued').length;$('#runtime-banner').hidden=state.hardware.available;$('#runtime-banner').textContent=state.hardware.note;if(full)show(view);else{$$('[data-model-status]').forEach(el=>el.innerHTML=status(modelState(el.dataset.modelStatus)));if(view==='downloads')renderDownloads();if(view==='server')renderConnections();}syncLoadControls();syncPlacementEffective();renderActivity();window.Chat?.updateModels();window.Help?.install();}catch(e){$('#connection').textContent=runtimeUpdatePending?'Updating runtime…':'Disconnected';if(full)toast(e.message,e.status===401?'authentication':'');}finally{pendingRefresh=false;}}
+function settingsNotice(result){
+  if(result.settings_effects?.warning)return result.settings_effects.warning;
+  return result.settings_effects?.reload_job_id?'Settings saved. Reloading the affected model automatically…':'Settings saved and applied.';
+}
+async function refresh(full=false){
+  if(pendingRefresh && full)await pendingRefresh;
+  if(!pendingRefresh)pendingRefresh=refreshState(full).finally(()=>{pendingRefresh=null;});
+  return pendingRefresh;
+}
+async function refreshState(full){
+  try{
+    state=await api('/api/state?summary=dashboard', undefined, 12000);
+    importStatusConnected = true;
+    if(!dashboardAuthenticated){dashboardAuthenticated=true;window.Chat?.resumeAuthenticated();}
+    if(toastKind==='authentication')hideToast();
+    $('#connection').textContent='Server online';
+    const versionLabel='v'+state.version.replace(/(alpha|beta)(-test)?$/, ' $1$2');
+    $('#version').textContent=versionLabel;
+    document.title='LazyRig · '+versionLabel;
+    const {openvino_version, genai_version, note} = state.hardware;
+    $('#backend-version').textContent = [openvino_version || note, genai_version && 'GenAI ' + genai_version].filter(Boolean).join('\n');
+    $('#base-url').textContent=location.origin+'/v1';
+    $('#registered-count').textContent=state.models.length;
+    $('#loaded-count').textContent=Object.values(state.scheduler.states).filter(s=>s==='loaded').length;
+    const active=state.jobs.filter(j=>!done(j.status) && j.status!=='queued').length;
+    $('#job-count').textContent=active+' / '+state.jobs.filter(j=>j.status==='queued').length;
+    $('#runtime-banner').hidden=state.hardware.available;
+    $('#runtime-banner').textContent=state.hardware.note;
+    if(full)show(view);
+    else if(view==='models')renderModels();
+    else if(view==='downloads')renderDownloads();
+    else if(view==='server'){renderConnections();exampleModels();}
+    syncPlacementEffective();
+    renderActivity();
+    window.Chat?.updateModels();
+    window.Help?.install();
+  }catch(error){
+    $('#connection').textContent=runtimeUpdatePending?'Updating runtime…':'Disconnected';
+    importStatusConnected = false;
+    if (view === 'downloads' && state) renderDownloads();
+    if(full)toast(error.message,error.status===401?'authentication':'');
+  }
+}
+
+function createModelRow(id){
+  const row=document.createElement('tr'), alias=esc(id);
+  row.dataset.modelRow=id;
+  row.innerHTML=`<td><div class="model-identity"><span class="model-avatar"></span><div>
+    <button class="model-name" data-edit="${alias}"></button><small class="model-alias">${alias}</small>
+    <div class="model-meta"></div></div></div></td>
+    <td data-model-device="${alias}"></td><td data-model-status="${alias}"></td>
+    <td><div class="controls">
+      ${UI.button('play','Load '+id,`data-load="${alias}"`,'load-model')}
+      ${UI.button('stop','Unload '+id,`data-unload="${alias}"`,'unload-model')}
+      ${UI.button('folder','Inspect model folder',`data-inspect-model="${alias}"`)}
+      ${UI.button('gear','Settings for '+id,`data-edit="${alias}"`)}
+    </div></td>`;
+  for(const button of row.querySelectorAll('[data-edit]'))button.onclick=()=>editModel(id);
+  row.querySelector('[data-load]').onclick=()=>control(id,'load');
+  row.querySelector('[data-unload]').onclick=()=>control(id,'unload');
+  row.querySelector('[data-inspect-model]').onclick=()=>inspectModel(id);
+  return row;
+}
+
+function updateModelRow(row,model,deviceChoices){
+  const image=model.task==='text-to-image';
+  if(row.dataset.task!==model.task){
+    row.dataset.task=model.task;
+    const avatar=row.querySelector('.model-avatar');
+    avatar.classList.toggle('image-avatar',image);
+    avatar.innerHTML=UI.icon(image?'image':'spark');
+  }
+  const name=row.querySelector('.model-name'), label=model.name||model.id;
+  if(name.textContent!==label)name.textContent=label;
+  const type=image?'Image generation':['vlm','vlm-text'].includes(model.pipeline)?'Chat & vision':'Text generation';
+  const caption=type+(model.enabled===false?' · API disabled':'');
+  const details=row.querySelector('.model-meta');
+  const defaultTool=Boolean(model.default_image_tool);
+  if(details.dataset.caption!==caption || Boolean(details.querySelector('.default-tool'))!==defaultTool){
+    details.dataset.caption=caption;
+    details.textContent=caption;
+    if(defaultTool)details.insertAdjacentHTML('beforeend',`<span class="default-tool" title="Default image tool">${UI.icon('image')} Default tool</span>`);
+  }
+
+  const current=modelState(model.id), statusCell=row.querySelector('[data-model-status]');
+  if(statusCell.dataset.state!==current){
+    statusCell.dataset.state=current;
+    statusCell.innerHTML=status(current);
+  }
+  const cell=row.querySelector('[data-model-device]'), placement=normalizedPlacement(model);
+  const info=model.placement_info||{};
+  const signature=JSON.stringify([deviceChoices,placement,model.task,model.mtp?.enabled,
+    info.multi_device_supported,info.custom_properties,info.reason]);
+  if(cell.dataset.choices===signature || cell.querySelector('details[open]'))return;
+  const restoreFocus=cell.contains(document.activeElement);
+  cell.innerHTML=devicePicker(model,placement);
+  cell.dataset.choices=signature;
+  bindDevicePicker(cell,model,placement,async value=>{
+    const result=await api('/api/settings',{model:model.id,device:value.devices[0],placement:placementPayload(value)});
+    toast(settingsNotice(result));
+    await refresh(true);
+    if(selectedModel===model.id && $('#model-editor').open)editModel(model.id);
+  });
+  if(restoreFocus)cell.querySelector('summary').focus({preventScroll:true});
+}
+
 function renderModels(){
   $('#detected-devices').textContent='Detected hardware: '+(state.hardware.devices.map(deviceLabel).join(' | ')||'none');
   $('#models-empty').hidden=!!state.models.length;
-  $('#models-table').innerHTML=state.models.map(m=>`<tr data-model-row="${esc(m.id)}" data-task="${esc(m.task)}"><td><div class="model-identity"><span class="model-avatar ${m.task==='text-to-image'?'image-avatar':''}">${UI.icon(m.task==='text-to-image'?'image':'spark')}</span><div><button class="model-name" data-edit="${esc(m.id)}">${esc(m.name||m.id)}</button><small class="model-alias">${esc(m.id)}</small><div class="model-meta">${m.task==='text-generation'?(['vlm','vlm-text'].includes(m.pipeline)?'Chat & vision':'Text generation'):'Image generation'}${m.enabled===false?' · API disabled':''}${m.default_image_tool?`<span class="default-tool" title="Default image tool">${UI.icon('image')} Default tool</span>`:''}</div></div></div></td><td data-model-device="${esc(m.id)}">${devicePicker(m,normalizedPlacement(m))}</td><td data-model-status="${esc(m.id)}">${status(modelState(m.id))}</td><td><div class="controls">${UI.button('play','Load '+m.id,`data-load="${esc(m.id)}"`,'load-model')}${UI.button('stop','Unload '+m.id,`data-unload="${esc(m.id)}"`,'unload-model')}${UI.button('folder','Inspect model folder',`data-inspect-model="${esc(m.id)}"`)}${UI.button('gear','Settings for '+m.id,`data-edit="${esc(m.id)}"`)}</div></td></tr>`).join('');
-  $$('[data-edit]').forEach(b=>b.onclick=()=>editModel(b.dataset.edit));
-  $$('[data-load]').forEach(b=>b.onclick=()=>control(b.dataset.load,'load'));
-  $$('[data-unload]').forEach(b=>b.onclick=()=>control(b.dataset.unload,'unload'));
-  $$('[data-inspect-model]').forEach(b=>b.onclick=()=>inspectModel(b.dataset.inspectModel));
-  $$('[data-model-device]').forEach(cell=>{
-    const model=state.models.find(m=>m.id===cell.dataset.modelDevice);
-    bindDevicePicker(cell,model,normalizedPlacement(model),async value=>{
-      const result=await api('/api/settings',{model:model.id,device:value.devices[0],placement:placementPayload(value)});
-      toast(settingsNotice(result));
-      await refresh(true);
-      if(selectedModel===model.id&&$('#model-editor').open)editModel(selectedModel);
-    });
+  const table=$('#models-table'), ids=new Set(state.models.map(m=>m.id));
+  const existing=new Map();
+  let restoreListFocus=false;
+  for(const row of Array.from(table.rows)){
+    if(ids.has(row.dataset.modelRow))existing.set(row.dataset.modelRow,row);
+    else{
+      if(row.contains(document.activeElement))restoreListFocus=true;
+      row.remove();
+    }
+  }
+  const devices=placementDevices().map(d=>[d.id,deviceLabel(d),d.device_type,d.support_level]);
+  state.models.forEach((model,index)=>{
+    const row=existing.get(model.id)||createModelRow(model.id);
+    if(table.rows[index]!==row)table.insertBefore(row,table.rows[index]||null);
+    updateModelRow(row,model,devices);
   });
-  if(selectedModel&&!state.models.some(m=>m.id===selectedModel))UI.close($('#model-editor'));
+  const editor=$('#model-editor');
+  if(selectedModel && !ids.has(selectedModel)){
+    if(editor.open){
+      if($('#lora-preset-dialog').open)UI.close($('#lora-preset-dialog'));
+      UI.close(editor);
+      restoreListFocus=true;
+    }
+    selectedModel=null;
+  }
+  const inspection=$('#model-inspection-dialog');
+  if(inspection.open && !ids.has(inspection.dataset.model)){UI.close(inspection);restoreListFocus=true;}
   filterModels();syncLoadControls();syncModelEditorTriggers();
+  if(restoreListFocus && !document.querySelector('dialog[open]'))$('#model-search').focus({preventScroll:true});
 }
 async function inspectModel(id){
   const model=state.models.find(m=>m.id===id);if(!model)return;
@@ -277,9 +464,243 @@ function runtimeControl(c,m){
   return `<label data-help="${esc(help)}">${esc(c.label)}${input}</label>`;
 }
 function runtimeSection(section,m){return (state.runtime_controls||[]).filter(c=>c.section===section).map(c=>runtimeControl(c,m)).join('');}
+function sparsePrefillSection(){
+  const number=(key,label,limits,help)=>{
+    const value=state.hardware?.sparse_prefill_defaults?.[key];
+    const fallback=Number.isFinite(value)?' · '+(Number.isInteger(value)?value:Number(value.toPrecision(7))):'';
+    return `<label data-help="${help}">${label}<input type="number" data-sparse-key="${key}" ${limits} placeholder="Runtime default${fallback}"></label>`;
+  };
+  return `<div data-sparse-prefill>
+    <h2>Sparse attention</h2>
+    <label data-help="Sparse attention can speed up long prompt processing. Off uses dense attention.">Sparse prefill<select id="sparse-prefill-mode"><option value="">Off</option><option value="TRISHAPE">Tri-shape</option><option value="XATTENTION">XAttention</option></select></label>
+    <p class="fine placement-warning" role="status" data-xattention-cache-warning hidden>On this Intel GPU runtime, XAttention requires an INT8 or FP16 KV cache. Automatic precision can select unsupported INT4 on an INT4 model. Choose INT8 · u8 or FP16.</p>
+    <details data-sparse-options hidden><summary>Advanced sparse settings</summary><div class="grid three">
+      <div data-sparse-for="both" hidden>${number('num_last_dense_tokens_in_prefill','Final dense tokens','min="0" step="1"','Process the end of the prompt with full attention. The runtime rounds to its working block or chunk size.')}</div>
+      <div data-sparse-for="TRISHAPE" hidden>${number('num_retained_start_tokens_in_cache','Retained start tokens','min="0" step="1"','Keep this many tokens from the beginning of the prompt visible during sparse prefill.')}</div>
+      <div data-sparse-for="TRISHAPE" hidden>${number('num_retained_recent_tokens_in_cache','Retained recent tokens','min="0" step="1"','Keep this many recently processed tokens visible during sparse prefill.')}</div>
+      <div data-sparse-for="XATTENTION" hidden>${number('xattention_threshold','Attention threshold','min="0" max="1" step="any"','Fraction of estimated attention to retain. Higher values generally select more blocks.')}</div>
+      <div data-sparse-for="XATTENTION" hidden>${number('xattention_block_size','Attention scoring block size','min="1" step="1"','Size in tokens of each block scored during prefill. Checkpoint spacing uses the KV cache block size.')}</div>
+      <div data-sparse-for="XATTENTION" hidden>${number('xattention_stride','Stride','min="1" step="1"','Spacing used when sampling attention scores within a block.')}</div>
+    </div></details></div>`;
+}
+function sparsePrefillMode(values){
+  return values.use_sparse_attention===true?(values.sparse_attention_config?.mode??'TRISHAPE'):'';
+}
+function syncMtpControls(form,values){
+  const mtp=form.elements.mtp_enabled,active=mtp.value==='true';
+  const sparse=form.querySelector('#sparse-prefill-mode');
+  const xattention=sparsePrefillMode(values)==='XATTENTION';
+  const prefix=form.elements.runtime_enable_prefix_caching;
+  const saved=values.enable_prefix_caching;
+  const mtpCache=state.hardware?.mtp_prefix_caching_supported===true;
+  const device=form.elements.device;
+  const stateful=device.dataset.statefulSplit==='true'||form.elements.plugin_config.dataset.stateful==='true';
+  const unavailable=device.value.startsWith('NPU')||stateful;
+  const paused=active&&!mtpCache;
+  const zeroInterval=values.cache_interval_multiplier===0||values.checkpoint_spacing_tokens===0;
+  // An older registry may contain both. Keep a way to switch either one off.
+  mtp.disabled=xattention&&!active;
+  form.elements.mtp_device.disabled=xattention;
+  form.elements.mtp_num_assistant_tokens.disabled=xattention;
+  sparse.querySelector('option[value="XATTENTION"]').disabled=active;
+  mtp.dataset.help=xattention
+    ?'XAttention is selected. The OpenVINO MTP graph lacks the input XAttention needs. Choose Off or Tri-shape under Sparse prefill to enable MTP.'
+    :mtpCache?'MTP uses the exported draft head and greedy decoding. This GenAI build supports shared prefix caching with MTP. Choose Off or Tri-shape for sparse prefill.'
+    :'MTP uses the exported draft head and greedy decoding. This GenAI build pauses prefix caching during MTP. Choose Off or Tri-shape for sparse prefill.';
+  sparse.dataset.help=active
+    ?'MTP is enabled. Turn it off to select XAttention. Tri-shape uses a different prefill method.'
+    :'Off uses dense attention. Tri-shape and XAttention can speed up long prompts. Selecting XAttention disables the MTP control.';
+  if(active&&xattention){
+    const conflict='This model has MTP and XAttention selected. Switch MTP off or choose Off or Tri-shape under Sparse prefill before saving.';
+    mtp.dataset.help=conflict;
+    sparse.dataset.help=conflict;
+  }
+  prefix.disabled=unavailable||paused;
+  const defaults=state.hardware?.scheduler_defaults||{};
+  const defaultLabel='LazyRig default · '+(zeroInterval||unavailable||paused?'Disabled':'Enabled');
+  prefix.options[0].text=defaultLabel;
+  prefix.value=prefix.disabled?'false':saved===undefined?'':String(saved);
+  const preference=saved===undefined?'LazyRig default':saved?'Enabled':'Disabled';
+  prefix.dataset.help=unavailable?'Cross-request prefix caching requires a paged-attention CPU or GPU worker. Your saved preference applies when the model uses one.'
+    :paused?`This GenAI build pauses prefix caching during MTP. Switching MTP off restores your saved choice (${preference}).`
+    :'LazyRig enables shared prompt prefixes on paged-attention workers. Choose Disabled to opt out for this model. Reloading the worker clears its cache.';
+  const batch=form.elements.runtime_max_num_batched_tokens;
+  const customScheduler=active||Object.keys(values).some(key=>key!=='sparse_attention_config'&&(key!=='use_sparse_attention'||values.use_sparse_attention));
+  if(unavailable)batch.placeholder='Unused on this placement';
+  else if(!customScheduler)batch.placeholder='Pipeline default · unlimited';
+  else batch.placeholder=Number.isSafeInteger(defaults.max_num_batched_tokens)?'Runtime default · '+defaults.max_num_batched_tokens:'Runtime default';
+  const step=values.max_num_batched_tokens??defaults.max_num_batched_tokens;
+  const spacing=form.elements.runtime_checkpoint_spacing_tokens.valueAsNumber;
+  const onDemand=!values.cache_size&&!values.num_kv_blocks&&!values.num_linear_attention_blocks;
+  const note=form.querySelector('[data-prefix-cache-status]');
+  let status='';
+  if(unavailable)status='This placement uses a stateful text pipeline. Shared prompt prefixes require paged attention on CPU or GPU.';
+  else if(paused)status='This GenAI build pauses prefix caching during MTP. Switch MTP off or select a runtime with MTP prefix-cache support.';
+  else if(saved===false)status='Prompt prefix reuse is disabled. Enable it to reuse checkpoints across requests.';
+  else if(zeroInterval)status='A zero checkpoint interval disables the default prefix reuse. Enter a positive interval or clear it to use adaptive spacing.';
+  else if(onDemand&&step>0&&spacing>0&&step%spacing!==0){
+    const effect=step<spacing?'can yield zero cache hits':'can restore only part of a shared prefix';
+    status=`With on-demand cache allocation, ${spacing}-token checkpoints and a ${step}-token scheduler step ${effect} on hybrid models. Try a step of ${spacing} tokens or set an initial attention cache.`;
+  }
+  note.textContent=status;
+  note.hidden=!note.textContent;
+}
+function bindCheckpointControls(form,write){
+  const multiplier=form.elements.runtime_cache_interval_multiplier;
+  const spacing=form.elements.runtime_checkpoint_spacing_tokens;
+  const layouts=state.runtime_controls.find(c=>c.key==='checkpoint_spacing_tokens').block_tokens;
+  const device=form.elements.device;
+  const multiplierKey=multiplier.dataset.runtimeKey,spacingKey=spacing.dataset.runtimeKey;
+  function blockSize(mode){
+    const layout=layouts[device.value.split('.')[0]];
+    return layout?.[mode]??layout?.default;
+  }
+  function sync(values){
+    const mode=sparsePrefillMode(values),xattention=mode==='XATTENTION',block=blockSize(mode);
+    const modeName=mode==='TRISHAPE'?'Tri-shape':xattention?'XAttention':'dense attention';
+    const raw=values[multiplierKey],fixed=values[spacingKey];
+    const tokens=fixed??(raw!=null&&block?raw*block:null);
+    const blocks=raw??(tokens!=null&&block&&tokens%block===0?tokens/block:null);
+    multiplier.readOnly=xattention;
+    spacing.readOnly=!xattention;
+    for(const [input,value] of [[multiplier,blocks],[spacing,tokens]]){
+      const display=value==null?'':String(value);
+      if(input.value!==display)input.value=display;
+      input.placeholder=block||!input.readOnly?'Runtime default · adaptive':'Unavailable for this device';
+      input.setCustomValidity('');
+    }
+    if(fixed!=null&&blocks==null&&block)multiplier.placeholder='Requires whole cache blocks';
+    spacing.step=String(block||1);
+    spacing.max=String(Number(multiplier.max)*(block||1));
+    let problem='';
+    if(raw!=null&&fixed!=null)problem='Choose one checkpoint setting in the scheduler JSON.';
+    else if(fixed!=null&&!block)problem='Fixed checkpoint spacing needs a paged-attention CPU or GPU placement.';
+    else if(fixed!=null&&fixed%block!==0)problem=`Enter a multiple of ${block} tokens for ${device.value}, or clear the setting for adaptive spacing.`;
+    else if(tokens===0&&values.enable_prefix_caching===true)problem='Checkpoint spacing must be positive when prefix caching is enabled.';
+    (xattention?spacing:multiplier).setCustomValidity(problem);
+    const pageSize=block?`${block} tokens per KV cache block on ${device.value}`:'the KV cache block size of the selected device';
+    multiplier.dataset.help=xattention
+      ?`Read-only with XAttention. LazyRig divides token spacing by ${pageSize} to get this multiplier.`
+      :`With ${modeName}, enter the number of KV cache blocks between checkpoints. Clear it for the runtime default. XAttention calculates the multiplier from token spacing.`;
+    spacing.dataset.help=xattention
+      ?`With XAttention, set the spacing${block?` in multiples of ${block} tokens per KV cache block on ${device.value}`:''}. LazyRig calculates the multiplier. Clear this field for adaptive spacing.`
+      :`Read-only with ${modeName}. Spacing is the multiplier times ${pageSize}. Select XAttention to edit spacing directly.`;
+  }
+  for(const [input,other] of [[multiplier,spacing],[spacing,multiplier]]){
+    input.addEventListener('input',()=>write(values=>{
+      delete values[other.dataset.runtimeKey];
+      if(input.value==='')delete values[input.dataset.runtimeKey];
+      else values[input.dataset.runtimeKey]=input.valueAsNumber;
+    }));
+  }
+  function switchMode(values,nextMode){
+    const oldMode=sparsePrefillMode(values);
+    if((oldMode==='XATTENTION')===(nextMode==='XATTENTION'))return;
+    const oldBlock=blockSize(oldMode),newBlock=blockSize(nextMode);
+    const raw=values[multiplierKey];
+    const tokens=values[spacingKey]??(raw!=null&&oldBlock?raw*oldBlock:null);
+    if(tokens==null)return;
+    if(nextMode!=='XATTENTION'&&newBlock&&tokens%newBlock===0){
+      values[multiplierKey]=tokens/newBlock;
+      delete values[spacingKey];
+    }else{
+      values[spacingKey]=tokens;
+      delete values[multiplierKey];
+    }
+  }
+  return {sync,switchMode};
+}
+function bindSparsePrefill(form,readObject){
+  const section=form.querySelector('[data-sparse-prefill]');
+  if(!section)return;
+  const mode=section.querySelector('#sparse-prefill-mode'),field=form.elements.scheduler_config;
+  const inputs=[...section.querySelectorAll('[data-sparse-key]')];
+  const options=section.querySelector('[data-sparse-options]');
+  const cacheWarning=section.querySelector('[data-xattention-cache-warning]');
+  const checkpoints=bindCheckpointControls(form,write);
+  function showCacheWarning(){
+    const device=placementDevices().find(d=>d.id===form.elements.device.value);
+    cacheWarning.hidden=mode.value!=='XATTENTION'||!state.hardware?.xattention_gpu_int4_limited||
+      !device||device.detected===false||!/^GPU(?:\.\d+)*$/.test(device.id)||device.support_level!=='supported';
+  }
+  form.elements.device.addEventListener('change',()=>{
+    showCacheWarning();
+    try{
+      const values=readObject(field);
+      checkpoints.sync(values);
+      syncMtpControls(form,values);
+    }catch(error){field.setCustomValidity(error.message);}
+  });
+  let lastMode='';
+  function showMode(value){
+    mode.value=value;options.hidden=!value;
+    for(const group of section.querySelectorAll('[data-sparse-for]')){
+      group.hidden=!value||(group.dataset.sparseFor!=='both'&&group.dataset.sparseFor!==value);
+      const input=group.querySelector('input');
+      if(input)input.disabled=group.hidden;
+    }
+    showCacheWarning();
+    lastMode=value;
+  }
+  function fromJSON(values){
+    const active=values.use_sparse_attention===true;
+    const config=active?(values.sparse_attention_config||{}):{};
+    for(const input of inputs)input.value=config[input.dataset.sparseKey]??'';
+    showMode(sparsePrefillMode(values));
+    checkpoints.sync(values);
+    syncMtpControls(form,values);
+  }
+  function write(change){
+    try{
+      const values=readObject(field);
+      change(values);
+      field.value=JSON.stringify(values,null,2);
+      field.setCustomValidity('');
+      checkpoints.sync(values);
+      syncMtpControls(form,values);
+    }catch(error){
+      showMode(lastMode);
+      field.setCustomValidity(error.message);
+      UI.reveal(field);
+      field.reportValidity();
+    }
+  }
+  mode.addEventListener('change',()=>write(values=>{
+    checkpoints.switchMode(values,mode.value);
+    showMode(mode.value);
+    if(!mode.value){
+      delete values.use_sparse_attention;
+      delete values.sparse_attention_config;
+      for(const input of inputs)input.value='';
+      return;
+    }
+    const config={mode:mode.value};
+    for(const input of inputs){
+      if(!input.disabled&&input.value!=='')config[input.dataset.sparseKey]=Number(input.value);
+    }
+    values.use_sparse_attention=true;
+    values.sparse_attention_config=config;
+  }));
+  for(const input of inputs)input.addEventListener('input',()=>write(values=>{
+    const config=values.sparse_attention_config??{mode:mode.value};
+    if(typeof config!=='object'||Array.isArray(config))throw new Error('sparse_attention_config must be a JSON object');
+    if(input.value==='')delete config[input.dataset.sparseKey];
+    else config[input.dataset.sparseKey]=Number(input.value);
+    values.sparse_attention_config=config;
+  }));
+  form.elements.mtp_enabled.addEventListener('change',()=>{
+    try{syncMtpControls(form,readObject(field));}
+    catch(error){field.setCustomValidity(error.message);}
+  });
+  fromJSON(readObject(field));
+  return fromJSON;
+}
 function bindRuntimeControls(form){
   const object=field=>{const value=JSON.parse(field.value);if(!value||typeof value!=='object'||Array.isArray(value))throw new Error('Settings must be a JSON object');return value;};
-  const controls=[...form.querySelectorAll('[data-runtime-key]')];
+  const plugin=form.elements.plugin_config;
+  plugin.dataset.stateful=String(object(plugin).ATTENTION_BACKEND==='SDPA');
+  const syncSparse=bindSparsePrefill(form,object);
+  const controls=[...form.querySelectorAll('[data-runtime-key]')].filter(input=>!input.closest('[data-checkpoint-controls]'));
   for(const scope of ['plugin_config','scheduler_config']){
     const field=form.elements[scope];if(!field)continue;
     field.oninput=()=>{
@@ -289,6 +710,11 @@ function bindRuntimeControls(form){
           const v=values[input.dataset.runtimeKey];
           if(input.tagName==='SELECT'&&v!==undefined&&![...input.options].some(o=>o.value===String(v)))input.add(new Option(String(v)+' · custom',String(v)));
           input.value=v===undefined?'':String(v);input.setCustomValidity('');
+        }
+        if(scope==='scheduler_config')syncSparse?.(values);
+        else if(syncSparse){
+          plugin.dataset.stateful=String(values.ATTENTION_BACKEND==='SDPA');
+          syncMtpControls(form,object(form.elements.scheduler_config));
         }
       }catch(e){field.setCustomValidity(e.message);}
     };
@@ -301,12 +727,14 @@ function bindRuntimeControls(form){
         if(value==='')delete values[k];
         else values[k]=kind==='integer'?Number(value):kind==='boolean'?value==='true':kind==='streams'&&/^\d+$/.test(value)?Number(value):value;
         field.value=JSON.stringify(values,null,2);field.setCustomValidity('');input.setCustomValidity('');
+        if(['enable_prefix_caching','max_num_batched_tokens','cache_size'].includes(k))syncSparse?.(values);
       }catch(e){input.setCustomValidity('Fix the advanced '+input.dataset.runtimeScope+' JSON first: '+e.message);}
     };
   }
 }
 function imageSchedulerSection(m){
   const info=m.diffusion_scheduler_info||{},saved=m.diffusion_scheduler||{},overrides=saved.config||{};
+  const turbo=info.qwen_generation_defaults?.guidance_scale===1;
   const controls=(info.controls||[]).map(c=>{
     const value=overrides[c.key],fallback=info.export_config?.[c.key],attributes=`data-diffusion-key="${esc(c.key)}" data-kind="${c.kind}"`;
     const input=c.kind==='boolean'?`<select ${attributes}><option value="">Export default${fallback===undefined?'':` · ${fallback}`}</option><option value="true" ${value===true?'selected':''}>Enabled</option><option value="false" ${value===false?'selected':''}>Disabled</option></select>`:`<input ${attributes} type="number" step="${c.kind==='integer'?'1':'any'}" value="${esc(value??'')}" placeholder="Export default${fallback===undefined?'':` · ${fallback}`}">`;
@@ -316,7 +744,8 @@ function imageSchedulerSection(m){
     <label>Sampler<select name="image_scheduler_type">${(info.types||['AUTO']).map(type=>`<option value="${type}" ${(saved.type||'AUTO')===type?'selected':''}>${type==='AUTO'?'Export default (recommended)':type}</option>`).join('')}</select></label>
     ${controls?`<div class="grid three">${controls}</div>`:''}
     <details><summary>Scheduler overrides and effective configuration</summary><label>Overrides · JSON<textarea name="image_scheduler_json" class="json" rows="5">${esc(JSON.stringify(overrides,null,2))}</textarea></label><pre>${esc(JSON.stringify(info.effective_config||{},null,2))}</pre></details>
-    <div class="actions"><button type="button" id="reset-image-scheduler" class="secondary">Use export scheduler defaults</button>${info.qwen_reference?'<button type="button" id="qwen-reference-settings" class="secondary">Use Qwen official defaults</button>':''}</div>
+    ${turbo?'<p class="fine">OpenVINO GenAI computes its own noise schedule for the selected step count. Results can differ from the official Turbo examples.</p>':''}
+    <div class="actions"><button type="button" id="reset-image-scheduler" class="secondary">Use export scheduler defaults</button>${info.qwen_reference?`<button type="button" id="qwen-reference-settings" class="secondary">${turbo?'Use Qwen Turbo defaults':'Use Qwen official defaults'}</button>`:''}</div>
     `;
 }
 function bindImageScheduler(form,m){
@@ -326,12 +755,18 @@ function bindImageScheduler(form,m){
   field.oninput=sync;
   for(const input of controls)input.onchange=input.oninput=()=>{try{const v=read(),k=input.dataset.diffusionKey;if(input.value==='')delete v[k];else v[k]=input.dataset.kind==='boolean'?input.value==='true':Number(input.value);field.value=JSON.stringify(v,null,2);field.setCustomValidity('');}catch(e){field.setCustomValidity(e.message);}};
   $('#reset-image-scheduler').onclick=()=>{type.value='AUTO';field.value='{}';sync();};
+  const kleinDefaults=m.diffusion_scheduler_info?.klein_generation_defaults;
+  if(kleinDefaults)form.querySelector('[data-klein-defaults]').onclick=()=>{
+    form.elements.gen_steps.value=kleinDefaults.steps;
+    form.elements.gen_guidance_scale.value=kleinDefaults.guidance_scale;
+  };
   if(m.diffusion_scheduler_info?.qwen_reference)$('#qwen-reference-settings').onclick=()=>{
     type.value='AUTO';field.value='{}';sync();
-    for(const [k,v]of Object.entries({width:2048,height:2048,steps:40,seed:-1}))form.elements['gen_'+k].value=String(v);
+    form.elements.gen_guidance_scale.value='';
+    for(const [k,v]of Object.entries(m.diffusion_scheduler_info.qwen_generation_defaults))form.elements['gen_'+k].value=String(v);
     for(const axis of ['width','height'])form.elements['max_'+axis].value='2752';
     form.elements.image_negative_prompt_enabled.checked=false;form.elements.image_negative_prompt_enabled.onchange();
-    form.elements.gen_max_sequence_length.value='';form.elements.gen_guidance_scale.value='';
+    form.elements.gen_max_sequence_length.value='';
     $('#image-size-preset').value='';
   };
 }
@@ -342,11 +777,32 @@ function syncModelEditorTriggers(){
     button.setAttribute('aria-expanded',String(button.dataset.edit===selectedModel&&$('#model-editor').open));
   }
 }
+function openLoraPreset(model){
+  const dialog=$('#lora-preset-dialog'), form=$('#lora-preset-form');
+  form.reset();
+  $('#lora-base-name').textContent='Base model · '+model.id;
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    const button=event.submitter||form.querySelector('[type="submit"]');
+    button.disabled=true;
+    try{
+      const fields=form.elements;
+      const preset=await api('/api/models',{id:fields.namedItem('id').value.trim(),base_model:model.id,
+        lora:{path:fields.path.value.trim(),strength:fields.strength.valueAsNumber}});
+      UI.close(dialog);
+      await refresh(true);
+      toast('LoRA preset created · '+preset.id);
+    }catch(error){toast(error.message);}
+    finally{button.disabled=false;}
+  };
+  UI.open(dialog);
+}
 function editModel(id,initialTab='general'){
-  selectedModel=id;
-  const m=state.models.find(m=>m.id===id),g=m.generation||{},isText=m.task==='text-generation',sizes=m.image_size_constraints,presets=sizes?.presets||[],qwenSampling=/qwen[ ._-]?3[ ._-]?8/i.test([m.id,m.name,m.path,m.inspection?.architecture].join(' '));
-  const field=(name,label,value,type='number')=>`<label>${label}<input name="${name}" type="${type}" value="${esc(value)}" ${type==='number'?'step="any"':''}></label>`;
+  const m=state.models.find(model=>model.id===id);
   if(!m)return;
+  selectedModel=id;
+  const g=m.generation||{},isText=m.task==='text-generation',sizes=m.image_size_constraints,presets=sizes?.presets||[],qwenSampling=/qwen[ ._-]?3[ ._-]?8/i.test([m.id,m.name,m.path,m.inspection?.architecture].join(' '));
+  const field=(name,label,value,type='number')=>`<label>${label}<input name="${name}" type="${type}" value="${esc(value)}" ${type==='number'?'step="any"':''}></label>`;
   $('#model-editor').innerHTML=`<form id="model-form" class="settings-form">
     <div class="panel-heading modal-heading"><span class="modal-symbol">${UI.icon('tune')}</span><div><h2 id="model-settings-title">${esc(m.id)} · Settings</h2><p class="fine">${esc(m.name||m.id)} · OpenVINO</p></div>${UI.button('x','Close model settings','id="close-editor"')}</div>
     <div class="settings-layout">${UI.tabNavigation()}<div class="settings-scroll">${UI.section('general')}<h3>Make it yours</h3>
@@ -356,20 +812,26 @@ function editModel(id,initialTab='general'){
       <label>Pipeline<select name="pipeline"><option value="llm" ${m.pipeline==='llm'?'selected':''}>LLM</option><option value="vlm" ${['vlm','vlm-text'].includes(m.pipeline)?'selected':''}>VLM · text + images</option><option value="image" ${m.pipeline==='image'?'selected':''}>${m.capabilities?.image_editing?'Image generation + editing':'Image generation'}</option></select></label>
       ${isText?field('context_limit','Context limit (tokens)',m.context_limit):field('max_width','Maximum width (px)',m.max_width||1024)}
     </div>
+    ${m.lora?`<h3>LoRA preset</h3><p class="fine">Base model · ${esc(m.preset_base||m.inspection?.architecture)}</p>
+      <label>Adapter file on the server<div class="input-action"><input id="edit-adapter" name="image_lora_path" value="${esc(m.lora.path)}" required><button type="button" data-browse="edit-adapter" data-file-kind="lora">Browse</button></div></label>
+      <label>Adapter strength<input name="image_lora_strength" type="number" step="any" value="${esc(m.lora.strength)}" required></label>`
+      :m.inspection?.architecture==='Flux2KleinPipeline'||m.image_editing?.kind==='flux2-klein'?'<div class="field-actions"><button type="button" class="secondary" id="create-lora-preset">Create LoRA preset</button></div>':''}
+    ${!m.lora&&m.image_editing?.kind==='flux2-klein'?`<label class="checkbox"><input type="checkbox" name="klein_multi_reference" ${m.klein_multi_reference?'checked':''}> Klein multi-reference (preview)</label><p class="fine">Up to four total inputs on compatible distilled Klein 4B and 9B exports. Attach the base image first. Stock single-image edits are unchanged.</p>`:''}
     <label>Exported model directory<div class="input-action"><input name="path" id="edit-path" value="${esc(m.path)}"><button type="button" data-browse="edit-path">Browse</button></div></label>
     ${!isText?`<h2>Memory after image requests</h2><label>Image model retention<select name="keep_image_model_loaded"><option value="auto" ${(m.keep_image_model_loaded??'auto')==='auto'?'selected':''}>Automatic (default)</option><option value="false" ${m.keep_image_model_loaded===false?'selected':''}>Unload after each request</option><option value="true" ${m.keep_image_model_loaded===true?'selected':''}>Keep loaded between requests</option></select></label><label>Text model after images<select name="restore_text_after_image"><option value="false" ${!m.restore_text_after_image?'selected':''}>Load on next request (default)</option><option value="true" ${m.restore_text_after_image?'selected':''}>Restore previous text models</option></select></label>`:''}
     </section>${UI.section('devices')}<h3>Where your model runs</h3><p class="fine">Choose Automatic, a single device, or an explicit split. Split workers reserve each participating device's planning budget; actual usage can differ.</p>${placementEditor(m)}
     <label>Memory reservation (GiB)<div class="input-action"><input name="memory_gib" type="number" min="0.1" max="9999" step="any" value="${esc(m.memory_gib)}" required><button type="button" class="secondary" data-memory-default>Default</button></div></label>
     </section>${UI.section('generation')}<h2>Default generation settings</h2>
+    ${m.diffusion_scheduler_info?.klein_generation_defaults?'<button type="button" data-klein-defaults class="secondary">Use model defaults</button>':''}
     ${isText&&qwenSampling?`<label>Qwen3.8 sampling preset<select id="sampling-preset"><option value="">Keep current settings</option>${(state.sampling_presets||[]).map(p=>`<option value="${esc(p.id)}">${esc(p.label)}</option>`).join('')}</select></label>`:''}
-    <div class="grid three">${isText?field('gen_max_tokens','Output token budget',g.max_tokens??8192)+field('gen_temperature','Temperature',g.temperature??'')+field('gen_top_p','Top P',g.top_p??'')+field('gen_top_k','Top K',g.top_k??'')+field('gen_min_p','Min P',g.min_p??'')+field('gen_presence_penalty','Presence penalty',g.presence_penalty??'')+field('gen_frequency_penalty','Frequency penalty',g.frequency_penalty??'')+field('gen_repetition_penalty','Repetition penalty',g.repetition_penalty??''):field('gen_width','Default width (px)',g.width??512)+field('gen_height','Default height (px)',g.height??512)+field('gen_steps','Inference steps',g.steps??20)+field('gen_guidance_scale','Guidance scale',g.guidance_scale??'')+field('gen_seed','Seed',g.seed??-1)+field('max_height','Maximum height (px)',m.max_height||1024)}</div>
+    <div class="grid three">${isText?field('gen_max_tokens','Output token budget',g.max_tokens??'')+field('gen_temperature','Temperature',g.temperature??'')+field('gen_top_p','Top P',g.top_p??'')+field('gen_top_k','Top K',g.top_k??'')+field('gen_min_p','Min P',g.min_p??'')+field('gen_presence_penalty','Presence penalty',g.presence_penalty??'')+field('gen_frequency_penalty','Frequency penalty',g.frequency_penalty??'')+field('gen_repetition_penalty','Repetition penalty',g.repetition_penalty??''):field('gen_width','Default width (px)',g.width??512)+field('gen_height','Default height (px)',g.height??512)+field('gen_steps','Inference steps',g.steps??20)+field('gen_guidance_scale','Guidance scale',g.guidance_scale??'')+field('gen_seed','Seed',g.seed??-1)+field('max_height','Maximum height (px)',m.max_height||1024)}</div>
     
     ${!isText?`
     ${presets.length?`<div class="grid two"><label>Qwen-Image-2.1 size preset<select id="image-size-preset"><option value="">Custom / keep current dimensions</option>${presets.map(p=>`<option value="${p.width}x${p.height}">${esc(p.aspect_ratio)} · ${p.width} × ${p.height}</option>`).join('')}</select></label><div class="field-actions"><button type="button" id="allow-image-presets" class="secondary">Allow all listed preset sizes</button></div></div>`:''}
-    <label class="checkbox"><input type="checkbox" name="image_negative_prompt_enabled" ${Object.hasOwn(g,'negative_prompt')?'checked':''}> Enable default negative prompt</label>
-    <label>Negative prompt<textarea name="gen_negative_prompt" rows="3" placeholder="Details to avoid">${esc(g.negative_prompt??'')}</textarea></label>
+    ${m.image_editing?.supports_negative_prompt!==false?`<label class="checkbox"><input type="checkbox" name="image_negative_prompt_enabled" ${Object.hasOwn(g,'negative_prompt')?'checked':''}> Enable default negative prompt</label>
+    <label>Negative prompt<textarea name="gen_negative_prompt" rows="3" placeholder="Details to avoid">${esc(g.negative_prompt??'')}</textarea></label>`:''}
     
-    ${presets.length?`<label>Text encoder token limit<input name="gen_max_sequence_length" type="number" min="1" max="1048576" step="1" value="${esc(g.max_sequence_length??'')}" placeholder="Native default · 8192"></label>`:''}`:''}
+    ${presets.length?`<label>Text encoder token limit<input name="gen_max_sequence_length" type="number" min="1" max="1048576" step="1" value="${esc(g.max_sequence_length??'')}" placeholder="Automatic"></label>`:''}`:''}
     ${!isText&&m.image_editing?.supports_strength?`<h2>Image editing</h2>${field('gen_strength','Default edit strength',g.strength??.8)}`:''}
     ${isText?`<h2>Multi-token prediction (MTP)</h2>
       <div class="grid three"><label>MTP decoding<select name="mtp_enabled"><option value="false" ${!m.mtp?.enabled?'selected':''}>Disabled</option><option value="true" ${m.mtp?.enabled?'selected':''} ${!m.capabilities?.mtp_available&&!m.mtp?.enabled?'disabled':''}>Enabled · bundled MTP head</option></select></label>
@@ -379,8 +841,11 @@ function editModel(id,initialTab='general'){
     </section>${UI.section('runtime')}${isText?`<h2>KV cache and context memory</h2>
       
       <div class="grid three">${runtimeSection('kv',m)}</div>
+      <div class="grid two" data-checkpoint-controls>${runtimeSection('checkpoints',m)}</div>
+      <p class="fine" data-prefix-cache-status role="status" hidden></p>
       
-      <details><summary>Advanced KV layout</summary><div class="grid three">${runtimeSection('kv_advanced',m)}</div></details>`:''}
+      <details><summary>Advanced KV layout</summary><div class="grid three">${runtimeSection('kv_advanced',m)}</div></details>
+      ${sparsePrefillSection()}`:''}
     ${!isText?imageSchedulerSection(m):''}
     <h2>OpenVINO runtime</h2><div class="grid three">${runtimeSection('runtime',m)}</div>
     <details class="cpu-runtime"><summary>CPU scheduling</summary><p class="fine">Applies when the main model uses CPU, including CPU offload. Blank values keep runtime defaults; device and OS support still applies.</p><div class="grid three">${runtimeSection('cpu_runtime',m)}</div></details>
@@ -396,10 +861,14 @@ function editModel(id,initialTab='general'){
   syncModelEditorTriggers();
   $('#close-editor').onclick=()=>UI.close($('#model-editor'));
   UI.tabs($('#model-form'),initialTab);
-  bindBrowse();bindRuntimeControls($('#model-form'));bindMemoryDefault($('#model-form'));
+  const createPreset=$('#create-lora-preset');
+  if(createPreset)createPreset.onclick=()=>openLoraPreset(m);
+  bindBrowse();bindMemoryDefault($('#model-form'));
   const readPlacement=bindPlacementEditor($('#model-form'),m);
+  bindRuntimeControls($('#model-form'));
   if(isText){
     const f=$('#model-form');
+    f.elements.gen_max_tokens.placeholder=String(m.default_output_tokens);
     for(const key of ['temperature','top_p','top_k','min_p','presence_penalty','frequency_penalty','repetition_penalty']){
       f.elements['gen_'+key].placeholder=key==='temperature'?(m.mtp?.enabled?'Default · 0 (MTP)':'Default · 0.7'):'Model / runtime default';
     }
@@ -421,7 +890,6 @@ function editModel(id,initialTab='general'){
     const f=$('#model-form');if(f.elements.mtp_enabled.value==='true'){
       f.elements.gen_temperature.value=0;
       f.elements.gen_temperature.placeholder='Default · 0 (MTP)';
-      const prefix=f.elements.runtime_enable_prefix_caching;prefix.value='false';prefix.dispatchEvent(new Event('change'));
     }else f.elements.gen_temperature.placeholder='Default · 0.7';
   };
   if(!isText){
@@ -434,7 +902,10 @@ function editModel(id,initialTab='general'){
       f.elements['max_'+axis].step='1';
     }
     const negative=f.elements.image_negative_prompt_enabled;
-    negative.onchange=()=>{f.elements.gen_negative_prompt.disabled=!negative.checked;};negative.onchange();
+    if(negative){
+      negative.onchange=()=>{f.elements.gen_negative_prompt.disabled=!negative.checked;};
+      negative.onchange();
+    }
     if(presets.length){
       $('#image-size-preset').onchange=e=>{
         const preset=presets.find(p=>`${p.width}x${p.height}`===e.target.value);if(!preset)return;
@@ -458,13 +929,20 @@ function editModel(id,initialTab='general'){
         else if(k==='gen_max_sequence_length'&&v.trim()==='')delete body.generation.max_sequence_length;
         else if(k.startsWith('gen_')){if(v.trim()==='')delete body.generation[k.slice(4)];else body.generation[k.slice(4)]=Number(v);}
         else if(['plugin_config','scheduler_config','template_context'].includes(k))body[k]=UI.parseJSON(e.target,k);
-        else if(k!=='enabled'&&k!=='default_image_tool')body[k]=v;
+        else if(k!=='enabled'&&k!=='default_image_tool'&&k!=='klein_multi_reference')body[k]=v;
       }
       const placement=readPlacement();if(placement){body.placement=placement;body.device=placement.devices[0];}
       if(!isText)body.default_image_tool=e.target.elements.default_image_tool.checked;
-      if(isText)body.mtp={enabled:raw.mtp_enabled==='true',num_assistant_tokens:Number(raw.mtp_num_assistant_tokens),...(raw.mtp_device?{device:raw.mtp_device}:{})};
-      else {body.diffusion_scheduler={type:raw.image_scheduler_type,config:UI.parseJSON(e.target,'image_scheduler_json')};body.keep_image_model_loaded=raw.keep_image_model_loaded==='auto'?'auto':raw.keep_image_model_loaded==='true';body.restore_text_after_image=raw.restore_text_after_image==='true';if(!e.target.elements.image_negative_prompt_enabled.checked)delete body.generation.negative_prompt;}
+      if(e.target.elements.klein_multi_reference)body.klein_multi_reference=e.target.elements.klein_multi_reference.checked;
+      if(isText){
+        const fields=e.target.elements;
+        body.mtp={enabled:fields.mtp_enabled.value==='true',num_assistant_tokens:Number(fields.mtp_num_assistant_tokens.value)};
+        if(fields.mtp_device.value)body.mtp.device=fields.mtp_device.value;
+      }
+      else {body.diffusion_scheduler={type:raw.image_scheduler_type,config:UI.parseJSON(e.target,'image_scheduler_json')};body.keep_image_model_loaded=raw.keep_image_model_loaded==='auto'?'auto':raw.keep_image_model_loaded==='true';body.restore_text_after_image=raw.restore_text_after_image==='true';if(!e.target.elements.image_negative_prompt_enabled?.checked)delete body.generation.negative_prompt;}
       numbers(body,['memory_gib','idle_timeout_seconds','context_limit','max_width','max_height']);
+      if(m.lora&&(raw.image_lora_path.trim()!==m.lora.path||Number(raw.image_lora_strength)!==m.lora.strength))
+        body.lora={path:raw.image_lora_path.trim(),strength:Number(raw.image_lora_strength)};
       if(body.path===m.path)delete body.path;
       const result=await api('/api/settings',body);UI.close($('#model-editor'));
       await refresh(true);toast(settingsNotice(result));
@@ -473,7 +951,7 @@ function editModel(id,initialTab='general'){
   };
   $('#remove-model').onclick=async()=>{
     if(!confirm(`Remove ${id} from the registry? Model files will remain on disk.`))return;
-    try{await api(`/api/models/${id}/remove`,{});selectedModel=null;UI.close($('#model-editor'));await refresh(true);}catch(e){toast(e.message);}
+    try{const result=await api(`/api/models/${id}/remove`,{});selectedModel=null;UI.close($('#model-editor'));await refresh(true);if(result.warning)toast(result.warning);}catch(e){toast(e.message);}
   };
   window.Help.install();UI.open($('#model-editor'));syncModelEditorTriggers();
 }
@@ -512,39 +990,127 @@ function editDevice(id){
   });
   window.Help.install();UI.open($('#device-settings-dialog'));
 }
-function renderServer(){const endpoints=[['GET','/v1/models'],['POST','/v1/chat/completions'],['POST','/v1/images/generations'],['POST','/v1/images/edits'],['GET','/api/artifacts'],['GET','/api/image/jobs'],['POST','/api/context']];$('#endpoints').innerHTML=endpoints.map(([method,path])=>`<div class="endpoint"><strong>${method}</strong><code>${esc(location.origin+path)}</code>${UI.button('copy','Copy URL',`data-copy="${path}"`)}</div>`).join('');$$('[data-copy]').forEach(b=>b.onclick=()=>copy(location.origin+b.dataset.copy));const f=$('#server-form'),s=state.server;for(const k of ['host','port','models_dir','load_timeout_seconds','request_timeout_seconds','download_max_gib','tls_cert','tls_key'])f.elements[k].value=s[k]??({host:'127.0.0.1',port:8765,load_timeout_seconds:900,request_timeout_seconds:3600,download_max_gib:100}[k]||'');f.elements.browser_access.value=s.browser_access||'origins';f.elements.allowed_origins.value=(s.allowed_origins||[]).join('\n');f.elements.terminal_metrics.checked=s.terminal_metrics!==false;const c=s.context_compaction||{};f.elements.compaction_enabled.checked=c.enabled!==false;for(const [k,d] of Object.entries({threshold:.75,target_ratio:.2,protect_first_n:3,protect_last_n:20,summary_max_tokens:2048,timeout_seconds:1800}))f.elements['compaction_'+k].value=(c[k]??d)*(['threshold','target_ratio'].includes(k)?100:1);renderConnections();$('#api-key-state').textContent=s.api_key_set?'· configured':'· not configured';$('#restart-note').textContent=s.restart_required?'Restart required for address, port or HTTPS changes':'';exampleModels();bindBrowse();}
-function exampleModels(){$('#api-model').innerHTML=modelOptions($('#example-type').value==='chat'?'text-generation':'text-to-image');renderExample();}
-function renderExample(){const editing=$('#example-type').value==='edit',image=editing||$('#example-type').value==='image',path=editing?'/v1/images/edits':image?'/v1/images/generations':'/v1/chat/completions';const body=image?{model:$('#api-model').value||'image-model',prompt:editing?'Add a red scarf and preserve the subject.':'A calm futuristic workspace',size:'auto',response_format:'b64_json',...(editing?{image:'data:image/png;base64,BASE64_ENCODED_PNG'}:{})}:{model:$('#api-model').value||'llm-model',messages:[{role:'user',content:'Hello'}],max_tokens:256,stream:false};$('#api-example').textContent=`POST ${location.origin+path}\nContent-Type: application/json\n${state.server.api_key_set?'Authorization: Bearer YOUR_API_KEY\n':''}\n${JSON.stringify(body,null,2)}`;}
+function renderServer(){window.MCP?.refreshSummary();const endpoints=[['GET','/v1/models'],['POST','/v1/chat/completions'],['POST','/v1/images/generations'],['POST','/v1/images/edits'],['GET','/api/artifacts'],['GET','/api/image/jobs'],['POST','/api/context']];$('#endpoints').innerHTML=endpoints.map(([method,path])=>`<div class="endpoint"><strong>${method}</strong><code>${esc(location.origin+path)}</code>${UI.button('copy','Copy URL',`data-copy="${path}"`)}</div>`).join('');$$('[data-copy]').forEach(b=>b.onclick=()=>copy(location.origin+b.dataset.copy));const f=$('#server-form'),s=state.server;for(const k of ['host','port','models_dir','load_timeout_seconds','request_timeout_seconds','download_max_gib','tls_cert','tls_key'])f.elements[k].value=s[k]??({host:'127.0.0.1',port:8765,load_timeout_seconds:900,request_timeout_seconds:3600,download_max_gib:100}[k]||'');f.elements.browser_access.value=s.browser_access||'origins';f.elements.allowed_origins.value=(s.allowed_origins||[]).join('\n');f.elements.terminal_metrics.checked=s.terminal_metrics!==false;
+  for (const [name, defaultValue] of Object.entries(InferenceClient.toolLimitDefaults)) {
+    const field = f.elements[name];
+    field.max = Number.MAX_SAFE_INTEGER;
+    field.value = s.chat_tool_limits?.[name] ?? defaultValue;
+    field.defaultValue = field.value;
+  }
+  const c=s.context_compaction||{};f.elements.compaction_enabled.checked=c.enabled!==false;for(const [k,d] of Object.entries({threshold:.75,target_ratio:.2,protect_first_n:3,protect_last_n:20,summary_max_tokens:2048,timeout_seconds:1800}))f.elements['compaction_'+k].value=(c[k]??d)*(['threshold','target_ratio'].includes(k)?100:1);renderConnections();$('#api-key-state').textContent=s.api_key_set?'· configured':'· not configured';$('#restart-note').textContent=s.restart_required?'Restart required for address, port or HTTPS changes':'';exampleModels();bindBrowse();}
+function exampleModels(){
+  const selector=$('#api-model'),previous=selector.value;
+  const task=$('#example-type').value==='chat'?'text-generation':'text-to-image';
+  const options=modelOptions(task);
+  if(selector.dataset.options!==options){
+    selector.dataset.options=options;
+    selector.innerHTML=options||'<option value="">No compatible models registered</option>';
+    if(Array.from(selector.options).some(option=>option.value===previous))selector.value=previous;
+    selector.disabled=!options;
+  }
+  renderExample();
+}
+function renderExample(){
+  const output=$('#api-example'), model=$('#api-model').value;
+  const auth=state.server.api_key_set?'Authorization: Bearer YOUR_API_KEY\n':'';
+  if(!model){
+    output.textContent=(`GET ${location.origin}/v1/models\n`+auth).trimEnd();
+    return;
+  }
+  const editing=$('#example-type').value==='edit', image=editing||$('#example-type').value==='image';
+  const path=editing?'/v1/images/edits':image?'/v1/images/generations':'/v1/chat/completions';
+  const body=image?{model,prompt:editing?'Add a red scarf and preserve the subject.':'A calm futuristic workspace',
+    size:'auto',response_format:'b64_json',...(editing?{image:'data:image/png;base64,BASE64_ENCODED_PNG'}:{})}:
+    {model,messages:[{role:'user',content:'Hello'}],max_tokens:256,stream:false};
+  output.textContent=`POST ${location.origin+path}\nContent-Type: application/json\n${auth}\n${JSON.stringify(body,null,2)}`;
+}
 
 async function copy(text){try{await navigator.clipboard.writeText(text);toast('Copied');return true;}catch{toast('Clipboard unavailable. Select and copy the text.');return false;}}
-function renderDownloads(){
- const openLogs=new Set($$('[data-download-log][open]').map(el=>el.dataset.downloadLog));
- const device=$('#download-device'),old=device.value;
- const signature=JSON.stringify(state.scheduler.devices.map(d=>[d.id,d.name,d.support_level,d.detected]));if(device.dataset.devices!==signature){device.innerHTML=deviceOptions(old);device.dataset.devices=signature;}const form=$('#download-form');bindMemoryDefault(form,!form.dataset.memoryReady||device.value!==old);form.dataset.memoryReady='true';device.required=form.elements.memory_gib.required=$('#download-register').checked;
- const phases={'queued':'Queued','downloading':'Downloading files','preparing-runtime':'Installing compatible runtime','waiting-converter':'Waiting for converter','converting':'Converting to OpenVINO','validating':'Validating export','completed':'Saved','failed':'Failed','cancelled':'Cancelled','interrupted':'Interrupted'};
- $('#download-jobs').innerHTML=state.downloads.map(j=>`<div class="panel download-row"><div class="panel-heading"><h2>${esc(j.destination.split(/[\\/]/).pop())}</h2>${status(j.status)}</div><code>${esc(j.destination)}</code><p>${esc(phases[j.status]||j.status)}${j.profile?' · '+esc(j.profile):''}${j.converted?' · converted to '+esc(j.precision.toUpperCase()):''}</p>${!done(j.status)?`<progress class="download-progress" ${j.status==='downloading'&&j.total_bytes?'value="'+j.bytes+'" max="'+j.total_bytes+'"':''}></progress><button class="text-button" data-cancel-download="${j.id}">Cancel</button>`:''}${j.retry&&!done(j.status)?``:''}${j.error?`<p class="fine danger">${esc(j.error)}</p>`:''}${j.registration_error?`<p class="fine danger">${esc(j.registration_error)}</p>`:''}${j.log?.length?`<details data-download-log="${j.id}" ${openLogs.has(j.id)?'open':''}><summary>Conversion log</summary><pre class="conversion-log">${esc(j.log.join('\n'))}</pre></details>`:''}${j.model_id?`<p>Registered as <strong>${esc(j.model_id)}</strong>. Open Models and click Load.</p>`:j.status==='completed'?`<button class="secondary" data-register-download="${j.id}">Register saved model</button>`:''}</div>`).join('');
- $$('[data-cancel-download]').forEach(b=>b.onclick=async()=>{try{await api('/api/downloads/'+b.dataset.cancelDownload+'/cancel',{});await refresh();}catch(e){toast(e.message);}});
- $$('[data-register-download]').forEach(b=>b.onclick=()=>openRegister(state.downloads.find(j=>j.id===b.dataset.registerDownload).destination));
+function imageTimingsHTML(t,id='',open=false){
+  if(!t)return '';
+  const duration=ms=>Number.isFinite(ms)?(ms<1000?ms.toFixed(1)+' ms':(ms/1000).toFixed(2)+' s'):'—';
+  const worker=t.worker_reused?'Reused':duration(t.worker_load_ms);
+  const rows=[['Queue',duration(t.queue_ms)],['Worker load',worker],['Denoising',duration(t.denoising_ms)],['VAE decode',duration(t.vae_decode_ms)],['Total',duration(t.total_ms)]];
+  return `<details class="image-timings" data-timing-id="${esc(id)}" ${open?'open':''}><summary>Image timings · ${duration(t.total_ms)}</summary>
+    <dl>${rows.map(([label,value])=>`<div><dt>${label}</dt><dd>${value}</dd></div>`).join('')}</dl></details>`;
 }
-function renderActivity(){const opened=new Set($$('[data-tool-log][open]').map(el=>el.dataset.toolLog)),loads=new Set($$('[data-load-log][open]').map(el=>el.dataset.loadLog));$('#activity-list').innerHTML=state.jobs.slice(0,10).map(j=>`<div class="activity-row"><time>${new Date(j.created*1000).toLocaleTimeString([],{hour12:false})}</time><div><strong>${esc(j.model)}</strong> · ${esc(j.phase||j.status)}<p class="${j.error?'error':''}">${esc(j.error||j.prompt.slice(0,160))}</p>${j.context?`<p>Input ${fmt(j.context.input_tokens)} · output ${fmt(j.context.generated_tokens)} · context ${fmt(j.context.used_tokens)}/${fmt(j.context.context_limit)} · ${esc(j.context.accuracy)}</p>`:''}${loadAttemptsHTML(j,loads.has(j.id))}${j.tool_attempts?.length?`<details data-tool-log="${esc(j.id)}" ${opened.has(j.id)?'open':''}><summary>LLM image handoff · ${j.tool_attempts.length} attempt(s)</summary><pre>${esc(JSON.stringify(j.tool_attempts,null,2))}</pre></details>`:''}</div><div>${status(j.status)}${j.request?.max_tokens||j.request?.width?`<button class="text-button" data-view-job="${esc(j.id)}">${done(j.status)?'View result':'View progress'}</button>`:''}${!done(j.status)?`<button class="text-button" data-cancel-job="${j.id}">Cancel</button>`:''}</div></div>`).join('')||'';$$('[data-copy-load]').forEach(b=>b.onclick=async()=>{try{const job=await api('/api/jobs/'+b.dataset.copyLoad);await copy(JSON.stringify({model:job.model,plan:job.placement_plan,attempts:job.placement_attempts,error:job.error},null,2));}catch(error){toast(error.message);}});$$('[data-view-job]').forEach(b=>b.onclick=()=>{show('chat');window.Chat.recover(b.dataset.viewJob);});$$('[data-cancel-job]').forEach(b=>b.onclick=async()=>{try{await api('/api/jobs/'+b.dataset.cancelJob+'/cancel',{});await refresh();}catch(e){toast(e.message);}});}
+function renderActivity(){const timingOpen=new Set($$('#activity-list [data-timing-id][open]').map(el=>el.dataset.timingId));const opened=new Set($$('[data-tool-log][open]').map(el=>el.dataset.toolLog)),loads=new Set($$('[data-load-log][open]').map(el=>el.dataset.loadLog));$('#activity-list').innerHTML=state.jobs.slice(0,10).map(j=>`<div class="activity-row"><time>${new Date(j.created*1000).toLocaleTimeString([],{hour12:false})}</time><div><strong>${esc(j.model)}</strong> · ${esc(j.phase||j.status)}<p class="${j.error?'error':''}">${esc(j.error||j.prompt.slice(0,160))}</p>${j.context?`<p>Input ${fmt(j.context.input_tokens)} · output ${fmt(j.context.generated_tokens)} · context ${fmt(j.context.used_tokens)}/${fmt(j.context.context_limit)} · ${esc(j.context.accuracy)}</p>`:''}${imageTimingsHTML(j.artifacts?.[0]?.inference?.timings,j.id,timingOpen.has(j.id))}${loadAttemptsHTML(j,loads.has(j.id))}${j.tool_attempts?.length?`<details data-tool-log="${esc(j.id)}" ${opened.has(j.id)?'open':''}><summary>LLM image handoff · ${j.tool_attempts.length} attempt(s)</summary><pre>${esc(JSON.stringify(j.tool_attempts,null,2))}</pre></details>`:''}</div><div>${status(j.status)}${j.request?.max_tokens||j.request?.width?`<button class="text-button" data-view-job="${esc(j.id)}">${done(j.status)?'View result':'View progress'}</button>`:''}${!done(j.status)?`<button class="text-button" data-cancel-job="${j.id}">Cancel</button>`:''}</div></div>`).join('')||'';$$('[data-copy-load]').forEach(b=>b.onclick=async()=>{try{const job=await api('/api/jobs/'+b.dataset.copyLoad);await copy(JSON.stringify({model:job.model,plan:job.placement_plan,attempts:job.placement_attempts,error:job.error},null,2));}catch(error){toast(error.message);}});$$('[data-view-job]').forEach(b=>b.onclick=()=>{show('chat');window.Chat.recover(b.dataset.viewJob);});$$('[data-cancel-job]').forEach(b=>b.onclick=async()=>{try{await api('/api/jobs/'+b.dataset.cancelJob+'/cancel',{});await refresh();}catch(e){toast(e.message);}});}
 function loadAttemptsHTML(job,open){
   if(!job.placement_plan)return '';
   const names={not_attempted:'Not attempted',skipped:'Skipped before loading',loading:'Loading',failed:'Failed',succeeded:'Loaded',cancelled:'Cancelled'},plan=job.placement_plan;
-  const reasons={weight_budget:'Stored weights exceed planning budget',reservation_budget:'Reservation exceeds planning budget',gpu_kernel_build_failed:'GPU compilation failure',split_inference_failed:'Inference probe failure',host_memory_pressure:'System RAM guard',cleanup_failed:'Worker cleanup failure',native_load_rejected:'Native load failure',load_timeout:'Load deadline exceeded'};
-  return `<details class="load-attempts" data-load-log="${esc(job.id)}" ${open?'open':''}><summary>Load plan & attempts</summary><p>${esc({auto:'Automatic',single:'Single device',split:'Split across selected devices',manual:'Legacy manual split'}[plan.mode]||plan.mode)}${plan.preferred_reused?' · Reusing the last successful placement':''}</p><p>${esc(plan.split?.reason||'')}</p>${plan.unavailable_devices?.length?`<p>Not attempted · not detected: ${esc(plan.unavailable_devices.join(', '))}</p>`:''}<ol>${(job.placement_attempts||[]).map(a=>`<li><div><strong>${esc(a.target)}</strong><span>${esc(names[a.status]||a.status)}</span></div><p>${esc(a.label)}${a.reason_code?' · '+esc(reasons[a.reason_code]||a.reason_code):''}</p>${a.reason?`<pre>${esc(a.reason)}</pre>`:''}</li>`).join('')}</ol><button type="button" class="secondary load-copy" data-copy-load="${esc(job.id)}">${UI.icon('copy')} Copy load details</button></details>`;
+  const reasons={weight_budget:'Stored weights exceed planning budget',reservation_budget:'Reservation exceeds planning budget',gpu_kernel_build_failed:'GPU compilation failure',gpu_sparse_layout_unavailable:'GPU PagedAttention layout unavailable',split_inference_failed:'Inference probe failure',host_memory_pressure:'System RAM guard',cleanup_failed:'Worker cleanup failure',native_load_rejected:'Native load failure',load_timeout:'Load deadline exceeded'};
+  return `<details class="load-attempts" data-load-log="${esc(job.id)}" ${open?'open':''}><summary>Load plan & attempts</summary><p>${esc({auto:'Automatic',single:'Single device',split:'Split across selected devices',manual:'Legacy manual split'}[plan.mode]||plan.mode)}${plan.preferred_reused?' · Reusing the last successful placement':''}</p><p>${esc(plan.split?.reason||'')}</p>${plan.unavailable_devices?.length?`<p>Not attempted · not detected: ${esc(plan.unavailable_devices.join(', '))}</p>`:''}<ol>${(job.placement_attempts||[]).map(a=>`<li><div><strong>${esc(a.target)}</strong><span>${esc(names[a.status]||a.status)}</span></div><p>${esc(a.label)}${a.sparse_kv_warning||a.worker_diagnostics?.sparse_kv_warning?' · '+esc(a.sparse_kv_warning||a.worker_diagnostics.sparse_kv_warning):''}${a.reason_code?' · '+esc(reasons[a.reason_code]||a.reason_code):''}</p>${a.reason?`<pre>${esc(a.reason)}</pre>`:''}</li>`).join('')}</ol><button type="button" class="secondary load-copy" data-copy-load="${esc(job.id)}">${UI.icon('copy')} Copy load details</button></details>`;
 }
-function openRegister(path=''){$('#register-form').reset();$('#register-device').innerHTML=deviceOptions();bindMemoryDefault($('#register-form'),true);$('#register-path').value=path;$('#inspection-result').textContent='';if(path){const name=path.split(/[\\/]/).filter(Boolean).pop();$('#register-id').value=name.replace(/[^A-Za-z0-9_.-]/g,'-').slice(0,80);$('#register-name').value=name;}$('#register-dialog').showModal();}
-function bindBrowse(){$$('[data-browse]').forEach(b=>b.onclick=async()=>{
-  folderTarget=b.dataset.browse;
-  $('#folder-title').textContent=({'register-path':'Choose a model folder','edit-path':'Choose a model folder','download-destination':'Choose an output folder','models-dir':'Choose the default models folder'})[folderTarget]||'Choose a folder';
-  try{await listFolders($('#'+folderTarget).value||state.server.models_dir||undefined);$('#folder-dialog').showModal();}
-  catch{try{await listFolders();$('#folder-dialog').showModal();}catch(e){toast(e.message);}}
-});}
-async function listFolders(path){folderState=await api('/api/folders'+(path?'?path='+encodeURIComponent(path):''));$('#folder-path').value=folderState.path;$('#folder-list').innerHTML=folderState.folders.map(f=>`<button data-folder="${esc(f.path)}">▱ ${esc(f.name)}</button>`).join('')||'';$('#folder-roots').innerHTML=folderState.roots.map(p=>`<button class="secondary" data-folder="${esc(p)}">${esc(p)}</button>`).join('');$$('[data-folder]').forEach(b=>b.onclick=()=>listFolders(b.dataset.folder).catch(e=>toast(e.message)));}
+function openRegister(path=''){$('#register-form').reset();$('#register-options').open=false;$('#register-device').innerHTML=deviceOptions();bindMemoryDefault($('#register-form'),true);$('#register-path').value=path;$('#inspection-result').textContent='';if(path){const name=path.split(/[\\/]/).filter(Boolean).pop();$('#register-id').value=name.replace(/[^A-Za-z0-9_.-]/g,'-').slice(0,80);$('#register-name').value=name;}$('#register-dialog').showModal();}
+let folderRequest = 0;
+function bindBrowse(){
+  $$('[data-browse]').forEach(button => button.onclick = () => {
+    folderTarget = button.dataset.browse;
+    folderState = null;
+    const fileMode = button.dataset.fileKind === 'lora';
+    $('#folder-select').hidden = fileMode;
+    const titles = {'register-path':'Choose a model folder','edit-path':'Choose a model folder','download-url':'Choose a source model folder','download-destination':'Choose an output folder','models-dir':'Choose the default models folder'};
+    $('#folder-title').textContent = fileMode ? 'Choose a LoRA adapter' : titles[folderTarget] || 'Choose a folder';
+    const current = $('#'+folderTarget).value.trim().replace(/^"(.*)"$/, '$1');
+    const start = folderTarget === 'download-url' && /^https?:\/\//i.test(current) ? '' : current;
+    listFolders(start || state.server.models_dir, button);
+  });
+}
+async function listFolders(path, opener){
+  const request = ++folderRequest;
+  const dialog = $('#folder-dialog');
+  const current = () => request === folderRequest && (opener ? opener.isConnected && opener.checkVisibility() : dialog.open);
+  const query = new URLSearchParams();
+  if (path) query.set('path', path);
+  if ($('#folder-select').hidden) query.set('kind', 'lora');
+  const listing = () => api('/api/folders'+(query.size?'?'+query:''));
+  $('#folder-select').disabled = true;
+  try {
+    let result;
+    try {
+      result = await listing();
+    } catch (error) {
+      // A saved path may have moved. Start the picker at the default location instead.
+      if (!opener || !query.has('path') || !current()) throw error;
+      query.delete('path');
+      result = await listing();
+    }
+    if (!current()) return;
+    folderState = result;
+    $('#folder-path').value = result.path;
+    const folders = result.folders.map(f=>`<button data-folder="${esc(f.path)}">▱ ${esc(f.name)}</button>`);
+    const files = (result.files||[]).map(f=>`<button data-adapter-file="${esc(f.path)}">${esc(f.name)}</button>`);
+    $('#folder-list').innerHTML = [...folders,...files].join('');
+    $('#folder-roots').innerHTML = result.roots.map(p=>`<button class="secondary" data-folder="${esc(p)}">${esc(p)}</button>`).join('');
+    if (opener) dialog.showModal();
+  } catch (error) {
+    if (current()) toast(error.message);
+  } finally {
+    if (request === folderRequest) $('#folder-select').disabled = !folderState;
+  }
+}
+$('#folder-dialog').addEventListener('close', () => { if (!$('#folder-dialog').open) folderRequest++; });
+$('#folder-dialog').addEventListener('click', event => {
+  const button = event.target.closest('[data-folder],[data-adapter-file]');
+  if (!button) return;
+  if (button.hasAttribute('data-adapter-file')) {
+    $('#'+folderTarget).value = button.dataset.adapterFile;
+    $('#folder-dialog').close();
+  } else listFolders(button.dataset.folder);
+});
 function renderConnections(){const errors=state.server.connection_errors||[];$('#connection-errors').textContent=errors.length?errors.slice(-5).reverse().map(e=>`${new Date(e.time*1000).toLocaleTimeString()} · ${e.origin} · ${e.path}\n${e.reason}`).join('\n\n'):'No rejected browser origins since startup.';}
 
 $('.sidebar .brand').onclick=e=>{if(e.button!==0||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey||!state)return;e.preventDefault();show('models');};
-$$('[data-view]').forEach(b=>b.onclick=()=>show(b.dataset.view));$('#add-model').onclick=()=>openRegister();$('#open-download').onclick=()=>{show('downloads');if(!$('#download-destination').value)$('#download-destination').value=(state.server.models_dir||'')+'/new-model';};$$('.close-dialog').forEach(b=>b.onclick=()=>b.closest('dialog').close());$('#folder-go').onclick=()=>listFolders($('#folder-path').value).catch(e=>toast(e.message));$('#folder-up').onclick=()=>listFolders(folderState.parent).catch(e=>toast(e.message));$('#folder-select').onclick=()=>{$('#'+folderTarget).value=folderState.path;$('#folder-dialog').close();};
+$$('[data-view]').forEach(b=>b.onclick=()=>show(b.dataset.view));$('#add-model').onclick=()=>openRegister();$('#open-download').onclick=()=>show('downloads');$$('.close-dialog').forEach(b=>b.onclick=()=>b.closest('dialog').close());$('#folder-go').onclick=()=>listFolders($('#folder-path').value);$('#folder-up').onclick=()=>listFolders(folderState.parent);
+$('#folder-select').onclick=()=>{
+  const field=$('#'+folderTarget);
+  field.value=folderState.path;
+  if (folderTarget === 'download-url') updateImportSource();
+  $('#folder-dialog').close();
+};
+$('#register-form').addEventListener('invalid',event=>{const section=event.target.closest('details');if(section)section.open=true;},true);
+$('#empty-add-model').onclick=()=>openRegister();
+$('#empty-import-model').onclick=()=>$('#open-download').click();
 $('#inspect-folder').onclick=async()=>{
   const field=$('#register-path');
   $('#inspection-result').textContent='';
@@ -553,85 +1119,258 @@ $('#inspect-folder').onclick=async()=>{
   try{const r=await api('/api/models/inspect',{path:field.value});$('#inspection-result').textContent=`${r.architecture} · ${r.ir_components} IR components · ${fmtMemory(r.size_bytes/1024**3)} GiB on disk. ${r.validation}`;$('#register-pipeline').value=r.pipeline;$('#register-form').elements.context_limit.value=Math.min(32768,r.declared_context_limit||32768);if(!$('#register-id').value)$('#register-id').value=r.path.split(/[\\/]/).pop().replace(/[^A-Za-z0-9_.-]/g,'-').slice(0,80);}catch(e){toast(e.message);}
 };
 $('#register-form').onsubmit=async e=>{e.preventDefault();try{const body=numbers(formObject(e.target),['memory_gib','context_limit']);if(!body.pipeline)delete body.pipeline;await api('/api/models',body);$('#register-dialog').close();show('models');await refresh(true);toast('Model registered. Use Load to validate it with OpenVINO.');}catch(e){toast(e.message);}};
-$('#download-form').onsubmit=async e=>{e.preventDefault();try{const body=numbers(formObject(e.target),['memory_gib']);body.register=$('#download-register').checked;await api('/api/downloads',body);toast('Model import started');await refresh();}catch(e){toast(e.message);}};
+const importForm = $('#download-form');
+function updateImportRatio() {
+  const {precision, conversion, ratio} = importForm.elements;
+  ratio.disabled = precision.value !== 'int4' || conversion.value !== 'auto';
+  ratio.closest('.field, label').hidden = ratio.disabled;
+  ratio.setCustomValidity(!ratio.disabled && ratio.value !== '' && ratio.valueAsNumber <= 0
+    ? 'Enter a ratio greater than 0, or choose INT8 weights.' : '');
+}
+importForm.elements.precision.addEventListener('change', updateImportRatio);
+importForm.elements.conversion.addEventListener('change', updateImportRatio);
+importForm.elements.ratio.addEventListener('input', updateImportRatio);
+updateImportRatio();
+importForm.onsubmit = async event => {
+  event.preventDefault();
+  try {
+    const body = formObject(importForm);
+    if (!body.ratio) delete body.ratio;
+    numbers(body, ['memory_gib', 'ratio']);
+    body.register = $('#download-register').checked;
+    await api('/api/downloads', body);
+    toast('Model import started');
+    await refresh();
+  } catch (error) { toast(error.message); }
+};
 function hideApiKey(){$('#server-api-key').type='password';$('#show-api-key').textContent='Show';$('#show-api-key').setAttribute('aria-pressed','false');}
 $('#generate-api-key').onclick=async()=>{const button=$('#generate-api-key');button.disabled=true;try{const result=await api('/api/server/api-key',{});$('#server-api-key').value=result.api_key;hideApiKey();toast('New key generated. Copy it, then Save server settings to activate it.');}catch(error){toast(error.message);}finally{button.disabled=false;}};
 $('#copy-api-key').onclick=async()=>{const field=$('#server-api-key'),value=field.value||key;if(!value){toast('Generate or enter an API key first.');return;}try{await navigator.clipboard.writeText(value);toast('API key copied');}catch{field.value=value;field.type='text';field.focus();field.select();$('#show-api-key').textContent='Hide';$('#show-api-key').setAttribute('aria-pressed','true');toast('Clipboard unavailable. The key is selected; press Ctrl+C to copy.');}};
 $('#show-api-key').onclick=()=>{const field=$('#server-api-key'),show=field.type==='password';field.type=show?'text':'password';$('#show-api-key').textContent=show?'Hide':'Show';$('#show-api-key').setAttribute('aria-pressed',String(show));};
-$('#server-form').onsubmit=async e=>{e.preventDefault();try{const body=numbers(formObject(e.target),['port','load_timeout_seconds','request_timeout_seconds','download_max_gib']);body.terminal_metrics=e.target.elements.terminal_metrics.checked;body.context_compaction={enabled:e.target.elements.compaction_enabled.checked};for(const k of ['threshold','target_ratio','protect_first_n','protect_last_n','summary_max_tokens','timeout_seconds']){body.context_compaction[k]=Number(body['compaction_'+k])/(['threshold','target_ratio'].includes(k)?100:1);delete body['compaction_'+k];}delete body.compaction_enabled;body.allowed_origins=body.allowed_origins.split('\n').map(s=>s.trim()).filter(Boolean);if(!body.api_key)delete body.api_key;await api('/api/server',body);if(body.api_key){key=body.api_key;sessionStorage.setItem('lazyrig.key',key);e.target.elements.api_key.value='';hideApiKey();}UI.close($('#server-settings-dialog'));await refresh(true);toast('Server settings saved');}catch(e){toast(e.message);}};
+$('#restore-chat-tool-limits').onclick = () => {
+  const form = $('#server-form');
+  for (const [name, value] of Object.entries(InferenceClient.toolLimitDefaults)) form.elements[name].value = value;
+};
+$('#server-form').onsubmit=async e=>{e.preventDefault();try{const body=numbers(formObject(e.target),['port','load_timeout_seconds','request_timeout_seconds','download_max_gib']);
+  const changedLimits = {};
+  for (const name of Object.keys(InferenceClient.toolLimitDefaults)) {
+    const field = e.target.elements[name];
+    delete body[name];
+    if (field.valueAsNumber !== Number(field.defaultValue)) changedLimits[name] = field.valueAsNumber;
+  }
+  // An unrelated settings save must preserve another browser’s recent edits.
+  if (Object.keys(changedLimits).length) body.chat_tool_limits = changedLimits;
+  body.terminal_metrics=e.target.elements.terminal_metrics.checked;body.context_compaction={enabled:e.target.elements.compaction_enabled.checked};for(const k of ['threshold','target_ratio','protect_first_n','protect_last_n','summary_max_tokens','timeout_seconds']){body.context_compaction[k]=Number(body['compaction_'+k])/(['threshold','target_ratio'].includes(k)?100:1);delete body['compaction_'+k];}delete body.compaction_enabled;body.allowed_origins=body.allowed_origins.split('\n').map(s=>s.trim()).filter(Boolean);if(!body.api_key)delete body.api_key;await api('/api/server',body);if(body.api_key){key=body.api_key;sessionStorage.setItem('lazyrig.key',key);e.target.elements.api_key.value='';hideApiKey();}UI.close($('#server-settings-dialog'));await refresh(true);toast('Server settings saved');}catch(e){toast(e.message);}};
 $('#example-type').onchange=exampleModels;$('#api-model').onchange=renderExample;$('#copy-example').onclick=()=>copy($('#api-example').textContent);
-$('#set-key').onclick=()=>$('#key-dialog').showModal();$('#key-form').onsubmit=async e=>{e.preventDefault();key=$('#client-key').value.trim();sessionStorage.setItem('lazyrig.key',key);$('#key-dialog').close();await refresh(true);};bindBrowse();refresh(true);setInterval(()=>{if(!document.hidden)refresh();},2500);
+$('#set-key').onclick=()=>$('#key-dialog').showModal();$('#key-form').onsubmit=async e=>{e.preventDefault();key=$('#client-key').value.trim();sessionStorage.setItem('lazyrig.key',key);dashboardAuthenticated=false;$('#key-dialog').close();await refresh(true);};bindBrowse();refresh(true);setInterval(()=>{if(!document.hidden)refresh();},2500);
 
 $('#refresh-devices').onclick=async()=>{try{await api('/api/devices/refresh',{});await refresh(true);toast('Device detection refreshed');}catch(e){toast(e.message);}};
 $('#download-register').onchange=()=>{$('#download-device').required=$('#download-form').elements.memory_gib.required=$('#download-register').checked;};
-$('#download-url').onchange=()=>{try{const u=new URL($('#download-url').value),parts=u.pathname.split('/').filter(Boolean);if(u.hostname==='huggingface.co'&&parts.length>=2){const name=parts[1].replace(/[^A-Za-z0-9_.-]/g,'-');if(!$('#download-destination').value||$('#download-destination').value.endsWith('/new-model'))$('#download-destination').value=(state.server.models_dir||'models')+'/'+name;if(!$('#download-alias').value)$('#download-alias').value=name;}}catch{}};
+function updateImportSource() {
+  const form = $('#download-form'), fields = form.elements;
+  const source = fields.url.value.trim().replace(/^"(.*)"$/, '$1');
+  const local = /^(?:[a-z]:[\\/]|\/|\\\\|~[\\/])/i.test(source);
+  let name = '', repository = false;
+  if (local) {
+    const parts = source.split(/[\\/]/).filter(Boolean);
+    name = parts.at(-1) || '';
+    const cache = parts.findIndex(part => part.startsWith('models--'));
+    if (cache >= 0 && (cache === parts.length-1 ||
+        (parts[cache+1] === 'snapshots' && cache+2 === parts.length-1))) {
+      name = parts[cache].split('--').slice(2).join('--');
+    }
+  } else if (/^https?:\/\//i.test(source)) {
+    try {
+      const url = new URL(source), parts = url.pathname.split('/').filter(Boolean);
+      repository = url.hostname.toLowerCase() === 'huggingface.co';
+      if (repository) name = decodeURIComponent(parts[1] || '');
+      else if (/\.zip$/i.test(url.pathname)) name = decodeURIComponent(parts.at(-1)).slice(0, -4);
+    } catch { /* The source may still be incomplete while typing. */ }
+  }
+  const alias = name.replace(/[^A-Za-z0-9_.-]/g, '-').replace(/^[^A-Za-z0-9]+/, '').slice(0, 80);
+  const base = state?.server?.models_dir || 'models';
+  const separator = base.includes('\\') ? '\\' : '/';
+  const output = alias ? base.replace(/[\\/]+$/, '') + separator + alias + (local ? '-ov' : '') : '';
+  for (const [field, value] of [[fields.destination, output], [fields.id, alias]]) {
+    if (!field.value || field.value === field.dataset.suggestion) field.value = value;
+    field.dataset.suggestion = value;
+  }
+  fields.revision.disabled = local || (!!name && !repository);
+  fields.revision.closest('.field, label').hidden = fields.revision.disabled;
+}
+$('#download-url').addEventListener('input', updateImportSource);
+$('#download-url').addEventListener('change', updateImportSource);
 
 $('#allow-last-origin').onclick=()=>{const origin=[...(state.server.connection_errors||[])].reverse().find(e=>/^https?:\/\//.test(e.origin))?.origin;if(!origin){toast('No HTTP(S) origin found. For a file or sandboxed frontend, use Any frontend with API key.');return;}const field=$('#server-form').elements.allowed_origins;const origins=new Set(field.value.split('\n').filter(Boolean));origins.add(new URL(origin).origin);field.value=[...origins].join('\n');toast('Origin added to the form. Save server settings to apply it.');};
 
 
 
+let runtimeSelectedVersion='', runtimeCheckSequence=0;
+function renderRuntimeVersions(result){
+  const field=$('#runtime-version-field'), select=$('#runtime-version-select');
+  field.hidden=!result.choices?.length;
+  if(field.hidden){
+    if(result.status==='ready')runtimeSelectedVersion='';
+    return;
+  }
+  const choices=result.choices;
+  // Retain an explicit choice across checks as long as the channel still offers it.
+  if(!choices.some(choice=>choice.version===runtimeSelectedVersion))runtimeSelectedVersion='';
+  const installed=choices.find(choice=>runtimeChoiceInstalled(choice,result));
+  const selected=runtimeSelectedVersion||installed?.version||(result.can_update?result.target:'');
+  select.replaceChildren();
+  if(!choices.some(choice=>choice.version===selected)){
+    const placeholder=new Option('Choose a version','');
+    placeholder.disabled=true;
+    select.add(placeholder);
+  }
+  for(const channel of ['stable','nightly']){
+    const group=document.createElement('optgroup');
+    group.label=channel==='stable'?'Stable releases':'Nightly builds';
+    for(const choice of choices.filter(item=>item.channel===channel)){
+      const current=runtimeChoiceInstalled(choice,result)?' · Installed':'';
+      const label=channel==='stable'?'Stable':'Nightly';
+      group.append(new Option(`${choice.version} · ${label}${current}`,choice.version));
+    }
+    if(group.children.length)select.append(group);
+  }
+  select.value=selected||'';
+}
+function runtimeChoiceInstalled(choice,result){
+  return choice.installed??(choice.version===result.installed?.['openvino-genai']);
+}
+function renderRuntimeActions(result){
+  const busy=result.status==='checking'||result.status==='updating'||!!runtimeUpdatePending;
+  const select=$('#runtime-version-select'), choices=result.choices;
+  const choice=choices?.find(item=>item.version===select.value);
+  const installed=choice&&runtimeChoiceInstalled(choice,result);
+  const canInstall=choices?result.can_select&&choice&&!installed:result.can_update;
+  $('#runtime-update-install').disabled=busy||!canInstall;
+  $('#runtime-update-revert').disabled=busy||!result.can_revert;
+  $('#runtime-update-check').disabled=busy;
+  $('#runtime-allow-nightly').disabled=busy;
+  select.disabled=busy||!choices?.length;
+
+  let message=result.message||'Check for compatible runtime versions.';
+  if(!busy&&result.can_select){
+    if(!choice)message='Choose the runtime version to install.';
+    else if(installed)message='This runtime is installed. Choose another version to switch.';
+    else{
+      message=`Install and restart will switch the main server runtime to ${choice.version}.`;
+      if(choice.qwen_multi_ready===false)message+=' Qwen multi-image editing requires a newer runtime.';
+    }
+  }
+  if(result.catalog_warning&&!message.includes(result.catalog_warning))message+=' '+result.catalog_warning;
+  $('#runtime-update-message').textContent=message;
+}
 function renderRuntimeUpdate(result){
   runtimeUpdateState=result;
+  $('#runtime-build').textContent=result.build?'LazyRig v'+(state?.version||'0.42')+' · Development build '+result.build:'';
   const names={'openvino':'OpenVINO™','openvino-genai':'OpenVINO GenAI','openvino-tokenizers':'OpenVINO Tokenizers'};
   const versions=Object.entries(result.installed||{}).map(([name,value])=>`<dt>${esc(names[name]||name)}</dt><dd><code>${esc(result.installed_builds?.[name]||value||'Not installed')}</code></dd>`);
-  if(result.latest_release)versions.push(`<dt>Latest stable OpenVINO GenAI</dt><dd><code>${esc(result.latest_release)}</code></dd>`);
-  if(result.target)versions.push(`<dt>Compatible OpenVINO GenAI</dt><dd><code>${esc(result.target)}</code></dd>`);
+  if(result.latest_release&&!result.choices?.some(choice=>choice.version===result.latest_release))versions.push(`<dt>Latest stable OpenVINO GenAI</dt><dd><code>${esc(result.latest_release)}</code></dd>`);
+  $('#runtime-allow-nightly').checked=result.allow_nightly===true;
+  if(!Array.isArray(result.choices)&&result.target)versions.push(`<dt>Selected GenAI (${esc(result.target_channel||'stable')})</dt><dd><code>${esc(result.target)}</code></dd>`);
   $('#runtime-update-versions').innerHTML=versions.join('');
-  const busy=result.status==='checking'||result.status==='updating'||!!runtimeUpdatePending;
-  $('#runtime-update-install').disabled=!result.can_update||busy;
-  $('#runtime-update-check').disabled=busy;
-  $('#runtime-update-message').textContent=result.message||'Check for stable runtime updates.';
+  renderRuntimeVersions(result);
+  $('#runtime-recovery').hidden=!result.previous_version;
+  $('#runtime-previous-version').textContent=result.previous_version||'';
+  const note=$('#runtime-recovery-note');
+  const recoveryNotes=[];
+  if(result.previous_requires_nightly&&!result.allow_nightly)recoveryNotes.push('Enable Allow nightly builds to restore this version.');
+  if(result.previous_qwen_multi_ready===false&&result.qwen_profile?.ready)recoveryNotes.push('Restoring this version disables Qwen multi-image editing.');
+  note.textContent=recoveryNotes.join(' ');
+  note.hidden=!recoveryNotes.length;
+  renderRuntimeActions(result);
+  if(state?.qwen_runtime && result.qwen_profile){state.qwen_runtime=result.qwen_profile;window.Chat?.updateModels();}
   const last=result.last_update;
   $('#runtime-update-last').textContent=last?`Last update: ${last.message||last.status}`:'';
 }
 function scheduleRuntimeUpdatePoll(){clearTimeout(runtimeUpdateTimer);runtimeUpdateTimer=setTimeout(pollRuntimeUpdate,2000);}
 async function pollRuntimeUpdate(){
-  if(runtimeUpdatePolling)return;
   if(!runtimeUpdatePending&&!$('#runtime-update-dialog').open)return;
+  if(runtimeUpdatePolling){scheduleRuntimeUpdatePoll();return;}
   runtimeUpdatePolling=true;
+  const sequence=runtimeCheckSequence;
   try{
     const result=await api('/api/runtime/update',undefined,10000), last=result.last_update;
-    if(runtimeUpdatePending&&last?.id===runtimeUpdatePending&&last.status!=='updating'){
+    if(sequence!==runtimeCheckSequence)return;
+    const finished=!!runtimeUpdatePending&&last?.id===runtimeUpdatePending&&last.status!=='updating';
+    if(finished){
       runtimeUpdatePending='';sessionStorage.removeItem('lazyrig.runtime-update');
+      runtimeSelectedVersion='';
       toast(last.message||'Runtime update finished');await refresh();
     }
     if(runtimeUpdatePending&&result.status==='ready'&&result.check_id===runtimeUpdatePending&&last?.id!==runtimeUpdatePending){
       runtimeUpdatePending='';sessionStorage.removeItem('lazyrig.runtime-update');
-      result.can_update=false;result.message='The update was not accepted by the server. Check again before retrying.';
+      result.can_update=result.can_select=result.can_revert=false;result.message='The update was not accepted by the server. Check again before retrying.';
     }
     if(runtimeUpdatePending&&result.status!=='updating')result.message='Runtime update is in progress. Waiting for the server to restart…';
     renderRuntimeUpdate(result);
-    if(result.status==='checking'||runtimeUpdatePending)scheduleRuntimeUpdatePoll();
+    if(finished&&result.status==='idle'&&$('#runtime-update-dialog').open)await checkRuntimeUpdate();
+    else if(result.status==='checking'||runtimeUpdatePending)scheduleRuntimeUpdatePoll();
   }catch(error){
+    if(sequence!==runtimeCheckSequence)return;
     $('#runtime-update-message').textContent=runtimeUpdatePending
       ?'Waiting for LazyRig to restart. Check the updater console or logs/runtime-update.log for progress. If it reports failure, repair the environment and start LazyRig again.'
       :error.message;
     if(runtimeUpdatePending)scheduleRuntimeUpdatePoll();
   }finally{runtimeUpdatePolling=false;}
 }
-async function checkRuntimeUpdate(){
-  $('#runtime-update-install').disabled=true;$('#runtime-update-check').disabled=true;
-  $('#runtime-update-message').textContent='Checking stable releases on PyPI…';
-  try{renderRuntimeUpdate(await api('/api/runtime/check',{},10000));scheduleRuntimeUpdatePoll();}
-  catch(error){$('#runtime-update-message').textContent=error.message;$('#runtime-update-check').disabled=false;}
+async function checkRuntimeUpdate(allowNightly){
+  const sequence=++runtimeCheckSequence;
+  clearTimeout(runtimeUpdateTimer);
+  $('#runtime-update-install').disabled=$('#runtime-update-revert').disabled=true;
+  $('#runtime-update-check').disabled=$('#runtime-version-select').disabled=$('#runtime-allow-nightly').disabled=true;
+  $('#runtime-update-message').textContent='Checking compatible runtime builds…';
+  try{
+    const result=await api('/api/runtime/check',typeof allowNightly==='boolean'?{allow_nightly:allowNightly}:{},10000);
+    if(sequence!==runtimeCheckSequence)return;
+    renderRuntimeUpdate(result);
+    if(result.status==='checking'||runtimeUpdatePending)scheduleRuntimeUpdatePoll();
+  }catch(error){
+    if(sequence!==runtimeCheckSequence)return;
+    $('#runtime-update-message').textContent=error.message;
+    $('#runtime-update-check').disabled=$('#runtime-allow-nightly').disabled=false;
+  }
 }
 $('#runtime-update-open').onclick=()=>{
+  runtimeSelectedVersion='';
   $('#runtime-update-dialog').showModal();
   if(runtimeUpdatePending)pollRuntimeUpdate();else checkRuntimeUpdate();
 };
-$('#runtime-update-check').onclick=checkRuntimeUpdate;
-$('#runtime-update-install').onclick=async()=>{
-  if(!runtimeUpdateState?.can_update)return;
-  runtimeUpdatePending=runtimeUpdateState.check_id;
+$('#runtime-update-check').onclick=()=>checkRuntimeUpdate();
+$('#runtime-allow-nightly').onchange=e=>checkRuntimeUpdate(e.target.checked);
+$('#chat-qwen-settings').onclick=()=>$('#runtime-update-open').click();
+$('#runtime-version-select').onchange=event=>{
+  runtimeSelectedVersion=event.target.value;
+  renderRuntimeActions(runtimeUpdateState);
+};
+async function applyRuntimeVersion(revert){
+  const button=$(revert?'#runtime-update-revert':'#runtime-update-install');
+  if(button.disabled||runtimeUpdatePending||!runtimeUpdateState?.check_id)return;
+  const request={check_id:runtimeUpdateState.check_id};
+  if(revert)request.revert=true;
+  else if(Array.isArray(runtimeUpdateState.choices))request.target=$('#runtime-version-select').value;
+  ++runtimeCheckSequence;
+  clearTimeout(runtimeUpdateTimer);
+  runtimeUpdatePending=request.check_id;
   sessionStorage.setItem('lazyrig.runtime-update',runtimeUpdatePending);
-  $('#runtime-update-install').disabled=true;$('#runtime-update-check').disabled=true;
-  try{renderRuntimeUpdate(await api('/api/runtime/update',{check_id:runtimeUpdatePending},10000));}
+  renderRuntimeActions(runtimeUpdateState);
+  try{renderRuntimeUpdate(await api('/api/runtime/update',request,10000));}
   catch(error){
-    if(error.status){runtimeUpdatePending='';sessionStorage.removeItem('lazyrig.runtime-update');$('#runtime-update-check').disabled=false;}
-    $('#runtime-update-message').textContent=error.status?error.message:'Waiting for the update receipt or server restart. Check the updater console for progress.';
+    if(error.status){
+      runtimeUpdatePending='';sessionStorage.removeItem('lazyrig.runtime-update');
+      renderRuntimeActions(runtimeUpdateState);
+      $('#runtime-update-message').textContent=error.message;
+      return;
+    }
+    $('#runtime-update-message').textContent='Waiting for the update receipt or server restart. Check the updater console for progress.';
   }
   scheduleRuntimeUpdatePoll();
-};
+}
+$('#runtime-update-install').onclick=()=>applyRuntimeVersion(false);
+$('#runtime-update-revert').onclick=()=>applyRuntimeVersion(true);
 if(runtimeUpdatePending)pollRuntimeUpdate();
 
 $('#server-settings-open').onclick=()=>{renderServer();window.Help.install();UI.open($('#server-settings-dialog'));};

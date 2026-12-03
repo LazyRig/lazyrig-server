@@ -5,47 +5,52 @@ the dashboard is in `lazyrig/web/` and has no build step.
 
 ## Development checks
 
-In an isolated Python environment:
+In an isolated Python environment with Node.js available, run the same Python
+suite and dashboard contracts used by CI.
 
 ```sh
-python -m pip install -r requirements-dev.txt
+python -m pip install -r requirements-dev.txt -r requirements-mcp.txt
 python -m unittest discover -s tests -v
+node --test tests/imports_client_contract.cjs tests/mcp_client_contract.cjs
 ```
 
-The GitHub Actions workflow defines Linux Python 3.12/3.13 and Windows Python
-3.13 lanes, including JavaScript syntax and release assembly. Configuration is
-not evidence that a hosted run passed; record the actual result before release.
+The [GitHub Actions workflow](.github/workflows/tests.yml) covers Ubuntu on
+Python 3.12 and 3.13 and Windows on Python 3.13. Each job also checks dashboard
+JavaScript syntax and builds the release archives.
 
 Tests use temporary directories and deterministic workers from `tests/support.py`.
-These fixtures are developer tools, not a production backend or selectable server
-mode. The SDK contract test uses real HTTP and the OpenAI Python client.
-Native probes require explicitly supplied local exports.
+The SDK contract tests also exercise real HTTP and the OpenAI Python client.
+Optional native tests report their runtime or fixture prerequisites when skipped.
+Full-model smoke scripts take a local export.
 
-For browser checks:
+For the dashboard scenarios used by CI, install the tested Chromium shell.
 
 ```sh
-python -m pip install playwright
-python -m playwright install chromium
-python tests/browser_workspace.py
-python tests/browser_image_tools.py
-python tests/browser_image_sizes.py
-python tests/browser_client_recovery.py
-python tests/browser_cancellation.py
+python -m pip install playwright==1.62.0
+python -m playwright install --only-shell chromium
+python tests/browser_registry_sync.py
+python tests/browser_import_logs.py
+python tests/browser_settings_layout.py
+python tests/browser_mcp.py
+python tests/browser_chat_scroll.py
+python tests/browser_dialogs.py
+python tests/browser_mcp_preparing_history.py
 ```
 
-Evidence is written to `test-results/`, excluded from releases.
-Use the Actions run for the exact revision to check hosted results.
-Keep local validation notes and publishing handoffs outside the repository.
+On a fresh Ubuntu environment, run `python -m playwright install --with-deps --only-shell chromium`
+to install the system libraries as well. CI runs the listed browser scenarios on
+Ubuntu 3.13 and the imports and settings scenarios on Windows. Local evidence can
+be kept in `test-results/`.
 
 ## Refresh tutorial screenshots
 
-The public guide uses actual v0.41 captures in `docs/images/tutorial/`.
-Review every image for credentials and personal information before publication.
-Update the relevant instructions and captions together.
-Never present a fixture response as native model validation.
+Tutorial images live in `docs/images/tutorial/`. Update each image together
+with its instructions, caption and alt text. Crop personal folders and unrelated
+conversations, check the complete frame for credentials, and use reference
+images you can redistribute.
 
-The legacy illustrative capture utility is available for development. With
-Playwright and Chromium installed, direct its output outside the public guide:
+For an illustrative capture of a test fixture, run the following command with
+Playwright and Chromium installed.
 
 ```sh
 python tests/capture_tutorial.py --output-dir test-results/illustrative-tutorial
@@ -54,8 +59,8 @@ python tests/capture_tutorial.py --output-dir test-results/illustrative-tutorial
 An existing Chromium executable can be supplied with `--browser /path/to/chromium`.
 The utility uses temporary model/device registrations and deterministic responses,
 not model weights. Review its UI assumptions before reusing it after a redesign.
-Its output is not a replacement for the operator's real-model tutorial captures.
-The release builder includes PNGs placed in `docs/images/tutorial/`.
+Use a real model and external application when documenting actual inference or
+tool execution. The release builder includes PNGs placed in `docs/images/tutorial/`.
 
 ## Behavior to preserve
 
@@ -89,7 +94,7 @@ and full-model quality observations.
 python tools/build_release.py
 ```
 
-The default build creates `dist/LazyRig_Server_v0.41beta.zip` for end users: the
+The default build creates `dist/LazyRig_Server_v0.42.zip` for end users: the
 runnable application, setup files, user guides, screenshots and licenses. It
 excludes tests, development tools, CI configuration and maintainer documents.
 
@@ -103,14 +108,14 @@ Both archives are deterministic for identical source bytes and include their own
 `MANIFEST.sha256.json`. The builder verifies each archive and its file hashes.
 The manifest is generated for each archive and is not tracked as source.
 
-Models, local settings, keys, runtime environments, logs and test results are
-excluded. Keep the source tree free of private data; the release allowlist is not
-a substitute for reviewing files you add. Update `lazyrig/__init__.py`, the
-README, changelog and release notes together. Dashboard version text comes from
-the server.
+Keep models, local settings, keys, environments, logs and local QA records outside
+public source. Review documentation and assets as well as filenames before
+building. Update `lazyrig/__init__.py`, the README, changelog and release notes
+together. Dashboard version text comes from the server.
 
-Personal handoffs, internal validation records and announcement drafts belong
-outside the repository. Both archive selectors exclude those files.
+When adding a runtime Python module, list its name in `RUNTIME_MODULES` in
+`tools/build_release.py`. Both archives use this list, including for modules
+invoked directly by a launcher.
 
 Contributions to LazyRig are under the [Apache License 2.0](LICENSE),
 unless explicitly stated otherwise. Preserve upstream notices and do not add

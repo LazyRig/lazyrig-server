@@ -1,7 +1,10 @@
 """Deterministic workers for contract tests; never installed as a server mode."""
+from contextlib import ExitStack, contextmanager
 import json
 import os
 import re
+import subprocess
+import sys
 import time
 from pathlib import Path
 from lazyrig.context import TokenizerService as NativeTokenizer
@@ -26,6 +29,55 @@ DEFAULT = {
          "plugin_config": {}}
     ]
 }
+
+
+@contextmanager
+def fixture_python(script, *arguments, **options):
+    """Run a fixture with the active Python and control the interpreter that owns its resources."""
+    with ExitStack() as cleanup:
+        job = None
+        if os.name == 'nt':
+            from lazyrig.windows_job import WindowsJob
+
+            # A Windows venv may start a second process to run the script.
+            # Have that interpreter join before it can lock a file or bind a port.
+            job = WindowsJob()
+            cleanup.callback(job.close)
+            script = ('import sys\nfrom lazyrig.windows_job import join_worker_job\n'
+                      'join_worker_job(sys.argv.pop(1))\n' + script)
+            arguments = (job.name, *arguments)
+        with subprocess.Popen([sys.executable, '-c', script, *arguments], **options) as process:
+            try:
+                yield process, job.terminate if job else process.kill
+            finally:
+                cleanup.close()
+                if job is None and process.poll() is None:
+                    process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=5)
+
+
+def write_vlm_placement_fixture(folder):
+    """Create the three LLaVA graphs needed to exercise native compile-time property routing."""
+    import openvino as ov
+    from openvino import opset13 as ops
+
+    root = Path(folder)
+    (root / 'config.json').write_text('{"model_type": "llava"}', encoding='utf-8')
+    parameter = ops.parameter([1, -1, 4], ov.Type.f32, name='inputs_embeds')
+    output = ops.add(parameter, ops.constant(1, ov.Type.f32))
+    output.output(0).get_tensor().set_names({'logits'})
+    graph = ov.Model([output], [parameter])
+    for role in ('vision_embeddings', 'text_embeddings', 'language'):
+        ov.serialize(graph, root / f'openvino_{role}_model.xml')
+    # GenAI may compile the embeddings before the language model. Give those
+    # roles valid CPU properties so only the language compile can raise the
+    # invalid thread-count error asserted by the placement tests.
+    return {role: {'DEVICE_PROPERTIES': {'CPU': {'INFERENCE_NUM_THREADS': 1}}}
+            for role in ('vision_embeddings', 'text_embeddings')}
 
 
 def sparse_file(path, size):
@@ -77,6 +129,39 @@ def fixture_png(path, label="TEST OUTPUT", width=256, height=256):
         image.save(path, format='PNG', pnginfo=info)
 
 
+class ExternalProcess:
+    def __init__(self, process):
+        self.process = process
+
+    def is_alive(self):
+        return self.process.poll() is None
+
+    @property
+    def pid(self):
+        return self.process.pid
+
+    @property
+    def exitcode(self):
+        return self.process.poll()
+
+    def terminate(self):
+        self.process.terminate()
+
+    def kill(self):
+        self.process.kill()
+
+    def join(self, timeout=None):
+        try:
+            self.process.wait(timeout)
+        except subprocess.TimeoutExpired:
+            pass
+
+    def close(self):
+        # Popen exposes the Windows process handle; wait() alone leaves it open.
+        if os.name == 'nt':
+            self.process._handle.Close()
+
+
 class FixtureWorker:
     def __init__(self, mode, model, timeout, cancelled):
         self.process = self
@@ -124,6 +209,10 @@ class FixtureWorker:
 class Service(NativeService):
     def __init__(self, config, restore=True):
         super().__init__(config, restore, worker_factory=FixtureWorker, tokenizer_factory=TokenizerService)
+        self.runtime_updater.qwen_status = lambda: {
+            'state': 'ready', 'ready': True, 'single_image_ready': True, 'source': 'server',
+            'installed': {'openvino-genai': 'test'}, 'message': 'Fixture image runtime ready.'}
 
-    def discover(self):
-        return {'devices':self.config['devices'], 'available':True, 'note':'Contract test fixtures', 'openvino_version':'test'}
+    def discover(self, config=None):
+        config = self.config if config is None else config
+        return {'devices':config['devices'], 'available':True, 'note':'Contract test fixtures', 'openvino_version':'test'}

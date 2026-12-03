@@ -1,12 +1,14 @@
 """Persist runtime controls and check the exact options delivered to workers."""
 import copy
-import json
 import unittest
 import urllib.error
 import test_http
 from test_core import wait_job
 from test_handoff import FixtureWorkers
+from types import SimpleNamespace
+from unittest.mock import patch
 from lazyrig.config import restore_settings
+from lazyrig.mtp import supports_prefix_caching
 from lazyrig.runtime_settings import CONTROLS, pipeline_properties
 
 
@@ -33,6 +35,8 @@ class RuntimeSettingsTests(unittest.TestCase):
         scheduler = {'cache_size': 7, 'enable_prefix_caching': True,
                      'max_num_batched_tokens': 128, 'max_num_seqs': 1,
                      'cache_interval_multiplier': 64, 'dynamic_split_fuse': True}
+        scheduler.update(use_sparse_attention=True, sparse_attention_config={
+            'mode': 'TRISHAPE', 'num_last_dense_tokens_in_prefill': 100})
         state = self.json('/api/settings', {'model': 'qwen-chat', 'plugin_config': plugin, 'scheduler_config': scheduler})
         reload_id = state['settings_effects']['reload_job_id']
         self.assertIsNotNone(reload_id)
@@ -70,8 +74,12 @@ class RuntimeSettingsTests(unittest.TestCase):
                  ('scheduler_config', {'max_num_seqs': True}),
                  ('scheduler_config', {'enable_prefix_caching': 'true'}),
                  ('scheduler_config', {'cache_interval_multiplier': -2}),
+                 ('scheduler_config', {'checkpoint_spacing_tokens': 4096, 'cache_interval_multiplier': 16}),
+                 ('scheduler_config', {'checkpoint_spacing_tokens': 4097}),
                  ('scheduler_config', {'enable_prefix_caching': True, 'cache_interval_multiplier': 0}),
                  ('scheduler_config', {'cache_size': 1, 'num_kv_blocks': 32}),
+                 ('scheduler_config', {'use_sparse_attention': True,
+                                       'sparse_attention_config': {'mode': 'XATTENTION', 'xattention_threshold': 1.5}}),
                  ('scheduler_config', {'made_up_field': 1})]
         for scope, values in cases:
             with self.subTest(scope=scope, values=values), self.assertRaises(urllib.error.HTTPError) as err:
@@ -115,6 +123,7 @@ class RuntimeSettingsTests(unittest.TestCase):
                     saved = copy.deepcopy(model)
                     scheduler = pipeline_properties(genai, model)['scheduler_config']
                     self.assertEqual(scheduler.max_num_seqs, options.get('max_num_seqs', 1))
+                    self.assertEqual(scheduler.enable_prefix_caching, options.get('enable_prefix_caching', True))
                     for key, value in options.items():
                         self.assertEqual(getattr(scheduler, key), value)
                     self.assertEqual(model, saved)
@@ -125,7 +134,6 @@ class RuntimeSettingsTests(unittest.TestCase):
             self.assertNotIn('scheduler_config', pipeline_properties(genai, model))
 
     def test_mtp_uses_serial_sequence_default_and_preserves_fixed_cache_choice(self):
-        from unittest.mock import patch
         try:
             import openvino_genai as genai
         except ImportError:
@@ -138,4 +146,30 @@ class RuntimeSettingsTests(unittest.TestCase):
                 scheduler = pipeline_properties(genai, model)['scheduler_config']
                 self.assertEqual(scheduler.max_num_seqs, options.get('max_num_seqs', 1))
                 self.assertEqual(scheduler.cache_size, options.get('cache_size', 0))
-                self.assertFalse(scheduler.enable_prefix_caching)
+                self.assertEqual(scheduler.enable_prefix_caching, supports_prefix_caching(genai))
+
+    def test_mtp_prefix_cache_follows_the_loaded_runtime_and_preserves_preferences(self):
+        versions = {
+            '2026.4.1.0-3408-ab01d1771e4': False, '2026.5.0.0-3525-aaaa111': False,
+            '2026.5.0.0-3526-03f7fe13ac2': True, '2026.5.0.0-3630-1137abc-releases/2026/5': True,
+            '2026.5.0.0.dev20261013': True, '2026.5.0.0': True, '2027.0.0.0-3694-739b7463cf1': True,
+            'unknown': False,
+        }
+        for version, supported in versions.items():
+            native = SimpleNamespace(__version__=version, draft_model=lambda *args: object(),
+                                     SchedulerConfig=lambda: SimpleNamespace(enable_prefix_caching=False,
+                                                                             cache_interval_multiplier=1))
+            for saved in ({}, {'enable_prefix_caching': True}, {'enable_prefix_caching': False},
+                          {'cache_interval_multiplier': 0}, {'checkpoint_spacing_tokens': 0}):
+                with self.subTest(version=version, saved=saved), patch('lazyrig.runtime_settings.ensure_export'):
+                    model = {'device': 'CPU', 'pipeline': 'vlm', 'path': '/fixture', 'scheduler_config': dict(saved),
+                             'mtp': {'enabled': True, 'pause_prefix_caching': True}}
+                    expected = supported and saved.get('enable_prefix_caching', True) and 0 not in [
+                        saved.get('cache_interval_multiplier'), saved.get('checkpoint_spacing_tokens')]
+                    scheduler = pipeline_properties(native, model)['scheduler_config']
+                    self.assertEqual(scheduler.enable_prefix_caching, expected)
+                    self.assertEqual(model['scheduler_config'], saved)
+        for device, props in [('NPU', {}), ('GPU.1', {'ATTENTION_BACKEND': 'SDPA'})]:
+            model = {'device': device, 'pipeline': 'vlm', 'plugin_config': props,
+                     'scheduler_config': {'enable_prefix_caching': True}}
+            self.assertNotIn('scheduler_config', pipeline_properties(native, model))

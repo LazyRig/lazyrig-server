@@ -55,13 +55,33 @@ class RuntimeReuseTests(unittest.TestCase):
         python = conversion._runtime_python(folder)
         python.parent.mkdir(parents=True, exist_ok=True)
         python.touch()
+        for name, version in conversion._runtime_pins(text).items():
+            self.installed_package(folder, name, version)
         (folder / 'installed-package.fixture').write_text('Retain installed packages in place.')
         if ready:
             (folder / 'lazyrig-ready.json').write_text(json.dumps({'profile': profile, 'python': str(python)}))
         return folder, python
 
+    def installed_package(self, folder, name, version):
+        site = folder / 'Lib/site-packages'
+        package = site / (name.replace('-', '_') + '-test.dist-info')
+        package.mkdir(parents=True, exist_ok=True)
+        (package / 'METADATA').write_text(f'Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n')
+
+    def test_export_tools_are_used_only_after_manual_setup(self):
+        with patch.object(conversion, 'run_logged') as run:
+            with self.assertRaisesRegex(ValueError, 'qwen-export-tools'):
+                conversion.ensure_profile(self.profile, self.cancel, self.messages.append, self.log)
+            self.assertFalse((self.root / '.runtime').exists())
+            folder, python = self.runtime(REQUIREMENTS)
+            self.assertEqual(conversion.ensure_profile(self.profile, self.cancel, self.messages.append, self.log), python)
+            self.installed_package(folder, 'openvino-genai', '2026.4.1.0')
+            with self.assertRaisesRegex(ValueError, 'qwen-export-tools'):
+                conversion.ensure_profile(self.profile, self.cancel, self.messages.append, self.log)
+            run.assert_not_called()
+
     def ensure(self):
-        return conversion.ensure_profile(self.profile, self.cancel, self.messages.append, self.log)
+        return conversion.ensure_profile(self.profile, self.cancel, self.messages.append, self.log, install_qwen=True)
 
     def create_environment(self, command, *args, **kwargs):
         if '-m' in command and 'venv' in command:

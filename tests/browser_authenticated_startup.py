@@ -58,12 +58,12 @@ def main():
                         })''', {'version':version,'status':status})
                     # Hold the first state request so IndexedDB completes before authentication.
                     held = []
-                    page.route('**/api/state?summary=1', lambda route: held.append(route))
+                    page.route('**/api/state?summary=dashboard', lambda route: held.append(route))
                     page.goto(origin)
                     page.wait_for_timeout(250)
                     for route in held:
                         route.continue_()
-                    page.unroute('**/api/state?summary=1')
+                    page.unroute('**/api/state?summary=dashboard')
                     expect(page.locator('#key-dialog')).to_be_visible()
                     if version == 0:
                         page.locator('#client-key').fill('wrong-key')
@@ -83,7 +83,8 @@ def main():
                         expect(page.locator('#toast')).to_have_text('Unrelated action succeeded')
                         expect(page.locator('#toast')).to_be_visible()
                     page.locator('nav [data-view="chat"]').click()
-                    page.locator('#chat-history-toggle').click()
+                    if not page.locator('#chat-history').is_visible():
+                        page.locator('#chat-history-toggle').click()
                     page.wait_for_timeout(500)
                     snapshot = page.evaluate('''() => ({
                        notice:document.querySelector('#chat-notice').textContent,

@@ -129,9 +129,10 @@ try {
     $SelectedInfo = Get-RuntimeInfo $VenvPython
     if ($null -eq $SelectedInfo) { throw 'The application Python environment could not be started. Rerun setup to repair it.' }
     Write-Host ('Application Python: ' + ($SelectedInfo.version -join '.') + ' (64-bit)')
-    Write-Host 'Installing OpenVINO GenAI, OpenVINO tokenizers, Pillow and dependencies...'
+    Write-Host 'Installing OpenVINO GenAI, image support and the MCP client for Chat tools...'
     Invoke-Checked $UvExe @('pip', 'install', '--python', $VenvPython, '--requirement', (Join-Path $Root 'requirements-openvino.txt'), '--only-binary', ':all:', '--default-index', 'https://pypi.org/simple', '--no-config') 'Dependency installation'
     Invoke-Checked $UvExe @('pip', 'check', '--python', $VenvPython, '--no-config') 'Dependency verification'
+    Invoke-Checked $VenvPython @('-m', 'lazyrig.mcp_runtime', '--check') 'MCP client verification'
     Write-Host 'Checking OpenVINO and detected devices...'
     Invoke-Checked $VenvPython @('-m', 'lazyrig.probe') 'OpenVINO device check'
     Write-Host ''

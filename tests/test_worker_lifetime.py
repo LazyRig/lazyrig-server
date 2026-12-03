@@ -10,7 +10,8 @@ import time
 import types
 import unittest
 from pathlib import Path
-from lazyrig.worker import ProcessWorker, ExternalProcess
+from support import ExternalProcess
+from lazyrig.worker import ProcessWorker
 
 
 class WorkerLifetimeTests(unittest.TestCase):

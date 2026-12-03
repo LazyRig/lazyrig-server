@@ -13,18 +13,25 @@ QWEN_IMAGE_21_PRESETS = (
 )
 
 
-def is_qwen_image_21(model):
+def image_architecture(model):
     if model.get('pipeline') != 'image':
-        return False
-    if model.get('runtime_profile') == 'qwen-image-21':
-        return True
+        return ''
     architecture = model.get('inspection', {}).get('architecture', '')
     if model.get('path'):
         try:
-            architecture = json.loads((Path(model['path']) / 'model_index.json').read_text()).get('_class_name', architecture)
-        except (OSError, ValueError, TypeError, AttributeError):
+            return json.loads((Path(model['path']) / 'model_index.json').read_text()).get('_class_name', '')
+        except FileNotFoundError:
             pass
-    return 'qwenimage21' in str(architecture).lower().replace('_', '')
+        except (OSError, ValueError, TypeError, AttributeError):
+            return ''
+    return architecture
+
+
+def is_qwen_image_21(model):
+    if model.get('pipeline') != 'image':
+        return False
+    return (model.get('runtime_profile') == 'qwen-image-21'
+            or 'qwenimage21' in str(image_architecture(model)).lower().replace('_', ''))
 
 
 def pixel_integer(value, name):
@@ -42,9 +49,11 @@ def constraints(model):
     qwen = is_qwen_image_21(model)
     # OpenVINO QwenImage21Pipeline::check_image_size uses 2 * VAE scale
     # factor. Qwen-Image-2.1's VAE factor is 16, hence a 32-pixel step.
-    # Preserve the existing conservative policy for other image adapters.
+    # Klein packs 2x2 latent patches at VAE scale 8: a 16-pixel grid.
+    klein = image_architecture(model) == 'Flux2KleinPipeline'
+    # Keep the existing fallback for other adapters.
     return {
-        'multiple_of': 32 if qwen else 64,
+        'multiple_of': 32 if qwen else 16 if klein else 64,
         'minimum': 256,
         'configured_max_width': pixel_integer(model.get('max_width', 1024), 'Maximum width'),
         'configured_max_height': pixel_integer(model.get('max_height', 1024), 'Maximum height'),
@@ -71,6 +80,38 @@ def validate_dimensions(model, values):
                          'Increase Maximum width/height in Models > Settings to allow this size. '
                          'These are server limits, not a model aspect-ratio allow-list.')
     return width, height
+
+
+def reference_dimensions(model, source):
+    """Fit an edit canvas to the oriented first reference on the selected model's grid."""
+    width, height = source['width'], source['height']
+    info = constraints(model)
+    step, minimum = info['multiple_of'], info['minimum']
+    max_width = info['configured_max_width'] // step * step
+    max_height = info['configured_max_height'] // step * step
+
+    # Every exact-ratio canvas on the grid is an integer multiple of this pair.
+    divisor = math.gcd(width, height)
+    unit_width, unit_height = width // divisor * step, height // divisor * step
+    first = (minimum + min(unit_width, unit_height) - 1) // min(unit_width, unit_height)
+    last = min(max_width // unit_width, max_height // unit_height)
+    if first <= last:
+        count = max(first, min(last, (divisor + step // 2) // step))
+        return count * unit_width, count * unit_height
+
+    # An unusual ratio may fall between grid lines. Scale both axes together
+    # before rounding so even a small landscape or portrait stays in proportion.
+    lower = max(minimum / width, minimum / height)
+    upper = min(max_width / width, max_height / height)
+    # When preserving aspect would violate a bound (e.g. a very tall source),
+    # choose the closest feasible canvas instead of rejecting an otherwise valid image.
+    scale = min(1, upper) if lower > upper else max(lower, min(1, upper))
+    def candidates(pixels, maximum):
+        floor = math.floor(pixels * scale / step) * step
+        return [max(minimum, min(maximum, edge)) for edge in (floor, floor + step)]
+    pairs = [(w, h) for w in candidates(width, max_width) for h in candidates(height, max_height)]
+    return min(pairs, key=lambda pair: (abs(math.log((pair[0] / pair[1]) / (width / height))),
+                                       abs(pair[0] * pair[1] - width * height * scale * scale)))
 
 
 def validate_settings(model):

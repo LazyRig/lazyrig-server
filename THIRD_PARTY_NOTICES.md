@@ -30,6 +30,19 @@ reviewed on 2026-10-04.
 
 ## Other dependencies
 
+The built-in Chat tool client uses the official
+[Model Context Protocol Python SDK](https://github.com/modelcontextprotocol/python-sdk),
+licensed under the [MIT License](https://github.com/modelcontextprotocol/python-sdk/blob/main/LICENSE).
+`requirements-mcp.txt` pins the SDK version used by this release. Normal server setup downloads its packages into the application environment.
+External MCP servers and applications, including Blender and its Lab MCP add-on,
+are installed separately and retain their own licenses. Keep dependency license
+and notice files if redistributing an installed environment.
+
+User-imported `.mcpb` bundles and their dependencies retain their authors'
+licenses and bundled notices. Importing a bundle does not relicense its contents
+under LazyRig's Apache-2.0 license. User-imported bundles are not included in the
+LazyRig release ZIP.
+
 The `requirements-*.txt` files list dependencies for the included package profiles.
 Installed packages and their transitive dependencies
 retain their upstream terms. Use the license and notice files supplied with the

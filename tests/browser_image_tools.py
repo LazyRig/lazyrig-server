@@ -2,6 +2,7 @@
 import base64
 import copy
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -10,17 +11,19 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from playwright.sync_api import sync_playwright, expect
-from lazyrig import __version__
+from lazyrig import __version__, runtime_update
 from lazyrig.server import handler
 from lazyrig.worker import Cancelled
 from support import DEFAULT, Service, FixtureWorker
 from test_chat_image_tools import source_image, rewritten, edit_call
-from test_image_edits import export_fixture
+from test_image_edits import export_fixture, klein_export_fixture
 
 
 def main():
     out = Path('test-results'); out.mkdir(exist_ok=True)
     evidence = {'scope': 'Real Chromium and HTTP; deterministic workers, not model-quality testing', 'checks': []}
+    scarf_prompt = 'put the scarf of picture 1 on the girl on picture 2'
+    retry_prompt = 'retry now, i updated the runtime'
     generation_rewrite = json.loads(rewritten())
     generation_rewrite['rewritten_prompt'] = 'An orange bicycle.\nA lake in the background.'
     with tempfile.TemporaryDirectory() as directory:
@@ -30,6 +33,8 @@ def main():
         config['models'].append({**copy.deepcopy(config['models'][0]), 'id': 'text-chat', 'pipeline': 'llm'})
         config['models'][1].update(path=str(export_fixture(Path(directory)/'qwen')), runtime_profile='qwen-image-21',
             max_width=2752, max_height=2752, generation={'width': 512, 'height': 512, 'steps': 3})
+        config['models'].append({**copy.deepcopy(DEFAULT['models'][1]), 'id': 'klein', 'name': 'Klein',
+            'path': str(klein_export_fixture(Path(directory)/'klein')), 'generation': {'steps': 2}})
         service = Service(config)
         calls = []
 
@@ -44,7 +49,9 @@ def main():
                             while not cancelled.wait(.01):
                                 pass
                             raise Cancelled()
-                        text = rewritten(True) if request['prepared']['images'] else json.dumps(generation_rewrite)
+                        image_count = len(request['prepared']['images'])
+                        text = (rewritten(True, ratio_follow='<image2>' if image_count > 1 else '<image1>')
+                                if image_count else json.dumps(generation_rewrite))
                     elif json.loads(request['prepared']['text']).get('tools') and last['role'] != 'tool' and not str(last['content']).startswith('Generated outputs from completed image tools.'):
                         tools = json.loads(request['prepared']['text'])['tools']
                         edit = next((t['function'] for t in tools if t['function']['name'] == 'edit_image'), None)
@@ -52,6 +59,17 @@ def main():
                             text = '{"function":"image_gen","args":{"prompt":"A train"}}'
                         elif 'Two images' in last['content']:
                             text = ''.join('<tool_call>'+json.dumps({'name': 'generate_image', 'arguments': {'prompt': subject}})+'</tool_call>' for subject in ('A train', 'A bridge'))
+                        elif edit and 'keyboard from image 1' in last['content']:
+                            ids = edit['parameters']['properties']['image_id']['enum']
+                            text = edit_call(ids[-1], 'Add a red keyboard on a stand.')
+                        elif edit and scarf_prompt in last['content']:
+                            ids = edit['parameters']['properties']['image_id']['enum']
+                            text = edit_call(ids[-1], 'Transfer the scarf.')
+                        elif any(term in last['content'] for term in ('rerty', retry_prompt)):
+                            text = 'Please clarify which request you meant.'
+                        elif edit and 'Mix these references' in last['content']:
+                            ids = edit['parameters']['properties']['image_id']['enum']
+                            text = edit_call(ids[-1], last['content'], reference_image_ids=[ids[-2]])
                         elif edit and any(word in last['content'].lower() for word in ('blue', 'warmer', 'edit')):
                             text = edit_call(edit['parameters']['properties']['image_id']['enum'][-1], last['content'])
                         else:
@@ -71,7 +89,7 @@ def main():
         thread = threading.Thread(target=http.serve_forever, daemon=True); thread.start()
         try:
             with sync_playwright() as playwright:
-                browser = playwright.chromium.launch()
+                browser = playwright.chromium.launch(executable_path=os.environ.get('CHROMIUM_EXECUTABLE'))
                 page = browser.new_page(viewport={'width': 1440, 'height': 1000})
                 errors = []; page.on('pageerror', lambda error: errors.append(str(error)))
                 page.on('response', lambda response: print('HTTP failure:', response.status, response.text(), flush=True) if response.status >= 400 else None)
@@ -79,6 +97,11 @@ def main():
                 page.on('request', lambda request: inference_requests.append((request.url, request.post_data_json)) if request.method == 'POST' and '/v1/' in request.url else None)
                 page.goto('http://127.0.0.1:'+str(http.server_port))
                 expect(page.locator('#connection')).to_have_text('Server online')
+                page.locator('.model-name[data-edit="klein"]').click()
+                model_form = page.locator('#model-form')
+                expect(model_form.locator('[name="gen_negative_prompt"],[name="gen_strength"]')).to_have_count(0)
+                model_form.get_by_role('button', name='Save model settings').click()
+                expect(page.locator('#model-editor')).to_be_hidden()
                 invalid_edit = {**generation_rewrite, 'wh_ratio': '', 'ratio_follow': '<image1>'}
                 assert page.evaluate('''value => {
                     try { InferenceClient.parseEnhancement({finish_reason:'stop', message:{content:JSON.stringify(value)}}, true); }
@@ -103,6 +126,7 @@ def main():
 
                 send('Draw an orange bicycle.')
                 expect(page.locator('.message.assistant .message-images img')).to_have_count(1)
+                expect(page.locator('.artifact-model')).to_have_text('Generated with '+config['models'][1]['name'])
                 assert calls[0]['max_tokens'] == 8192
                 expect(page.locator('.artifact-edit-chat')).to_have_count(0)
                 page.locator('#chat-prompt').fill('Keep my draft')
@@ -146,7 +170,7 @@ def main():
                 }''')
                 expect(page.locator('#chat-send')).to_be_enabled()
                 expect(page.locator('#chat-attachments img')).to_have_count(2)
-                page.locator('#chat-attachments .attachment').filter(has=page.locator('img[alt="different-source.png"]')).locator('button').click()
+                page.locator('#chat-attachments .attachment').filter(has=page.locator('img[alt="different-source.png"]')).locator('[data-remove-file]').click()
                 expect(page.locator('#chat-attachments img')).to_have_count(1)
                 assert page.locator('#chat-attachments img').get_attribute('src') == original_source
                 page.locator('.artifact-edit').click()
@@ -254,6 +278,188 @@ def main():
                 assert [c['action'] for c in calls[before:]] == ['image_edit']
                 assert calls[-1]['prompt'] == 'Leave the edit prompt unchanged.'
                 evidence['checks'].append('Direct enhanced edits select a VLM and follow source dimensions; disabling enhancement adds no LLM pass')
+
+                refs = [{'name': name, 'mimeType': 'image/png',
+                         'buffer': base64.b64decode(source_image(size, color).split(',')[1])}
+                        for name, size, color in [('chair.png', (256, 512), 'red'), ('cloth.png', (512, 256), 'blue')]]
+                picker = page.locator('#chat-files')
+                page.locator('#chat-settings-toggle').click()
+                negative = options.locator('[name="negative_prompt"]')
+                negative.fill('Text to avoid with the previous model')
+                page.locator('#done-chat-settings').click()
+                page.locator('#chat-model').select_option('klein')
+                expect(page.locator('#chat-attach')).to_have_accessible_name('Choose one reference image')
+                page.locator('#chat-settings-toggle').click()
+                expect(negative).to_be_hidden()
+                expect(options.locator('[name="strength"]')).to_be_hidden()
+                page.locator('#done-chat-settings').click()
+                assert not picker.evaluate('input => input.multiple')
+                picker.set_input_files(refs[0])
+                expect(page.locator('#chat-attachments img')).to_have_attribute('alt', 'chair.png')
+                picker.set_input_files(refs[1])
+                expect(page.locator('#chat-attachments img')).to_have_attribute('alt', 'cloth.png')
+                send('Change the fabric color.')
+                url, body = inference_requests[-1]
+                assert url.endswith('/v1/images/edits') and body['model'] == 'klein'
+                assert isinstance(body['image'], str) and 'negative_prompt' not in body and 'strength' not in body
+                assert len(calls[-1]['input_images']) == 1
+                page.locator('#chat-model').select_option('qwen-image')
+                page.locator('#chat-settings-toggle').click()
+                expect(negative).to_have_value('Text to avoid with the previous model')
+                negative.fill('')
+                page.locator('#done-chat-settings').click()
+                evidence['checks'].append('Klein uses one replaceable reference. The direct edit omits strength and a negative prompt retained from another model.')
+
+                picker.set_input_files(refs[0])
+                expect(page.locator('#chat-attachments img')).to_have_count(1)
+                picker.set_input_files(refs[1])
+                labels = page.locator('#chat-attachments .picture-number')
+                expect(labels).to_have_text(['Picture 1', 'Picture 2'])
+                page.get_by_role('button', name='Move Picture 2 earlier').click()
+                expect(page.locator('#chat-attachments img').first).to_have_attribute('alt', 'cloth.png')
+                page.locator('#chat-settings-toggle').click()
+                options.locator('[name="enhance_prompt"]').check()
+                page.locator('#done-chat-settings').click()
+                before = len(calls)
+                send('Keep the colors of Picture 1 and follow the shape of Picture 2.')
+                enhancer, image = calls[before:]
+                inputs = image['input_images']
+                assert [(r['width'], r['height']) for r in inputs] == [(512, 256), (256, 512)]
+                assert [r['sha256'] for r in enhancer['prepared']['images']] == [r['sha256'] for r in inputs]
+                assert (image['width'], image['height']) == (256, 512)
+                evidence['checks'].append('Successive file picks preserve both references. Moving Picture 2 earlier changes enhancement and edit order. The output follows the requested picture.')
+
+                page.locator('#chat-new').click()
+                page.locator('#chat-task').select_option('chat')
+                page.locator('#chat-settings-toggle').click()
+                options.locator('[name="image_model"]').select_option('klein')
+                options.locator('[name="enhance_prompt"]').uncheck()
+                page.locator('#done-chat-settings').click()
+                picker.set_input_files(refs)
+                before = len(calls)
+                send('Edit just Picture 2 and make it blue.')
+                chooser, edit, reply = calls[before:]
+                assert [c['action'] for c in (chooser, edit, reply)] == ['text', 'image_edit', 'text']
+                assert [source['sha256'] for source in edit['input_images']] == [chooser['prepared']['images'][-1]['sha256']]
+                picker.set_input_files(refs)
+                before = len(calls)
+                page.locator('#chat-prompt').fill('Put the keyboard from image 1 into the mall in image 2.')
+                page.locator('#chat-send').click()
+                expect(page.locator('.job-error')).to_contain_text('Select a single picture to edit.', timeout=20000)
+                assert [c['action'] for c in calls[before:]] == ['text']
+                evidence['checks'].append('Klein Chat edits the chosen picture and stops before image inference when the request names two current references.')
+
+                page.locator('#chat-new').click()
+                page.locator('#chat-task').select_option('chat')
+                page.locator('#chat-settings-toggle').click()
+                options.locator('[name="image_model"]').select_option('qwen-image')
+                options.locator('[name="enhance_prompt"]').uncheck()
+                page.locator('#done-chat-settings').click()
+                picker.set_input_files(refs)
+                expect(labels).to_have_text(['Picture 1', 'Picture 2'])
+                page.locator('[data-remove-file="0"]').click()
+                expect(page.locator('#chat-attachments img')).to_have_count(1)
+                picker.set_input_files(refs[0])
+                expect(labels).to_have_text(['Picture 1', 'Picture 2'])
+                before = len(calls)
+                send('Mix these references in reverse order.')
+                edit = next(c for c in calls[before:] if c['action'] == 'image_edit')
+                assert [(r['width'], r['height']) for r in edit['input_images']] == [(256, 512), (512, 256)]
+                evidence['checks'].append('Chat exposes both attached references to its model and submits their tool-selected order to the edit API.')
+
+                picker.set_input_files(refs)
+                before = len(calls)
+                prompt = 'Put the keyboard from image 1 into the mall in image 2.'
+                send(prompt)
+                chooser, edit, reply = calls[before:]
+                assert edit['action'] == 'image_edit' and edit['prompt'] == prompt
+                assert [r['sha256'] for r in edit['input_images']] == [r['sha256'] for r in chooser['prepared']['images'][-2:]]
+                expect(page.locator('.message.assistant').last.locator('.artifact-reference-count')).to_contain_text('2 reference images')
+                evidence['checks'].append('A tool call selecting only the background still submits both current photos in attachment order with the original transfer request.')
+
+                # Reproduce a runtime-blocked Chat edit in a fresh conversation.
+                page.locator('#chat-new').click()
+                page.locator('#chat-task').select_option('chat')
+                page.locator('#chat-settings-toggle').click()
+                options.locator('[name="image_model"]').select_option('qwen-image')
+                options.locator('[name="enhance_prompt"]').uncheck()
+                page.locator('#done-chat-settings').click()
+                blocked_thread = page.evaluate("localStorage.getItem('lazyrig.chat')")
+                stable = {'openvino':'2026.4.1','openvino-genai':'2026.4.1.0','openvino-tokenizers':'2026.4.1.0'}
+                saved_status = service.runtime_updater.qwen_status
+                service.runtime_updater.qwen_status = lambda: runtime_update.qwen_profile_status(stable)
+                try:
+                    page.reload()
+                    expect(page.locator('#connection')).to_have_text('Server online')
+                    assert page.evaluate("state.qwen_runtime.installed['openvino-genai']") == '2026.4.1.0'
+                    picker.set_input_files(refs)
+                    expect(page.locator('#chat-qwen-runtime')).to_be_hidden()
+                    before = len(calls)
+                    page.locator('#chat-prompt').fill(scarf_prompt)
+                    page.locator('#chat-send').click()
+                    blocked = page.locator('.message.assistant').first
+                    expect(blocked.locator('.job-error')).to_contain_text(runtime_update.QWEN_MULTI_MINIMUM)
+                    expect(blocked.get_by_role('button', name='Open Update runtime')).to_be_visible()
+                    assert [req['action'] for req in calls[before:]] == ['text']
+                    blocked.get_by_role('button', name='Retry edit').click()
+                    expect(page.locator('#toast')).to_contain_text(runtime_update.QWEN_MULTI_MINIMUM)
+                    expect(page.locator('.message.user')).to_have_count(1)
+                    assert [req['action'] for req in calls[before:]] == ['text']
+                    source_hashes = [img['sha256'] for img in calls[-1]['prepared']['images']]
+                    assert len(set(source_hashes)) == 2
+
+                    # A typo is an ordinary turn. Its model history must explain the pending edit.
+                    page.locator('#chat-prompt').fill('rerty')
+                    page.locator('#chat-send').click()
+                    expect(page.locator('.message.assistant').last.locator('.message-body')).to_have_text(
+                        'Please clarify which request you meant.')
+                    assert [req['action'] for req in calls[before:]] == ['text', 'text']
+                    messages = inference_requests[-1][1]['messages']
+                    original_input = next(msg['content'] for msg in messages if msg['role'] == 'user'
+                                          and isinstance(msg['content'], list)
+                                          and any(part.get('text') == scarf_prompt for part in msg['content']))
+                    assert [part['image_url']['url'] for part in original_input if part['type'] == 'image_url'] == [
+                        'data:image/png;base64,' + base64.b64encode(ref['buffer']).decode() for ref in refs]
+                    assert any(msg['role'] == 'assistant' and 'runtime' in str(msg['content']).lower()
+                               for msg in messages)
+                    assert not any(msg.get('tool_calls') or msg['role'] == 'tool' for msg in messages)
+                finally:
+                    service.runtime_updater.qwen_status = saved_status
+
+                page.reload()
+                expect(page.locator('#connection')).to_have_text('Server online')
+                expect(blocked.get_by_role('button', name='Retry edit')).to_be_enabled()
+                assert page.evaluate("state.qwen_runtime.installed['openvino-genai']") == 'test'
+                assert [req['action'] for req in calls[before:]] == ['text', 'text']
+
+                page.locator('#chat-new').click()
+                expect(page.locator('.message.assistant')).to_have_count(0)
+                page.locator('#chat-prompt').fill(retry_prompt)
+                page.locator('#chat-send').click()
+                expect(page.locator('.message.assistant')).to_have_count(1)
+                expect(page.locator('#chat-stop')).to_be_hidden(timeout=20000)
+                assert [req['action'] for req in calls[before:]] == ['text', 'text', 'text']
+                assert scarf_prompt not in json.dumps(inference_requests[-1][1]['messages'])
+                assert not calls[-1]['prepared']['images']
+
+                page.locator('[data-thread="' + blocked_thread + '"]').click()
+                expect(blocked.get_by_role('button', name='Retry edit')).to_be_enabled()
+                resume_start = len(calls)
+                page.locator('#chat-prompt').fill(retry_prompt)
+                page.locator('#chat-send').click()
+                result = page.locator('.message.assistant figure img')
+                expect(result).to_have_count(1, timeout=20000)
+                expect(page.locator('#chat-stop')).to_be_hidden(timeout=20000)
+                expect(page.locator('.artifact-reference-count')).to_contain_text('2 reference images')
+                assert [req['action'] for req in calls[resume_start:]] == ['image_edit', 'text']
+                edit = calls[resume_start]
+                assert edit['prompt'] == scarf_prompt
+                assert [img['sha256'] for img in edit['input_images']] == source_hashes
+                page.reload()
+                expect(result).to_have_count(1)
+                expect(blocked.get_by_role('button', name='Retry edit')).to_have_count(0)
+                assert [req['action'] for req in calls[resume_start:]] == ['image_edit', 'text']
+                evidence['checks'].append('Chat retains the blocked scarf prompt and both ordered photos through a typo and reload. Only an explicit retry in its own thread runs the edit and its reply once.')
 
                 for prompt, expected in [('Repair tool name: draw a train.', ['text','text','image','text']), ('Two images: a train and a bridge.', ['text','image','image','text'])]:
                     page.locator('#chat-new').click(); page.locator('#chat-task').select_option('chat')

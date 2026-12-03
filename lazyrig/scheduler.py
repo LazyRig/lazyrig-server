@@ -33,6 +33,8 @@ def load_config(model):
               'plugin_config': model.get('plugin_config', {}),
               'placement': model.get('placement', {})}
     if pipeline == 'image':
+        if 'lora' in model:
+            result['lora'] = model['lora']
         scheduler = model.get('diffusion_scheduler', {})
         result.update(operation=model.get('_image_operation', 'generate'),
                       diffusion_scheduler={'type': scheduler.get('type', 'AUTO'), 'config': scheduler.get('config', {})})
@@ -244,10 +246,11 @@ class Scheduler:
         if reporting_error is not None:
             raise reporting_error
 
-    def reconfigure(self, candidate, emit):
+    def reconfigure(self, candidate, emit, *, previous_config=None):
         """Apply validated settings while idle, retaining compatible workers."""
         models = {m['id']: m for m in candidate['models']}
-        old_budgets = {d['id']: float(d['budget_gib']) for d in self._configured_devices(self.config)}
+        previous = self.config if previous_config is None else previous_config
+        old_budgets = {d['id']: float(d['budget_gib']) for d in self._configured_devices(previous)}
         new_budgets = {d['id']: float(d['budget_gib']) for d in self._configured_devices(candidate)}
         for mid, preferred in list(self.preferred.items()):
             desired = models.get(mid)
@@ -346,6 +349,7 @@ class Scheduler:
                 self.resident[mid] = (resolved, existing[1])
                 self.last_used[mid] = time.monotonic()
             return existing[1]
+        switch_operation = False
         if existing:
             if self.states.get(mid) == 'cleanup-failed':
                 reason = 'retrying failed cleanup'
@@ -354,8 +358,11 @@ class Scheduler:
             elif load_config(existing[0]) == load_config(model):
                 reason = 'worker process exited'
             else:
-                changed = sorted(k for k in load_config(model) if load_config(existing[0]).get(k) != load_config(model)[k])
-                reason = 'load-time settings changed: ' + ', '.join(changed)
+                old_config, new_config = load_config(existing[0]), load_config(model)
+                changed = sorted(k for k in old_config.keys() | new_config.keys() if old_config.get(k) != new_config.get(k))
+                switch_operation = changed == ['operation'] and existing[1].process.is_alive()
+                reason = (f"image pipeline switch: {old_config['operation']} to {new_config['operation']}"
+                          if switch_operation else 'load-time settings changed: ' + ', '.join(changed))
             self.unload(mid, emit, reason=reason)
         load_deadline = time.monotonic() + float(self.config.get('load_timeout_seconds', 600))
         candidates = [copy.deepcopy(model)] if '_placement' in model else placement.prepare(copy.deepcopy(model), self.config)
@@ -432,7 +439,14 @@ class Scheduler:
             target = self._target(resolved)
             with self.condition:
                 self.states[mid] = 'loading'
-            emit('loading', model=mid, device=target,
+            phase = {}
+            if resolved['pipeline'] == 'image':
+                operation = resolved.get('_image_operation', 'generate')
+                label = 'image generation' if operation == 'generate' else 'image editing'
+                message = (f'Switching {mid} to {label} on {target}' if switch_operation else
+                           f'Loading {mid} for {label} on {target}')
+                phase = {'image_operation': operation, 'message': message}
+            emit('loading', model=mid, device=target, **phase,
                  **({'mtp_device': mtp_device(resolved)} if mtp_enabled(resolved) else {}))
             report_attempt(index, resolved, 'loading')
             try:
@@ -490,7 +504,8 @@ class Scheduler:
                 self.last_used[mid] = time.monotonic()
                 if '_placement' in resolved:
                     self.preferred[mid] = copy.deepcopy(resolved)
-            report_attempt(index, resolved, 'succeeded')
+            sparse_kv = getattr(worker, 'worker_diagnostics', {}).get('sparse_kv_warning')
+            report_attempt(index, resolved, 'succeeded', **({'sparse_kv_warning': sparse_kv} if sparse_kv else {}))
             if '_placement' in resolved:
                 selected = resolved['_placement']
                 emit('placement_selected', model=mid, device=target, target=target,
@@ -498,7 +513,9 @@ class Scheduler:
                      notes=copy.deepcopy(selected.get('notes', [])),
                      placement=copy.deepcopy(selected),
                      preflight=copy.deepcopy(getattr(worker, 'placement_preflight', None)))
-            emit('loaded', model=mid, device=target, worker_pid=getattr(worker, 'worker_pid', None))
+            cache_settings = getattr(worker, 'scheduler_config', None)
+            emit('loaded', model=mid, device=target, worker_pid=getattr(worker, 'worker_pid', None),
+                 **({'scheduler_config': dict(cache_settings)} if cache_settings else {}))
             return worker
         raise ValueError(f'No valid placement is available for {mid}')
 
@@ -534,6 +551,7 @@ class Scheduler:
                     'workers': [{'model': mid, 'device': self._target(m), 'devices': sorted(placement.devices(m)),
                                  **({'mtp_device': mtp_device(m)} if mtp_enabled(m) else {}),
                                  'placement': copy.deepcopy(m.get('_placement', {})),
+                                 **({'scheduler_config': dict(worker.scheduler_config)} if getattr(worker, 'scheduler_config', None) else {}),
                                  'pid': getattr(worker, 'worker_pid', None),
                                  'operation': m.get('_image_operation', 'generate') if m['pipeline'] == 'image' else 'text'}
                                 for mid, (m, worker) in self.resident.items()],

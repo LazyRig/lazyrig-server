@@ -15,11 +15,9 @@ from test_core import wait_job
 from test_handoff import FixtureWorkers, qwen_call
 from support import DEFAULT
 from lazyrig.config import validate
-from lazyrig.context import TokenizerService
 from lazyrig.mtp import configure_generation, ensure_export, model_capabilities
 from lazyrig.runtime_settings import pipeline_properties
-from lazyrig.vision import ImageStore, check_content, fetch_image
-from lazyrig.worker import _child
+from lazyrig.vision import ImageStore, fetch_image
 
 
 def image_url(color='red', size=(32, 20)):
@@ -109,7 +107,7 @@ class VisionHTTPTests(unittest.TestCase):
         self.assertIn('lazyrig-input:',history[0]['content'][1]['image_url']['url'])
         self.assertNotIn('base64',json.dumps(job))
         self.assertEqual(self.json(receipt['result_url']),result)
-        plain=self.json('/v1/chat/completions',self.body(messages=[{'role':'user','content':'Hello'}]))
+        self.json('/v1/chat/completions', self.body(messages=[{'role':'user','content':'Hello'}]))
         self.assertEqual(self.workers.calls[-1]['prepared']['images'],[])
         with self.request('/v1/chat/completions',self.body(stream=True)) as response:
             raw=response.read().decode()
@@ -168,6 +166,16 @@ class ImageIngestionTests(unittest.TestCase):
             self.assertEqual(len(list(Path(directory,'inputs').glob('*.png'))),1)
             self.assertTrue(messages[0]['content'][1]['image_url']['url'].startswith('data:'))
 
+    def test_input_publication_failure_cleans_temp_and_allows_retry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = ImageStore(directory)
+            data = store.read_source(image_url())
+            with patch.object(Path, 'replace', side_effect=OSError('disk full')):
+                with self.assertRaisesRegex(OSError, 'disk full'):
+                    store.save(data, 'auto')
+            self.assertEqual(list(store.directory.iterdir()), [])
+            self.assertEqual(store.describe(store.save(data, 'auto'))['width'], 32)
+
     def test_url_redirects_cannot_reach_private_addresses(self):
         class Response:
             status=302
@@ -211,14 +219,73 @@ class MTPHTTPTests(unittest.TestCase):
         self.assertEqual(error.exception.code,400)
 
     def test_mtp_conflicts_and_missing_head_fail_explicitly(self):
-        for extra in [{'generation':{'temperature':.7}},{'scheduler_config':{'enable_prefix_caching':True}},
-                      {'mtp':{'enabled':True,'num_assistant_tokens':0}},{'mtp':{'enabled':'true'}}]:
+        for extra in [{'generation':{'temperature':.7}},
+                      {'mtp':{'enabled':True,'num_assistant_tokens':0}},{'mtp':{'enabled':'true'}},
+                      {'mtp':{'enabled':True,'pause_prefix_caching':'true'}}]:
             with self.subTest(extra=extra),self.assertRaises(urllib.error.HTTPError):
                 self.request('/api/settings',{'model':'qwen-chat','mtp':{'enabled':True},**extra})
         with self.assertRaisesRegex(ValueError,'openvino_mtp_model'):
             ensure_export({'path':'nonexistent','mtp':{'enabled':True}})
         with self.assertRaises(urllib.error.HTTPError):
             self.request('/v1/chat/completions',{'model':'qwen-chat','messages':[{'role':'user','content':'Hi'}],'num_assistant_tokens':2})
+
+    def test_mtp_sparse_conflict_is_atomic_and_older_models_can_be_repaired(self):
+        from test_server_contract import fixture_export
+        export = Path(self.temp.name) / 'mtp-export'
+        fixture_export(export)
+        for suffix in ('xml', 'bin'):
+            (export / ('openvino_mtp_model.' + suffix)).write_bytes(b'fixture')
+        xattention = {'use_sparse_attention': True, 'sparse_attention_config': {'mode': 'XATTENTION'}}
+        trishape = {**xattention, 'sparse_attention_config': {'mode': 'TRISHAPE'}}
+        options = {'scheduler_config': xattention, 'mtp': {'enabled': True},
+                   'generation': {'temperature': 0}}
+        self.json('/api/settings', {'model': 'qwen-chat', 'path': str(export), 'scheduler_config': xattention})
+        previous = self.service.settings_path.read_bytes()
+        for path, body in [('/api/settings', {'model': 'qwen-chat'}),
+                           ('/api/models', {'id': 'other', 'path': str(export), 'device': 'TEST.GPU'})]:
+            with self.subTest(path=path), self.assertRaises(urllib.error.HTTPError) as err:
+                self.request(path, {**body, **options})
+            self.assertEqual(err.exception.code, 400)
+            self.assertIn('xattention_block_size', err.exception.read().decode())
+            self.assertEqual(previous, self.service.settings_path.read_bytes())
+        # A registry created by an earlier version must still open for editing.
+        old = self.service.config['models'][0]
+        old.update(copy.deepcopy(options))
+        validate(self.service.config)
+        with self.assertRaisesRegex(ValueError, 'MTP with XAttention'):
+            ensure_export(old)
+        self.json('/api/settings', {'model': 'qwen-chat', 'scheduler_config': trishape})
+        self.assertTrue(self.service.model('qwen-chat')['mtp']['enabled'])
+
+    def test_saved_prefix_reuse_survives_mtp_and_runtime_uses_the_effective_value(self):
+        try:
+            import openvino_genai as genai
+        except ImportError:
+            self.skipTest('Optional native OpenVINO runtime')
+        export = Path(self.temp.name) / 'mtp'
+        export.mkdir()
+        for suffix in ('xml', 'bin'):
+            (export / ('openvino_mtp_model.' + suffix)).write_bytes(b'fixture')
+        self.service.config['models'][0]['path'] = str(export)
+        settings = {'enable_prefix_caching': True, 'use_sparse_attention': True,
+                    'sparse_attention_config': {'mode': 'TRISHAPE'}}
+        self.json('/api/settings', {'model': 'qwen-chat', 'scheduler_config': settings,
+                                    'mtp': {'enabled': True, 'pause_prefix_caching': True},
+                                    'generation': {'temperature': 0}})
+        model = self.service.model('qwen-chat')
+        self.assertEqual(model['scheduler_config'], settings)
+        self.assertTrue(json.loads(self.service.settings_path.read_text())['models'][0]['scheduler_config']['enable_prefix_caching'])
+        with patch.object(genai, 'draft_model', return_value=object()):
+            native = pipeline_properties(genai, model)['scheduler_config']
+        from lazyrig.mtp import supports_prefix_caching
+        self.assertEqual(native.enable_prefix_caching, supports_prefix_caching(genai))
+        self.json('/api/settings', {'model': 'qwen-chat', 'mtp': {'enabled': True}})
+        self.assertEqual(self.service.model('qwen-chat')['scheduler_config'], settings)
+        self.assertEqual(native.sparse_attention_config.mode, genai.SparseAttentionMode.TRISHAPE)
+        self.json('/api/settings', {'model': 'qwen-chat', 'mtp': {'enabled': False}})
+        model = self.service.model('qwen-chat')
+        self.assertEqual(model['scheduler_config'], settings)
+        self.assertTrue(pipeline_properties(genai, model)['scheduler_config'].enable_prefix_caching)
 
     def test_native_mtp_constructor_and_generation_contract(self):
         try:import openvino_genai as genai

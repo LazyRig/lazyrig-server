@@ -1,4 +1,5 @@
 import argparse
+import errno
 import io
 import os
 import sys
@@ -18,18 +19,24 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 from .config import load, restore_settings, normalize_origin
 from .service import Service, TERMINAL
+from .storage_lock import DataDirectoryInUse
+from .runtime_update import QwenRuntimeRequired
 from . import compat
 from .catalog import browse, inspect_export
 from .mtp import model_capabilities
-from . import __version__
+from . import __build__, __version__
 from .image_edit import parse_multipart
 from .idempotency import IdempotencyConflict
 from .prompt_enhancement import PROMPT_DIRECTORY, PROMPT_ROUTES
 from .http_transport import BoundedHTTPServer, DeadlineReader, ReceiveTimeout
 from .admission import AdmissionError
 from .deadlines import RequestDeadline
+from .mcp_host import MCPHostError
+from .mcp_bundle import MAX_UPLOAD_BYTES
 
 WEB = Path(__file__).parent / "web"
+DASHBOARD_ASSETS = {"/", "/app.js", "/imports.js", "/style.css", "/ui.js", "/redesign.css", "/favicon.svg",
+                    "/help.js", "/chat.js", "/client.js", "/image-preview.js", "/mcp.js"}
 DEVTOOLS_DISCOVERY_PATH = "/.well-known/appspecific/com.chrome.devtools.json"
 
 def inference_path(path):
@@ -183,7 +190,6 @@ def handler(service):
             if (self.server.server_address[0] != "0.0.0.0" and parsed.hostname not in {"localhost", "127.0.0.1", "::1"}
                     and not (canonical_host and host.lower() == canonical_host)):
                 self.reject_connection("Host rejected. Use localhost/127.0.0.1, or select listen address 0.0.0.0 and restart for network access.")
-            origin = self.headers.get("Origin")
             if not self.origin_allowed():
                 self.reject_connection("CORS origin rejected. Add this frontend origin under API & server, or select 'Any frontend with API key' for inference clients. "
                                        "Origin null comes from a local file or sandboxed page.")
@@ -198,7 +204,7 @@ def handler(service):
 
         def authorized(self):
             path = urlparse(self.path).path
-            if path in {"/", "/app.js", "/style.css", "/ui.js", "/redesign.css", "/favicon.svg", "/help.js", "/chat.js", "/client.js", "/api/health"}:
+            if path in DASHBOARD_ASSETS or path == "/api/health":
                 return True
             key = service.config.get("api_key", "")
             authorization = self.headers.get("Authorization", "")
@@ -249,6 +255,8 @@ def handler(service):
                 # corrupts the connection, including when error delivery fails.
                 self.close_connection = True
                 return
+            if code >= 400 and getattr(self, "post_body_pending", False):
+                self.close_connection = True
             data = json.dumps(value, ensure_ascii=False, allow_nan=False).encode()
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -297,11 +305,24 @@ def handler(service):
                 url = urlparse(self.path)
                 path = url.path
                 if path == "/api/state":
-                    self.reply(service.state(summary=parse_qs(url.query).get("summary") == ["1"]))
+                    summary = parse_qs(url.query).get("summary")
+                    dashboard = summary == ["dashboard"]
+                    self.reply(service.state(summary=dashboard or summary == ["1"],
+                                             include_sessions=not dashboard, compact_imports=dashboard))
+                elif path == "/api/server/chat-tool-limits":
+                    self.reply({"chat_tool_limits": service.chat_tool_limits()})
+                elif path == "/api/mcp":
+                    self.reply(service.mcp.snapshot())
+                elif path == "/api/mcp/tools":
+                    query = parse_qs(url.query, keep_blank_values=True)
+                    ids = [v for v in query["servers"][0].split(",") if v] if "servers" in query else None
+                    self.reply(service.mcp.tools(ids))
+                elif match := re.fullmatch(r"/api/mcp/calls/([a-f0-9]{32})", path):
+                    self.reply(service.mcp.call(match[1]))
                 elif path == "/api/runtime/update":
                     self.reply(service.runtime_updater.snapshot())
                 elif path == "/api/health":
-                    self.reply({"ok": True, "mode": service.config["mode"], "version": __version__, "pid": os.getpid(),
+                    self.reply({"ok": True, "mode": service.config["mode"], "version": __version__, "build": __build__, "pid": os.getpid(),
                                 "features": {"chat_job_idempotency": True, "image_job_idempotency": True, "image_result_ready": True,
                                              "predictable_image_urls": True, "client_disconnect_cancellation": True},
                                 "links": {"artifacts": "/api/artifacts", "image_jobs": "/api/image/jobs"}})
@@ -328,11 +349,15 @@ def handler(service):
                         "device": m["device"], "pipeline": m["pipeline"], **model_capabilities(m)} for m in service.config["models"] if m.get("enabled", True)]})
                 elif path == "/api/folders":
                     query = parse_qs(url.query)
-                    self.reply(browse(query.get("path", [None])[0]))
+                    self.reply(browse(query.get("path", [None])[0], lora_files=query.get("kind") == ["lora"]))
                 elif path == "/api/downloads":
                     self.reply({"downloads": service.downloads.snapshot()})
+                elif path == "/api/downloads/history":
+                    self.reply(service.downloads.history(parse_qs(url.query).get("before", [None])[0]))
+                elif match := re.fullmatch(r"/api/downloads/([a-f0-9]{32})/log", path):
+                    self.reply(service.downloads.log_tail(match[1]))
                 elif match := re.fullmatch(r"/api/sessions/([a-f0-9]{32})", path):
-                    self.reply({"messages": service.store.messages(match[1])})
+                    self.reply({"messages": service.store.messages(match[1], include_artifact_models=True)})
                 elif match := re.fullmatch(r"/api/jobs/([a-f0-9]{32})", path):
                     self.reply(service.job(match[1]))
                 elif match := re.fullmatch(r"/api/jobs/([a-f0-9]{32})/result", path):
@@ -394,12 +419,14 @@ def handler(service):
                     self.send_file(service.store.directory / "artifacts" / Path(path).name)
                 elif path in PROMPT_ROUTES:
                     self.send_file(PROMPT_DIRECTORY / PROMPT_ROUTES[path])
-                elif path in {"/", "/app.js", "/style.css", "/ui.js", "/redesign.css", "/favicon.svg", "/help.js", "/chat.js", "/client.js"}:
+                elif path in DASHBOARD_ASSETS:
                     self.send_file(WEB / ("index.html" if path == "/" else path[1:]))
                 else:
                     self.reply({"error": "Not found"}, 404)
             except (ConnectionError, ssl.SSLEOFError):
                 raise
+            except MCPHostError as exc:
+                self.reply({"error": {"message": str(exc), "type": "mcp_error", "code": exc.code}}, exc.status)
             except AdmissionError as exc:
                 self.reply({"error": {"message": str(exc), "type": exc.error_type, "code": exc.code},
                             "x_retryable": exc.retryable}, exc.status, retry_after=exc.retry_after)
@@ -410,8 +437,30 @@ def handler(service):
             except Exception as exc:
                 self.reply({"error": str(exc)}, 500)
 
+        def finish_rejected_post(self):
+            # Closing with an upload in flight can discard the HTTP error on Windows.
+            # Send the reply first, then give the peer a bounded chance to finish.
+            try:
+                self.wfile.flush()
+                if not isinstance(self.connection, ssl.SSLSocket):
+                    self.connection.shutdown(socket.SHUT_WR)
+                deadline = time.monotonic() + min(.25, self._deadline_reader.timeout)
+                remaining = 64 * 1024
+                while remaining:
+                    timeout = deadline - time.monotonic()
+                    if timeout <= 0:
+                        break
+                    self.connection.settimeout(timeout)
+                    data = self.connection.recv(min(8192, remaining))
+                    if not data:
+                        break
+                    remaining -= len(data)
+            except OSError:
+                pass  # The peer closed or the drain deadline expired.
+
         def do_POST(self):
             runtime_request = False
+            self.post_body_pending = True
             try:
                 self.valid_host()
                 if not self.authorized():
@@ -435,16 +484,19 @@ def handler(service):
                         runtime_request = True
                 content_type = self.headers.get('Content-Type', '')
                 media_type = content_type.split(';', 1)[0].strip().lower()
+                bundle_upload = path == '/api/mcp/bundles/inspect' and media_type in {'application/octet-stream', 'application/zip', 'application/x-mcpb'}
                 multipart = media_type == 'multipart/form-data' and path in {'/v1/images/edits', '/api/image/edits'}
-                if media_type != 'application/json' and not multipart:
+                if media_type != 'application/json' and not multipart and not bundle_upload:
                     self.close_connection = True
                     raise ValueError('Use application/json, or multipart/form-data for image edits')
                 length = int(self.headers.get("Content-Length", "0"))
                 if self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Content-Length", [])) != 1:
                     self.close_connection = True
                     raise ValueError("Send one Content-Length header; transfer encoding is not supported")
-                if not 0 < length <= 32 * 1024 * 1024:
+                if not 0 < length <= (MAX_UPLOAD_BYTES if bundle_upload else 32 * 1024 * 1024):
                     self.close_connection = True
+                    if bundle_upload:
+                        raise MCPHostError("MCP bundle upload must be 1 byte–64 MiB", "bundle_upload_limit", 413)
                     raise ValueError("Request body must be 1 byte–32 MiB")
                 def invalid_constant(value):
                     raise ValueError("Non-finite JSON numbers are not allowed")
@@ -454,13 +506,44 @@ def handler(service):
                 if len(payload) != length:
                     self.close_connection = True
                     raise ValueError("Request body ended before Content-Length bytes were received")
+                self.post_body_pending = False
+                if bundle_upload:
+                    query = parse_qs(urlparse(self.path).query, keep_blank_values=True)
+                    self.reply(service.mcp.inspect_bundle(payload, query.get('filename', ['bundle.mcpb'])[0]))
+                    return
                 body = parse_multipart(content_type, payload) if multipart else json.loads(payload, parse_constant=invalid_constant)
                 if not isinstance(body, dict):
                     raise ValueError("JSON body must be an object")
-                if path == "/api/runtime/check":
-                    self.reply(service.runtime_updater.check(), 202)
+                if path == "/api/mcp/bundles/install":
+                    self.reply(service.mcp.install_bundle(body))
+                elif match := re.fullmatch(r"/api/mcp/bundles/([a-f0-9]{32})/discard", path):
+                    self.reply(service.mcp.discard_bundle(match[1]))
+                elif path == "/api/mcp/servers":
+                    self.reply(service.mcp.save_server(body))
+                elif match := re.fullmatch(r"/api/mcp/servers/([a-f0-9]{32})/(connect|disconnect|remove)", path):
+                    operation = getattr(service.mcp, match[2])
+                    self.reply(operation(match[1]), 200 if match[2] == "remove" else 202)
+                elif path == "/api/mcp/calls":
+                    receipt = service.mcp.submit_call(body)
+                    self.reply(receipt, 200 if receipt["status"] in TERMINAL else 202)
+                elif match := re.fullmatch(r"/api/mcp/calls/([a-f0-9]{32})/cancel", path):
+                    self.reply(service.mcp.cancel_call(match[1]))
+                elif path == "/api/runtime/check":
+                    if 'allow_nightly' in body and body['allow_nightly'] is None:
+                        raise ValueError('allow_nightly must be a boolean')
+                    self.reply(service.runtime_updater.check(body.get('allow_nightly')), 202)
+                elif path == '/api/runtime/qwen/prepare':
+                    # Early v0.42 dashboards used this endpoint to install a second runtime.
+                    # Return the required main-server update to those clients without installing.
+                    status = service.runtime_updater.qwen_status()
+                    if not status['ready']:
+                        raise QwenRuntimeRequired(status['message'])
+                    self.reply(service.runtime_updater.snapshot())
                 elif path == "/api/runtime/update":
-                    receipt = service.runtime_updater.apply(body.get("check_id"))
+                    if 'target' in body and not isinstance(body['target'], str):
+                        raise ValueError('target must be a runtime version string')
+                    receipt = service.runtime_updater.apply(body.get("check_id"), body.get("target"),
+                                                           revert=body.get("revert", False))
                     try:
                         self.reply(receipt, 202)
                     finally:
@@ -513,9 +596,14 @@ def handler(service):
                     self.reply({"error": "Not found"}, 404)
             except (ConnectionError, ssl.SSLEOFError):
                 raise
+            except MCPHostError as exc:
+                self.reply({"error": {"message": str(exc), "type": "mcp_error", "code": exc.code}}, exc.status)
             except AdmissionError as exc:
                 self.reply({"error": {"message": str(exc), "type": exc.error_type, "code": exc.code},
                             "x_retryable": exc.retryable}, exc.status, retry_after=exc.retry_after)
+            except QwenRuntimeRequired as exc:
+                self.reply({"error": {"message": str(exc), "type": "runtime_required", "code": exc.code},
+                            "x_retryable": False}, 412)
             except RequestDeadline as exc:
                 self.reply({"error": {"message": str(exc), "type": "request_timeout", "code": exc.code},
                             "x_retryable": exc.retryable}, exc.status)
@@ -537,6 +625,8 @@ def handler(service):
                 if runtime_request:
                     with service.lock:
                         service.runtime_requests -= 1
+                if self.post_body_pending and self.close_connection and self.response_started:
+                    self.finish_rejected_post()
 
         def wants_async(self):
             return "respond-async" in {p.strip().lower() for p in self.headers.get("Prefer", "").split(",")}
@@ -546,21 +636,56 @@ def main():
     from .terminal import configure_logging, LOGGER
     configure_logging()
     LOGGER.info('Startup: checking the runtime environment lock...')
-    from .runtime_update import environment_lock, managed_environment
+    from .runtime_update import RuntimeEnvironmentInUse, environment_lock, managed_environment
     # Hold a shared environment lock until all native runtime objects are gone.
-    with environment_lock() if managed_environment() else nullcontext():
-        run_server()
+    try:
+        with environment_lock() if managed_environment() else nullcontext():
+            run_server()
+    except RuntimeEnvironmentInUse:
+        print("Another LazyRig instance or runtime update is using this installation. "
+              "Use the existing dashboard, or stop the other instance or update before retrying.", file=sys.stderr)
+        raise SystemExit(73) from None
+
+
+def open_dashboard(url):
+    import webbrowser
+    from .terminal import LOGGER
+    try:
+        if webbrowser.open_new_tab(url):
+            return
+    except (OSError, webbrowser.Error) as exc:
+        LOGGER.warning('Could not open the default browser: %s', exc)
+    LOGGER.info('Open the LazyRig dashboard at %s', url)
+
+
+def startup_port_in_use(exc, host, port):
+    if exc.errno in {errno.EADDRINUSE, 10048} or getattr(exc, 'winerror', None) == 10048:
+        return True
+    # Windows can also report access denied for an occupied port. Verify a
+    # listener before labelling this as a conflict; excluded ports can give
+    # the same error.
+    if getattr(exc, 'winerror', None) != 10013:
+        return False
+    address = '127.0.0.1' if host in {'0.0.0.0', 'localhost'} else host
+    try:
+        with socket.create_connection((address, port), timeout=.4):
+            return True
+    except OSError:
+        return False
 
 
 def run_server():
     from .terminal import configure_logging
     configure_logging()
     from .terminal import LOGGER
-    LOGGER.info('Startup: reading configuration...')
+    LOGGER.info('LazyRig v%s build %s. Reading configuration...', __version__, __build__)
     parser = argparse.ArgumentParser(description="LazyRig local multimodal server")
     parser.add_argument("--config", help="JSON configuration (default: OpenVINO, empty registry)")
     parser.add_argument("--data-dir", help="Directory for conversations and outputs")
     parser.add_argument("--port", type=int)
+    parser.add_argument("--open-browser", action="store_true", help="Open the dashboard in the default browser after startup")
+    parser.add_argument("--no-browser", "--no-open-browser", action="store_false", dest="open_browser",
+                        help="Start the server without opening the dashboard")
     parser.add_argument("--host", choices=["127.0.0.1", "0.0.0.0", "localhost"])
     parser.add_argument("--tls-cert", help="PEM certificate trusted by the frontend browser")
     parser.add_argument("--tls-key", help="PEM private key for the HTTPS certificate")
@@ -571,7 +696,7 @@ def run_server():
     if args.mode and config["mode"] != args.mode:
         parser.error(f"Configuration uses {config['mode']}; this launcher requires {args.mode}.")
     config = restore_settings(config)
-    if args.port:
+    if args.port is not None:
         config["port"] = args.port
     if args.host:
         config["host"] = args.host
@@ -591,17 +716,30 @@ def run_server():
         server = BoundedHTTPServer((config.get("host", "127.0.0.1"), config.get("port", 8765)), handler(None),
                                    max_connections=config["max_connections"], http_timeout=config["http_timeout_seconds"], tls=tls)
     except OSError as exc:
-        parser.exit(1, f"Cannot open port {config.get('port', 8765)}: {exc}\nClose the old server window, then run start-server.bat again, or use --port 8766 with a different --data-dir.\n")
+        port = config.get('port', 8765)
+        if startup_port_in_use(exc, config.get('host', '127.0.0.1'), port):
+            parser.exit(73, f"Port {port} is already in use by another LazyRig instance or app.\n"
+                        "Use the existing dashboard if LazyRig is running, or free the port and try again.\n")
+        parser.exit(1, f"Cannot open port {port}: {exc}\n")
     try:
         service = Service(config, restore=False)
         service.runtime_updater.shutdown = server.shutdown
         service.runtime_updater.restart = [sys.executable, '-m', 'lazyrig', *sys.argv[1:]]
+        if args.open_browser:
+            # The original dashboard tab reconnects after a runtime update.
+            service.runtime_updater.restart.append('--no-browser')
         service.runtime_updater.cwd = os.getcwd()
         server.RequestHandlerClass = handler(service)
+    except DataDirectoryInUse:
+        server.server_close()
+        parser.exit(73, "Another LazyRig instance is already using this data folder.\n"
+                    "Stop that instance or choose a separate --data-dir.\n")
     except BaseException:
         server.server_close()
         raise
-    print(f"LazyRig {config['mode']} mode: {'https' if tls else 'http'}://127.0.0.1:{server.server_port}", flush=True)
+    browser_host = 'localhost' if config.get('host') == 'localhost' else '127.0.0.1'
+    dashboard_url = f"{'https' if tls else 'http'}://{browser_host}:{server.server_port}/"
+    print(f"LazyRig {config['mode']} mode: {dashboard_url}", flush=True)
     stopping = threading.Event()
     def stop(signum, frame):
         if stopping.is_set():
@@ -612,6 +750,10 @@ def run_server():
         threading.Thread(target=server.shutdown, name="lazyrig-shutdown", daemon=True).start()
     previous_term = signal.signal(signal.SIGTERM, stop)
     try:
+        if args.open_browser:
+            # The listener is bound and the live request handler is installed.
+            # Some browsers block their caller while opening the first tab.
+            threading.Thread(target=open_dashboard, args=(dashboard_url,), name='lazyrig-browser', daemon=True).start()
         server.serve_forever()
     except KeyboardInterrupt:
         pass

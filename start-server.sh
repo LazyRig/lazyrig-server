@@ -6,4 +6,5 @@ if [ ! -x .venv/bin/python ]; then
   exit 1
 fi
 printf 'Starting LazyRig Server...\n'
-exec .venv/bin/python -u -m lazyrig --mode openvino "$@"
+.venv/bin/python -m lazyrig.mcp_runtime || printf 'Continuing with limited dashboard features.\n' >&2
+exec .venv/bin/python -u -m lazyrig --mode openvino --open-browser "$@"

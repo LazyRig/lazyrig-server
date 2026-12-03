@@ -1,5 +1,12 @@
 # LazyRig API
 
+v0.42 includes an **MCP client for external tools in Chat**. Configure external tool
+servers and select them for a conversation using [MCP connections](MCP.md).
+MCP administration and tool execution require the owner credential when
+authentication is enabled; the inference-only key cannot use `/api/mcp/*`.
+The OpenAI-compatible inference API continues to return external tool calls to
+the requesting client. LazyRig does not expose an MCP server endpoint.
+
 Base URL: `http://127.0.0.1:8765`. JSON request bodies use `Content-Type: application/json`. If authentication is configured, send `Authorization: Bearer YOUR_KEY` for every API and artifact request except `/api/health`. The owner `api_key` permits administration and inference. An optional `inference_api_key` permits inference and its recovery routes only; see **Credentials and readiness** below. Configured browser origins receive CORS headers.
 
 ## Credentials and readiness
@@ -100,7 +107,8 @@ Supported fields: `model`, `messages`, `stream`, `stream_options.include_usage`,
 Text sampling values must be finite JSON numbers, not strings or Booleans: temperature 0–2, top-p `(0, 1]`, integer top-k 0–1,000,000, min-p 0–1, presence/frequency penalties -2–2, and positive repetition penalty. Top-k 0 and min-p 0 disable their filters. Explicit zeros are preserved. Saved `generation` settings use the same validation; omitted settings inherit the model/runtime, except temperature defaults to 0.7 (0 for MTP). MTP currently requires greedy temperature 0. The console provides explicit [Qwen3.8 presets](MODEL-SETTINGS.md#text-sampling-and-qwen38-presets); clients switching thinking mode must also choose their intended sampling values.
 
 Output allowance precedence is `max_completion_tokens`, then `max_tokens`, then
-the model's saved `generation.max_tokens`, then 8,192 tokens. The client may
+the model's saved `generation.max_tokens`, then half the configured context window
+rounded down and capped at 8,192 tokens. The client may
 choose a different allowance on every request without reloading a compatible
 worker. Input plus the requested allowance must fit the configured context;
 Automatic context compaction may summarize eligible older exchanges to make room. It never silently reduces the client's output allowance; protected input that still cannot fit is rejected. Send `auto_compact: false` to preserve the exact prompt.
@@ -164,7 +172,7 @@ This is one message within the complete `messages` array. The server preserves i
 
 ### MTP request settings
 
-When model settings enable a bundled MTP head, `num_assistant_tokens` optionally overrides its saved draft-token count (integer 1–64). The default is 2 unless changed in model settings. Temperature must be 0; omitting it uses the model's saved greedy default. Prefix caching is disabled when loading an MTP worker. Requests cannot activate MTP on a worker loaded without it. `max_tokens` still controls the generated output budget; the draft count is not extra output allowance. See [MODEL-SETTINGS.md](MODEL-SETTINGS.md) for setup and export requirements.
+When model settings enable a bundled MTP head, `num_assistant_tokens` optionally overrides its saved draft-token count (integer 1–64). The default is 2 unless changed in model settings. Temperature must be 0; omitting it uses the model's saved greedy default. LazyRig enables prefix reuse by default on paged-attention workers. GenAI builds with synchronized MTP caches apply the model’s saved preference during greedy MTP decoding. Older builds pause reuse while MTP is active. Requests cannot activate MTP on a worker loaded without it. `max_tokens` still controls the generated output budget; the draft count is not extra output allowance. See [MODEL-SETTINGS.md](MODEL-SETTINGS.md) for setup and export requirements.
 
 The bundled head's device is configured through `POST /api/settings`, for example `"mtp": {"enabled": true, "num_assistant_tokens": 2, "device": "CPU"}`. Use a configured physical CPU/GPU ID; omit `device` or use an empty string to follow the main model's resolved target. This is a load-time setting: changing it reloads the worker. A request-level draft-token override does not change device placement or require reloading. Active worker state includes `mtp_device` alongside the main `device`.
 
@@ -187,11 +195,15 @@ The same options work with synchronous chat, SSE, asynchronous chat jobs, and `P
 - `chat_template_kwargs`: a JSON object or null, merged over the model's saved **Chat template settings**. Values go into the original HF Jinja template before OpenVINO tokenization. `enable_thinking`, `preserve_thinking` and `add_vision_id`, when supplied, must be booleans. Additional JSON variables are passed through; they affect output only if the template uses them. Controlled fields `messages`, `tools`, `add_generation_prompt`, `chat_template`, `bos_token`, `eos_token` and `pad_token` cannot be overridden here.
 - `reasoning_effort`: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `default` or null. A positive top-level effort overrides an effort inside `chat_template_kwargs`, and enables thinking unless these request kwargs explicitly set it false. `none` disables thinking even when the kwargs say true. Omission/null/`default` leaves the kwargs or saved model defaults in effect. This controls the prompt template; it is not a separate OpenVINO reasoning-budget parameter. Templates that do not implement these variables cannot gain reasoning behavior from them.
 - The Qwen3.8 template's declared effort levels are `low`, `medium`, and `xhigh`. For that template, `minimal` maps to `low` and `high` maps to `xhigh`. Other templates retain the supplied level. `x_template_context` reports the merged, normalized variables; `x_template_notes` describes mappings. Template-internal defaults remain internal when no override is supplied.
-- `timings_per_token`: boolean, default false. True includes a `timings` object on generated SSE text updates and completed JSON/saved results, with `prompt_n`, `predicted_n`, `prompt_ms`, `predicted_ms`, `prompt_per_token_ms`, `predicted_per_token_ms`, `prompt_per_second` and `predicted_per_second`. Measurements may be null until enough tokens exist. SSE output may batch tokens; this flag does not force one event per token.
+- `timings_per_token` defaults to false. Set it to true to receive a `timings` object on generated SSE text updates and completed JSON/saved results, with `prompt_n`, `predicted_n`, `prompt_ms`, `predicted_ms`, `prompt_per_token_ms`, `predicted_per_token_ms`, `prompt_per_second` and `predicted_per_second`. For a live decode-speed display, use `timings.predicted_per_second` when available. One SSE update can carry several generated tokens, especially with MTP. The rate is null until a decode interval can be measured.
 
 Live timings use the worker's monotonic clock around `generate()`. **`prompt_ms` measures time to the first token callback, not isolated prompt/prefill compute time.** Consequently its per-token/rate values are estimates based on that interval. Decode timing runs from the first callback until the update/end; the rate excludes the first callback's token batch (`x_decode_tokens`). These timings include worker callback/IPC overhead, exclude queueing, model load/compile, server-side template preparation/tokenization, image generation and model switching, and describe the current text pass only. `x_source`, `x_scope` and `x_prompt_ms_basis` label this meaning.
 
-At completion, available native OpenVINO metrics are attached separately under `timings.x_openvino_metrics`: `ttft_ms`, `tpot_ms`, `tokens_per_second`, `generate_ms`. Missing or non-finite native measurements are omitted. `x_timing_passes` retains initial, retry and continuation timing records; `usage` still totals tokens across all completed text passes. A new pass resets the live timer.
+At completion, `usage.prompt_tokens` includes the full input. When the installed GenAI runtime supplies its per-request prefix-cache counter, `usage.prompt_tokens_details.cached_tokens` reports how many of those tokens were reused. A measured miss is `0`. An absent field means the count is unknown. This works with timings turned off and in the final SSE usage chunk when `stream_options.include_usage` is true. For a request with multiple counted text passes, the server reports their summed cache hits only when every pass supplied a count. [OpenVINO GenAI performance metrics](https://openvinotoolkit.github.io/openvino.genai/docs/guides/performance-metrics/)
+
+`timings.prompt_n` also includes the full input to its pass. `x_prompt_rate_tokens` gives the numerator used for `prompt_per_second` and `prompt_per_token_ms`. Before cache data is available, `x_prompt_rate_basis` is `total_prompt_tokens`. Once the worker receives a valid cache count, the final numerator is the input minus the reused tokens and the basis is `uncached_prompt_tokens`. Both rates use the same worker time to first token.
+
+The terminal and dashboard use `timings.predicted_per_second` for both live and completed decode speed. OpenVINO’s own measurements appear under `timings.x_openvino_metrics`, including `ttft_ms`, `tpot_ms`, `tokens_per_second` and `generate_ms`. `x_timing_passes` retains timing records for the initial response, retries and continuations.
 
 Overrides never modify the registered model or force a reload merely because a template flag changes. They survive image handoffs. The existing bounded retry for an incomplete image tool response temporarily disables thinking for that retry; the final continuation restores the request's settings. Context preflight must receive the same options and output budget as generation to describe the same rendered prompt.
 
@@ -301,7 +313,7 @@ Retained for existing integrations. The dashboard uses client-managed tools and 
 }
 ```
 
-These extension fields opt into `generate_image(prompt)` and, when the selected model supports editing and sources are available, `edit_image(prompt, image_id)`. If `image_model` is omitted, the first enabled image model is selected; provide the alias for predictable selection when several image models are registered. Dimensions, steps, seed, guidance and negative prompt inherit the selected image model's settings unless overridden. Do not combine explicit `auto_image: true` with client `tools` or `tool_choice: "none"`. The LLM must actually request a tool; enabling it alone does not force image inference.
+These extension fields opt into `generate_image(prompt)` and, when the selected model supports editing and sources are available, `edit_image(prompt, image_id)`. If `image_model` is omitted, the first enabled image model is selected; provide the alias for predictable selection when several image models are registered. Steps, seed, guidance and negative prompt inherit the selected image model's settings unless overridden. Dimensions also inherit those settings for generation and most edits. An automatic Klein edit fits the selected reference image. Do not combine explicit `auto_image: true` with client `tools` or `tool_choice: "none"`. The LLM must actually request a tool; enabling it alone does not force image inference.
 
 For an edit, pass sources in standard VLM image message parts or use the `image_sources` extension. Text-only LLMs can select an edit source through `image_sources` but do not receive its pixels. Each source needs a `url` and an optional `description` of at most 512 characters. Supported URLs follow the image-edit endpoint rules below. Sources are listed oldest to newest with server-issued IDs; the model must select one of those IDs and cannot supply a path. Saved artifacts in server-side session history are also available. Stateless API clients must include the relevant sources on each request.
 
@@ -322,7 +334,7 @@ For an edit, pass sources in standard VLM image message parts or use the `image_
 
 Model swapping is independent of this extension. Direct chat, image-generation and image-edit endpoints all acquire the required device before loading a model. A chat request arriving during an image job waits; it does not interrupt the image worker. `GET /api/jobs/{id}` and `/events` expose server-owned status without running an LLM. Standard chat responses do not substitute progress messages for model output. A synchronous client must allow sufficient time; background submission and polling avoid tying job completion to that client connection.
 
-The scheduler unloads competing models when needed, saves the image, applies the image retention policy, and reloads/resumes the LLM using history plus the tool result. It returns final text with artifact metadata. Automatic image retention is the default and can keep both workers loaded when the request's working set fits the device policies; explicit keep/unload settings remain available. The final tool result contains the output image URL; generated output pixels are not automatically passed to the LLM. Calls inside completed reasoning and quoted examples are not executed. Duplicated/multiple image calls, undeclared functions and text after the final tool block are rejected. Only one managed image operation is executed in a round trip; a further call is not recursively executed. Current edits use one source per operation.
+The scheduler unloads competing models when needed, saves the image, applies the image retention policy, and reloads/resumes the LLM using history plus the tool result. It returns final text with artifact metadata. Automatic image retention is the default and can keep both workers loaded when the request's working set fits the device policies; explicit keep/unload settings remain available. The final tool result contains the output image URL; generated output pixels are not automatically passed to the LLM. Calls inside completed reasoning and quoted examples are not executed. Duplicated/multiple image calls, undeclared functions and text after the final tool block are rejected. Only one managed image operation is executed in a round trip; a further call is not recursively executed. For Qwen-Image-2.1, the tool accepts a primary `image_id` and up to nine additional, ordered `reference_image_ids` from the request.
 
 `x_prompt_enhancement` contains the rewrite, actual dimensions, model and status when enhancement ran, otherwise `null`. Saved jobs expose the same record as `prompt_enhancement`. Job events include `enhancement_started`, `enhancement_progress`, `prompt_enhanced` and `enhancement_failed`; the raw JSON rewrite is not streamed as assistant text. `usage` includes enhancement tokens alongside routing and continuation. Stop cancels the whole job, including enhancement; enhancement failure does not start image inference.
 
@@ -343,11 +355,11 @@ For an incomplete tool block or unfinished reasoning that reaches `max_tokens`, 
 }
 ```
 
-Fields: `model`, `prompt`, `n: 1`, `size`, `response_format` (`url` or `b64_json`), `steps`/`num_inference_steps`, `seed`/`rng_seed`, `guidance_scale`, `negative_prompt`, `max_sequence_length` (Qwen-Image-2.1), `enhance_prompt`, `enhancement_model`, and `user` (accepted metadata only). Defaults come from the model. With enhancement off, omitted `size` or `"auto"` uses saved model dimensions; it does not derive an aspect ratio from an input image. Width/height must be multiples of 32 for Qwen-Image-2.1 (64 for other adapters), at least 256, and within the model's configured maxima. Maximum steps: 100. Image seed: -1 for fresh noise, or 0–2147483647 for a fixed seed. If neither request nor model supplies a seed, fresh noise is selected. Existing saved fixed seeds are honored. Prompt: 1–8000 characters.
+Fields: `model`, `prompt`, `n: 1`, `size`, `response_format` (`url` or `b64_json`), `steps`/`num_inference_steps`, `seed`/`rng_seed`, `guidance_scale`, `negative_prompt`, `max_sequence_length` (Qwen-Image-2.1), `enhance_prompt`, `enhancement_model`, and `user` (accepted metadata only). Defaults come from the model. For generation with enhancement off, an omitted `size` or `"auto"` uses saved model dimensions. Width/height must be multiples of 32 for Qwen-Image-2.1 (64 for other adapters), at least 256, and within the model's configured maxima. Maximum steps: 100. Image seed: -1 for fresh noise, or 0–2147483647 for a fixed seed. If neither request nor model supplies a seed, fresh noise is selected. Existing saved fixed seeds are honored. Prompt: 1–8000 characters.
 
 Random seeds are resolved once per accepted image job and exposed as `x_seed` and in artifact metadata. Idempotent retries reuse that job and seed. For Qwen-Image-2.1 edits of its own outputs, use a different seed from the original generation; repeating the same noise at the same dimensions can produce a noisy near-copy. The dashboard's chat image tools request `seed: -1` for every invocation, independently of the LLM's chat seed.
 
-Native results also include `x_inference`: runtime/version, actual seed and output size, effective guidance and negative prompt, requested steps, callback-reported denoising progress, and `returned_normally`. The callback total may differ from requested steps for classic img2img strength. If a callback total exists and the pipeline returns early, no PNG is published. Without callbacks, the total is unknown. `visual_verification: "not_performed"` means the file has not been checked for semantic correctness; a completed job alone does not prove the edit matches the instruction.
+Native results also include `x_inference`: runtime/version, actual seed and output size, effective guidance and negative prompt, requested steps, callback-reported denoising progress, and `returned_normally`. The callback total may differ from requested steps for classic img2img strength. If a callback total exists and the pipeline returns early, no PNG is published. If the final Klein callback is missing, LazyRig checks the native iteration count for that request and the returned RGB tensor dimensions before publishing. In that case `x_inference.denoising.completion_source` is `native_iteration_durations`, and `last_callback_step` records the last reported progress. For other pipelines the total is unknown without callbacks. `visual_verification: "not_performed"` means the file has not been checked for semantic correctness; a completed job alone does not prove the edit matches the instruction.
 
 To enhance a direct generation or edit, send `enhance_prompt: true` and a registered text model alias in `enhancement_model`. Editing requires a VLM. These fields work with synchronous and asynchronous image endpoints; multipart uses the literal `true` or `false` for the toggle. Explicit `size` overrides an enhanced ratio. The response includes `x_prompt_enhancement`, and `revised_prompt` reports the prompt actually sent to the image model. The same job ID, artifact URL, idempotency, progress and cancellation contract covers both stages. Enabling this extension adds LLM inference time.
 
@@ -357,13 +369,47 @@ Generation defaults to URL output: the saved image is directly available at `dat
 
 The response becomes available as soon as the image is saved. `x_result_ready: true` confirms the image exists; `x_status` and `x_phase` describe the whole job, which can still be running during cleanup/restoration. `status_url` and `result_url` allow later checks. Image retention defaults to `keep_image_model_loaded: "auto"`: a healthy worker stays loaded between requests, including after displacing another model. It considers current residents and models required for immediate restoration/continuation; already-evicted models waiting for a future request do not count against its budget. A later competing request applies normal device eviction. Displaced text models load on their next request unless `restore_text_after_image: true` explicitly enables eager restoration. That device remains reserved throughout this sequence; another LLM request queues normally. Set `keep_image_model_loaded: true` to explicitly retain a healthy image worker, or `false` to always unload after each request, through registration or `/api/settings`; eviction, manual unload and idle timeout still apply. A cleanup/restoration error after delivery appears in subsequent status/result reads as `x_warning`; it does not remove the saved image.
 
-Image generation and editing automatically retry **once** when native inference on a GPU reports `CL_OUT_OF_RESOURCES` or `CL_MEM_OBJECT_ALLOCATION_FAILURE`, provided no result/file has been produced. The failed worker must terminate successfully before its replacement starts. The retry stays in the same job and device lease, preserves the effective prompt, captured source image, resolved seed and all inference settings, and uses the original end-to-end deadline. Prompt enhancement and tool dispatch are not repeated. Healthy workers still follow the normal retention policy. Load failures, unrelated inference errors, cancellation, expired deadlines, failed cleanup and errors after output publication are not automatically replayed.
+Image generation and editing automatically retry **once** when native inference on a GPU reports `CL_OUT_OF_RESOURCES` or `CL_MEM_OBJECT_ALLOCATION_FAILURE`, provided no result/file has been produced. The failed worker must terminate successfully before its replacement starts. The retry stays in the same job and device lease, preserves the effective prompt, captured source images in order, resolved seed and all inference settings, and uses the original end-to-end deadline. Prompt enhancement and tool dispatch are not repeated. Healthy workers still follow the normal retention policy. Load failures, unrelated inference errors, cancellation, expired deadlines, failed cleanup and errors after output publication are not automatically replayed.
 
 The job's `image_recovery` and responses' `x_image_recovery` record `retry_count`, `max_retries`, `reason`, `first_error` and `status` (`retrying`, `succeeded`, `failed` or `cancelled`); they are absent/null when unused. SSE emits `image_retry` (with `message` and `recovery`) and `image_recovered`. Progress resets for the new attempt, and the dashboard/terminal show recovery. If the retry encounters another recognized GPU resource error, the job fails with `gpu_resource_error`, HTTP 502, `x_retryable: false` and `X-Should-Retry: false`. A new client submission must not be used to bypass the retry limit. This is bounded recovery, not a diagnosis or guarantee against native GPU/driver faults.
 
+### Image timings
+
+`x_inference.timings` is saved with the artifact at `inference.timings`. Synchronous and asynchronous results use the same measurements. Durations are in milliseconds.
+
+| Field | Measurement |
+| --- | --- |
+| `queue_ms` | Time from creating the image job until its device lease is acquired. |
+| `worker_load_ms` | Elapsed time spent obtaining a newly loaded image worker, including placement and required evictions. A warm request reports zero. |
+| `worker_reused` | Whether the successful attempt used the existing worker for this alias and operation. |
+| `denoising_ms` | Sum of the native iteration durations for the successful generation or edit. |
+| `vae_decode_ms` | Native VAE decoder inference duration for that output. |
+| `total_ms` | Elapsed time from job creation to the saved PNG, including queueing, optional prompt enhancement, worker setup, inference, encoding, and any recovery. |
+
+Native stage values are `null` if the runtime does not report them. Total also includes work outside the listed stages. After a GPU resource retry, worker load and total include both attempts. For server-managed chat image tools the device lease is already held. Queue time is zero and total starts when the image tool begins. Input upload, response transfer and post-image model restoration fall outside the image total.
+
+### Klein LoRA model aliases
+
+Register a preset with the owner endpoint `POST /api/models`. The base must be a registered FLUX.2 Klein export. The adapter path is local to the server. Use one compatible Diffusers transformer LoRA per preset.
+
+```json
+{
+  "id": "klein-4b-product",
+  "base_model": "klein-4b",
+  "lora": {
+    "path": "D:/models/adapters/product.safetensors",
+    "strength": 0.8
+  }
+}
+```
+
+`GET /v1/models` lists the new alias with its `lora_preset` metadata. Pass `"model": "klein-4b-product"` to `/v1/images/generations` or `/v1/images/edits`. Use the regular one-image edit payload. `lora.strength` scales the adapter and is saved on the preset. The result records the alias, base alias and strength under `x_inference.lora_preset`. Historical artifacts keep the values used when they were generated.
+
+To change the adapter or strength, send `POST /api/settings` with the alias in `model` and the replacement `lora` object. An active resident reloads through the normal model-settings flow. Presets inherit settings once at creation and can be managed or removed independently.
+
 ## Image editing
 
-`POST /v1/images/edits` accepts **multipart/form-data** or **application/json**. Use the same registered image model alias as generation. Complete Qwen-Image-2.1, Stable Diffusion, SDXL and Latent Consistency exports are detected; runtime/device compatibility is checked on native load. `/v1/models` exposes `capabilities.image_editing` and an `image_editing` object with availability, required-component notes and limits. The alias remains registered as an image pipeline.
+`POST /v1/images/edits` accepts **multipart/form-data** or **application/json**. Use the same registered image model alias as generation. Complete FLUX.2 [klein], Qwen-Image-2.1, Stable Diffusion, SDXL and Latent Consistency exports are detected; runtime/device compatibility is checked on native load. `/v1/models` exposes `capabilities.image_editing` and an `image_editing` object with availability, required-component notes and limits. The alias remains registered as an image pipeline.
 
 Hermes's OpenAI image provider uses multipart `image` or `image[]` uploads. Windows Command Prompt example (replace the alias, key and file path):
 
@@ -392,15 +438,27 @@ JSON alternative:
 }
 ```
 
-Exactly **one source image** and `n=1` are supported. Use one of `image`, `image_url`, `images`, or `image[]`; an array must have one item. JSON accepts a string or `{ "url": "..." }`, including a public HTTP(S) image URL or base64 data URL. A saved `/artifacts/ID.png` path, or its absolute URL on the configured public origin (request origin when unset), is read directly from this server's artifact store. No arbitrary server/client file paths are accepted. Other private-network URLs are rejected; upload the bytes instead. The bearer key is never forwarded to external image hosts.
+Qwen-Image-2.1 accepts **1–10 ordered references** and returns one output (`n=1`). Classic diffusion adapters accept one source. Klein defaults to one; compatible distilled 4B or 9B aliases can opt in to four total inputs. For Klein, supply the reference and the editing instruction and omit `strength`, `negative_prompt` and `mask`. The model record in `GET /v1/models` reports `image_editing.max_input_images`. For multiple references, repeat the same multipart field for each file in order, for example `-F "image[]=@chair.png" -F "image[]=@fabric.jpg"`. With JSON, send an ordered array:
 
-Source files may be PNG, JPEG, WebP or nonanimated GIF, at most 10 MiB and 20 million decoded pixels. The total HTTP request limit is 32 MiB. Input is normalized to RGB PNG and retained with the job; base64 and multipart bytes are not stored in its JSON. With enhancement off, `size: "auto"` means saved output dimensions. With enhancement on, a validated `ratio_follow` follows the selected source dimensions within adapter limits, or `wh_ratio` sets the suggested aspect ratio. Explicit dimensions obey the same limits as generation and take precedence.
+```json
+{
+  "model": "my-qwen-image-model",
+  "prompt": "Keep the chair from Picture 1 and apply the fabric from Picture 2.",
+  "image": ["data:image/png;base64,FIRST_IMAGE", "data:image/jpeg;base64,SECOND_IMAGE"]
+}
+```
 
-Qwen-Image-2.1 uses the official image-conditioning path: `Image2ImagePipeline` receives one RGB tensor, the prompt, inference options and `TorchGenerator(seed)`. It needs the export's `vae_encoder`, `vision_encoder`, and `text_encoder_i2i` XML/BIN components. **Omit `strength` for Qwen**; its conditioning is not denoising initialization. Classic diffusion exports accept `strength` in `(0, 1]` (default 0.8 or the model's saved setting). Masks and multiple source images are explicitly rejected; describe the desired edit in the prompt.
+Use one of `image`, `image_url`, `images`, or `image[]` for the full set. A single image can still be supplied directly. Each JSON reference can be a string or `{ "url": "..." }`, including a public HTTP(S) image URL or base64 data URL. A saved `/artifacts/ID.png` path, or its absolute URL on the configured public origin (request origin when unset), is read directly from this server's artifact store. No arbitrary server/client file paths are accepted. Other private-network URLs are rejected; upload the bytes instead. The bearer key is never forwarded to external image hosts.
+
+Source files may be PNG, JPEG, WebP or nonanimated GIF, at most 10 MiB and 20 million decoded pixels. All references together may contain up to 24 MiB before base64 encoding. The total HTTP request limit is 32 MiB. Input is normalized to RGB PNG and retained with the job; base64 and multipart bytes are not stored in its JSON. For FLUX.2 Klein, an omitted `size` or `"auto"` follows the reference aspect ratio on the supported grid within the model limits. When the ratio exceeds the range permitted by the caps and minimum side length, choose a custom canvas or raise the model limits. Other edit adapters use saved output dimensions with enhancement off. With enhancement on, a validated `ratio_follow` follows the selected source dimensions within adapter limits, or `wh_ratio` sets the suggested aspect ratio. Explicit dimensions obey the same limits as generation and take precedence.
+
+Qwen edits with two or more images require OpenVINO GenAI `2026.5.1.0.dev20261116` or later in the main server environment. An older runtime returns HTTP 412 with `error.code = "qwen_runtime_required"` and `x_retryable = false`. Enable **Allow nightly builds** in **Update runtime** if needed and select **Install and restart** before retrying.
+
+Qwen-Image-2.1 uses the official image-conditioning path: `Image2ImagePipeline` receives an ordered list of RGB tensors for a multi-reference edit. Each tensor keeps the dimensions of its source. The prompt can refer to Picture 1, Picture 2 and so on. Successful native edits report the input count and worker build in `x_inference.reference_count` and `x_inference.runtime_version`. These fields identify how the edit ran. Comparing the object in the output with its source requires visual inspection. The main server uses OpenVINO’s seeded generator. The worker reports `runtime_source` and `random_generator` in `x_inference`. With multiple references, the automatic text-encoder limit allows for all visual tokens in addition to its native text allowance. An explicit `max_sequence_length` applies to text and references together. It needs the export's `vae_encoder`, `vision_encoder`, and `text_encoder_i2i` XML/BIN components. **Omit `strength` for Qwen**; its conditioning is not denoising initialization. Classic diffusion exports accept `strength` in `(0, 1]` (default 0.8 or the model's saved setting). Describe the desired edit in the prompt. Each edit produces a single opaque image.
 
 Other fields are the generation fields above, plus `output_format: "png"` and `background: "auto"|"opaque"`. Recognized `quality` and `input_fidelity` values are accepted as client hints, with `x_parameter_notes` explaining that there is no direct OpenVINO equivalent; inference uses the saved settings and explicit steps. Quality values: `auto`, `low`, `medium`, `high`, `xhigh`, `max`, `standard`, `hd`; fidelity: `low`, `high`. These hints do not change inference quality settings. Transparency and other output formats are not implemented.
 
-Edits return `data: [{b64_json, url, revised_prompt}]` **by default**, so clients do not need an authenticated artifact fetch. `response_format: "url"` is also available. Responses include `x_operation: "edit"`, `x_artifacts`, `x_job_id`, `x_parameter_notes`, `x_prompt_enhancement`, `x_mode`, `x_media_type`, and `x_warning`. Output is PNG. Generation responses identify `x_operation: "generate"`.
+Edits return `data: [{b64_json, url, revised_prompt}]` **by default**, so clients do not need an authenticated artifact fetch. `response_format: "url"` is also available. Responses include `x_operation: "edit"`, `x_artifacts`, `x_job_id`, `x_parameter_notes`, `x_prompt_enhancement`, `x_mode`, `x_media_type`, and `x_warning`. Each edit artifact includes `source_images_sha256` in input order and `source_image_sha256` for the first source. Output is PNG. Generation responses identify `x_operation: "generate"`.
 
 Switching generation/editing on the same alias closes the old worker before constructing the new pipeline. Repeated edits reuse a compatible resident worker under the default `keep_image_model_loaded: "auto"`, unless immediate restoration/continuation needs its device capacity, or under explicit `true`. Set `false` to unload after every request. Device leases and LLM eviction/restoration follow the generation lifecycle, including saved artifacts if cleanup or restoration fails. Include the extra editing encoders and working memory in the model reservation. Client-owned tools such as Hermes can use this endpoint directly; the optional server-managed `edit_image` chat tool shares its adapter and lifecycle.
 
@@ -432,6 +490,8 @@ Returns the context object directly. Supply the same messages, output budget, to
 For image input, preflight returns `accuracy: "estimated-multimodal"`, `image_count`, and `visual_tokens_included: false`. If text/placeholders plus the output budget already exceed the configured context limit, `fits` is `false`; eligible text history can be compacted before inference, otherwise the request is rejected. Otherwise `fits` remains `null` because visual-token expansion is not yet known. Numeric input/remaining counts at this stage cover text and placeholders, not expanded vision embeddings. The image request cannot be guaranteed to fit before native preprocessing, which the pipeline performs within generation. Final native performance metrics reconcile `input_tokens`, set `accuracy: "exact"` and `visual_tokens_included: true`, and calculate `fits` from that total. If native input metrics are unavailable, the response retains its estimated label. The prompt digest includes image content, so changing pixels changes `prompt_sha256`. Image downloads/storage also occur during context checks and are deduplicated locally.
 
 ## Model registry and lifecycle
+
+Model, device, and server settings and registry edits take effect after the settings file is successfully replaced. A write failure preserves the current configuration and worker residency. If the settings were saved but worker cleanup or reload submission fails, the response includes `settings_effects.warning`. A removal that needs further worker cleanup returns `warning` and can be retried. A submitted reload reports its own outcome through its job ID.
 
 Saving `/api/settings` reloads an already loaded model when pipeline construction settings change. The response retains its state shape and adds `settings_effects` with `reload_job_id`, `reloading_models`, and `unloaded_models`. Follow the reload job to completion or inspect Recent activity. Changes to sampling, template flags, context/output budgets or display name apply without reloading compatible workers. Unloaded models stay unloaded; disabling unloads the model. Device-policy evictions remain unloaded. Reload failures keep the saved configuration and expose a failed job, rather than claiming the new worker is ready.
 
@@ -490,10 +550,29 @@ Device settings accept `budget_gib` and `policy` (`exclusive` or `budget`). Mode
 | POST | `/api/downloads` | Download and optionally convert/register; HTTP 202 |
 | POST | `/api/devices/refresh` | Rescan real OpenVINO hardware while idle |
 | GET | `/api/downloads` | Persistent download statuses and inspection results |
+| GET | `/api/downloads/history?before=ID` | Up to 20 terminal import summaries, newest completion first. Omit `before` for the first page. Pass the returned `download_history_cursor` for the next page, until it is null. |
+| GET | `/api/downloads/ID/log` | Import ID, current status and up to 120 recent log lines |
 | POST | `/api/downloads/ID/cancel` | `{}` to cancel |
 | POST | `/api/server` | Persist server settings |
+| GET | `/api/server/chat-tool-limits` | Read the effective tool limits for a new dashboard chat turn |
 | GET | `/api/state` | Models, runtime detection, devices, jobs, downloads, sanitized server settings |
 | GET | `/api/health` | Process health, not model readiness; no key required |
+
+To change how many tools the dashboard can run while answering a user message, send `POST /api/server` with the following fields. This example shows the defaults.
+
+```json
+{
+  "chat_tool_limits": {
+    "max_tool_rounds": 64,
+    "max_tool_calls": 256,
+    "max_tool_calls_per_round": 32
+  }
+}
+```
+
+You can update just one field. Omitted values keep their current settings. Read the effective values from `chat_tool_limits` in `GET /api/server/chat-tool-limits` or from `server.chat_tool_limits` in `GET /api/state`. All dashboard chats use these settings from their next user message. External API clients manage their own tool loops.
+
+`GET /api/state?summary=dashboard` includes every active import and the latest 20 terminal imports. Each compact row includes `has_log`. The full state, `summary=1` and `GET /api/downloads` retain detailed history. A terminal import can carry a `storage_error` while the status write is pending. On restart, LazyRig verifies its publication marker and the export before recovering a saved model.
 
 ```json
 {
@@ -513,11 +592,13 @@ Device settings accept `budget_gib` and `policy` (`exclusive` or `budget`). Mode
 
 `conversion` is `auto` (default) or `never`; `precision` is `fp16` (default), `int8`, or `int4`. Existing IR exports are not requantized. `profile` is `auto`, `standard`, or `qwen-image-21`; the Qwen-Image-2.1 architecture always selects its matching profile. `task` may override detection with `text-generation-with-past`, `image-text-to-text`, or `text-to-image`. Compatible VLM exports serve text and image input. An MTP source layer must be exported as a supported OpenVINO head before MTP can be enabled; arbitrary source conversions are not guaranteed to include it.
 
+For `"precision": "int4"` and `"conversion": "auto"`, `ratio` accepts a JSON number greater than zero and up to one. Omitting it or sending `null` preserves the exporter preset. Entering a ratio selects Optimum’s explicit compression configuration, which can also replace a model-specific preset. For example, `"ratio": 0.8` targets about 80% of eligible weight parameters for INT4. The exporter assigns whole tensors and normally puts the remaining eligible weights in INT8. Existing OpenVINO files retain their original precision. A newly converted export records the explicit ratio in `lazyrig-export.json`.
+
 `register` defaults to false for API callers and true in the console. With registration enabled, `device` must be a configured device; `id` defaults to the destination folder name. Omitting `memory_gib` uses the selected device's configured usable memory budget; a numeric value overrides it. This conservative default permits one resident model on the device and is not measured peak memory or a hard allocation limit. Successful imports include `model_id`; an auto-registration error appears in `registration_error` and does not remove the export. Unsupported source architectures fail visibly.
 
-Job phases: `queued`, `downloading`, `preparing-runtime`, `waiting-converter`, `converting`, `validating`, then `completed`, `failed`, `cancelled` or `interrupted`. Conversion progress is a phase and rolling `log` rather than a fabricated percentage. `bytes` and `total_bytes` describe model-file download progress only. `converted`, `profile`, `revision`, `inspection` and provenance describe the result. Cancel applies to downloads, setup and conversion.
+Job phases include `queued`, `downloading`, `reading-local`, `preparing-runtime`, `waiting-converter`, `converting`, `validating`, then `completed`, `failed`, `cancelled` or `interrupted`. Conversion progress is a phase and rolling `log` rather than a fabricated percentage. `bytes` and `total_bytes` describe model-file download progress only. `converted`, `profile`, `revision`, `inspection` and provenance describe the result. Cancel applies to downloads, setup and conversion. During conversion, `converter_activity` reports a timestamp, process or file activity, observed idle time and the current total size of final and intermediate IR files. `last_log_at` and `status_as_of` use Unix seconds. A compression-pass percentage is local to that pass. After 600 seconds of continuous verified inactivity the job fails with `error_code: "converter_stalled"`. Completed output requires exporter confirmation and IR validation. Cancelled and failed imports remove their temporary files. A cleanup error identifies any directory that could not be removed.
 
-Downloads support public Hugging Face repositories and HTTP(S) ZIPs. Destination must be new/empty. URL credentials are rejected. HF files are pinned to the resolved commit. Cancellation and status survive as job records; unfinished downloads do not resume across restarts.
+The `url` field accepts a public Hugging Face repository URL, an HTTP(S) export ZIP or an absolute model folder on the server. For example, use `"url": "D:/checkpoints/FLUX.2-klein-9B"` and `"destination": "D:/exports/FLUX.2-klein-9B-ov"`. Local imports enter the `reading-local` phase and use a new or empty output folder outside the source. The service reads checkpoint weights from disk, linking them into the temporary conversion directory when the filesystem allows it. A first-time converter setup may download software packages. A cache snapshot records its local commit. URL downloads pin the remote commit and reject embedded credentials. Jobs retain their status across restarts.
 
 Server fields: `host`, `port`, `models_dir`, `download_max_gib`, `load_timeout_seconds`, `request_timeout_seconds`, `terminal_metrics`, `api_key`, `inference_api_key`, `allowed_origins`, `browser_access`, `tls_cert`, `tls_key`, `public_base_url`, `max_connections`, `http_timeout_seconds`, `max_jobs`, `max_preparing`, `min_free_disk_mib`, `event_retention_days`. Restart after changing listener/TLS/transport settings; CORS and credentials apply to subsequent requests. Secret key values are omitted from API state responses. The local settings file contains them.
 
@@ -614,7 +695,7 @@ and retry key were saved but the queued event fails before inference starts,
 the same identity is finalized as failed rather than left queued without a worker.
 
 
-- `GET /api/jobs/ID`: saved status, context, result text, error, request settings and artifact references.
+- `GET /api/jobs/ID`: saved status, context, result text, error, request settings and artifact references. New image artifacts include the producing image model's registered ID (`model`) and display name at the time of inference (`model_name`). Older artifacts may have only the ID when the saved job identifies their producer.
 - `GET /api/jobs/ID/events`: ordered SSE lifecycle, text, context, progress and completion events. Resume using `Last-Event-ID` or `?after=SEQUENCE`. Event stream ends with `event: end`.
 - `POST /api/jobs/ID/cancel` with `{}`: idempotent cancellation, using the same bearer key as submission. Returns `ok`, `id`, `status`, `cancel_requested` and `status_url`. The acknowledgement means the stop was accepted; wait for terminal `status: "cancelled"` or the `finished` event to confirm worker cleanup. Completed jobs are unchanged. Queued jobs are removed before inference; running work releases its worker and device lease. Images saved before cancellation remain downloadable. A persisted cancellation stays cancelled across server restart.
 - `GET /artifacts/ID.png`: saved PNG image.
@@ -759,7 +840,7 @@ rejected for non-CPU devices. It applies only to CPU inference, including CPU
 subgraphs in HETERO placements. Explicit model thread properties take precedence.
 This is a thread limit per compiled CPU model, not a global process thread cap.
 
-`POST /api/server` accepts `{"terminal_metrics": true}` (default). It prints throttled prompt-processing speed, decode speed, TTFT, context counts and model activity without requiring the client to request timing fields. Prompt speed uses `prompt_per_second` and is labelled `TTFT estimate`: input tokens divided by the worker interval to the first token callback, rather than isolated prefill-compute throughput. It becomes available after the first token and can reflect prefix-cache reuse; visual token counts may remain estimated until final native usage. Missing rates show `n/a`. Set `terminal_metrics` to false to disable this feedback. Client `timings_per_token` behavior is unchanged. Context counts are token usage, not measured KV-memory occupancy.
+`POST /api/server` accepts `{"terminal_metrics": true}` (default). The terminal periodically prints prompt and decode rates, time to first token (TTFT), context counts and model activity. Prompt speed uses the worker interval to the first token callback. While the cache count is pending, its label shows total input tokens. When GenAI reports cache reuse, the final prompt rate uses new input tokens and the terminal shows the cached count separately. Decode speed uses accepted output tokens after the first callback and the worker's elapsed decode time. Visual token counts can change when final native usage arrives. Missing rates show `n/a`. Set `terminal_metrics` to false to disable this output.
 
 `POST /api/settings` accepts `{"device": "GPU.0", "policy": "budget", "budget_gib": 22}`. Newly detected devices default to `budget`; existing saved policies remain unchanged. Explicit `exclusive` unloads other workers before admission. `budget` keeps them when the sum of model `memory_gib` reservations fits; otherwise it unloads the least recently used workers. Image retention defaults to `"auto"` and keeps a successful worker unless models required immediately cannot share the device. Save `{"model": "YOUR_IMAGE_ALIAS", "keep_image_model_loaded": "auto"}` to adopt this for an older model. Existing saved booleans remain valid: `true` explicitly retains between requests, while `false` always unloads. Automatic considers current residents and models required for immediate restoration or managed continuation. Displaced text models or prompt enhancers waiting for a later request do not consume reservations; unrelated devices and unused registrations are ignored. Failures/cancellation still release the affected image worker. Device requests remain serialized. Reservations must cover weights, KV cache and runtime buffers; they are not a measurement of available memory.
 
@@ -769,6 +850,8 @@ This is a thread limit per compiled CPU model, not a global process thread cap.
 ## Receipt fields, dashboard summaries and streaming
 
 Asynchronous receipts include `events_url`, `cancel_url` and `x_handoff_complete`. Image responses also include `x_handoff_complete`, true only when the job completed successfully. `x_result_ready` can be true while restoration is still running or after restoration failed; use `x_status` / `status_url` to distinguish these cases. All retrieval URLs use the same bearer authentication as submission.
+
+The dashboard polls `GET /api/state?summary=dashboard` for model state and recent job summaries. This view omits the full `sessions` index, so poll size is independent of historical session count. The original state and `summary=1` views still include it.
 
 `GET /api/state?summary=1` returns dashboard-sized job records with prompt previews and no prepared token arrays or full conversation payloads. The full job record remains at `/api/jobs/{id}`. Ordinary `GET /api/state` retains its existing response shape.
 
@@ -800,13 +883,21 @@ not inference-client endpoints.
 
 | Method and path | Purpose |
 | --- | --- |
-| `POST /api/runtime/check` with `{}` | Start a stable-release check; returns status and a `check_id` |
-| `GET /api/runtime/update` | Read the check status, installed/target versions and last update result |
-| `POST /api/runtime/update` with `{"check_id":"…"}` | Install the freshly checked target and restart the server |
+| `POST /api/runtime/check` with `{}` | Start a check with the saved channel preference and return a `check_id`. Pass the boolean field `allow_nightly` to change the preference |
+| `GET /api/runtime/update` | Read the check result, compatible `choices`, `previous_version`, `can_select`, `can_revert`, installed versions and Qwen readiness |
+| `POST /api/runtime/qwen/prepare` with `{}` | Compatibility with earlier v0.42 dashboards. Returns the current status when the server meets the minimum, or HTTP 412 with manual update instructions. |
+| `POST /api/runtime/update` with `{"check_id":"…","target":"2027.0.0.0.dev20261118"}` | Install an exact version from the checked list and restart. Omitting `target` retains the forward-update behavior |
+| `POST /api/runtime/update` with `{"check_id":"…","revert":true}` | Restore the saved previous set of runtime wheels and restart |
 
-Installation requires a successful check no older than 15 minutes, an unchanged
-managed environment and no active requests, queued jobs or imports. The target
-and restart command cannot be supplied by API clients. Once installation is
+Installation requires a check no older than 15 minutes, an unchanged
+managed environment and no active requests, queued jobs or imports. The server
+validates the selection and supplies the restart command. Once installation is
 accepted, new POST work receives HTTP 503 until shutdown; the server is offline
 during installation. Poll the status route after restart to read `last_update`.
 See [Runtime updates](RUNTIME-UPDATES.md).
+
+### Klein multi-reference preview
+
+For an opted-in compatible distilled Klein 4B or 9B alias, send one ordered image array (base first) or repeated multipart image fields. Read the alias's image_editing.max_input_images in /v1/models; do not assume four inputs for every Klein alias. A single input still uses the stock pipeline. LoRA presets do not support this preview.
+
+For image edits, send size=auto to fit the output canvas to the first, oriented input within the selected model grid. Exact API dimensions remain strict.

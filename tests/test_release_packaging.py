@@ -1,14 +1,19 @@
 """Keep the user release complete and separate from creator/private material."""
 from contextlib import redirect_stdout
+from datetime import datetime
 import hashlib
 import io
 import json
+import os
 import posixpath
 import re
 from pathlib import Path
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
 from tools.build_release import ROOT, build, build_source_archive, release_files, repository_files
@@ -38,13 +43,40 @@ class PromptPackagingTests(unittest.TestCase):
                 'maintainer/PUBLISHING.md', 'docs/PUBLISHING.md', 'docs/VALIDATION.md',
                 'docs/new-private-plan.md', 'tools/build_release.py', 'tests/support.py',
                 'start-demo.bat', 'start-server-old.bat', 'requirements-old.txt',
-                'server-data/settings.json', '.env', 'models/weights.bin',
+                'server-data/settings.json', 'server-data/mcp-servers.json', 'server-data/mcp-calls/call.json',
+                'server-data/mcp/bundles/private-package/manifest.json',
+                '.env', 'models/weights.bin',
             }
             for name in current | excluded:
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('Packaging fixture.\n')
             self.assertEqual({p.relative_to(root).as_posix() for p in release_files(root)}, current)
+
+    def test_only_referenced_tutorial_captures_and_shipped_assets_enter_the_archives(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            public = {'README.md', 'docs/images/tutorial/approved.png'}
+            drafts = {'docs/images/tutorial/draft.png', 'lazyrig/web/draft.png',
+                      'configs/local.example.json', 'tools/review_notes.py', 'lazyrig/local_probe.py'}
+            for name in public | drafts:
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            (root / 'README.md').write_text('![Example](docs/images/tutorial/approved.png)\n')
+            for selector in (release_files, repository_files):
+                self.assertEqual({p.relative_to(root).as_posix() for p in selector(root)}, public)
+            (root / 'docs/images/tutorial/approved.png').unlink()
+            with self.assertRaisesRegex(ValueError, 'Missing tutorial image'):
+                build(root / 'dist', root=root)
+
+    def test_stale_mcp_setup_scripts_are_excluded_from_both_packages(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ('setup-mcp.bat', 'setup-mcp.sh'):
+                (root / name).touch()
+            self.assertEqual(release_files(root), [])
+            self.assertEqual(repository_files(root), [])
 
     def test_private_handoff_cannot_enter_public_source_archive(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -66,10 +98,10 @@ class PromptPackagingTests(unittest.TestCase):
             root.mkdir()
             outside = Path(directory) / 'private'
             outside.mkdir()
-            (outside / 'secrets.py').write_text('PRIVATE = True\n')
+            (outside / 'worker.py').write_text('PRIVATE = True\n')
             try:
                 (root / 'lazyrig').symlink_to(outside, target_is_directory=True)
-                (root / 'README.md').symlink_to(outside / 'secrets.py')
+                (root / 'README.md').symlink_to(outside / 'worker.py')
             except OSError as error:
                 self.skipTest(f'Symlink creation unavailable: {error}')
             self.assertEqual(release_files(root), [])
@@ -95,10 +127,10 @@ class SplitArchiveTests(unittest.TestCase):
     def test_user_archive_has_runtime_installers_help_and_notices(self):
         files = self.archives['user']
         needed = {
-            'lazyrig/__main__.py', 'lazyrig/server.py', 'lazyrig/worker.py',
+            'lazyrig/__main__.py', 'lazyrig/server.py', 'lazyrig/worker.py', 'lazyrig/local_model_source.py',
             'lazyrig/web/index.html', 'lazyrig/web/app.js', 'lazyrig/web/chat.js',
             'lazyrig/prompts/image_generation.txt', 'lazyrig/prompts/image_editing.txt',
-            'start-server.bat', 'start-server.sh', 'setup-windows.bat', 'update-runtime.bat',
+            'start-server.bat', 'start-server.sh', 'update-runtime.bat',
             'lazyrig/runtime_update.py', 'docs/RUNTIME-UPDATES.md',
             'setup-windows.ps1', 'setup-portable.bat', 'setup.sh',
             'requirements-openvino.txt', 'requirements-converter.txt',
@@ -106,7 +138,9 @@ class SplitArchiveTests(unittest.TestCase):
             'README.md', 'CHANGELOG.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md',
             'docs/GETTING-STARTED.md', 'docs/WINDOWS-SETUP.md', 'docs/API.md',
             'docs/MODEL-LICENSES.md', 'tools/image_job.py',
-            'docs/BETA-TEST.md',
+            'docs/BETA-TEST.md', 'docs/MCP.md', 'docs/CONTEXT-COMPACTION.md', 'docs/UPGRADING.md',
+            'lazyrig/mcp_host.py', 'lazyrig/mcp_bundle.py', 'lazyrig/mcp_runtime.py', 'lazyrig/web/mcp.js',
+            'requirements-mcp.txt', 'requirements-dashboard.txt', 'lazyrig/export_activity.py',
         }
         self.assertFalse(needed - files.keys())
         referenced_images = set()
@@ -128,6 +162,8 @@ class SplitArchiveTests(unittest.TestCase):
             'CONTRIBUTING.md', 'requirements-dev.txt',
             '.gitignore', '.gitattributes', '.github/workflows/tests.yml',
             'tools/build_release.py', 'tests/test_release_packaging.py', 'tests/support.py',
+            'tests/test_mcp_host.py', 'tests/test_mcp_bundle.py', 'tests/mcp_fixture.py',
+            'tests/mcp_client_contract.cjs',
         }
         self.assertFalse(needed - files.keys())
         self.assertNotIn('CREATOR-START-HERE.md', files)
@@ -163,10 +199,28 @@ class SplitArchiveTests(unittest.TestCase):
                         self.assertEqual((info.external_attr >> 16) & 0o777, 0o755)
 
     def test_identical_source_produces_repeatable_archives(self):
-        with redirect_stdout(io.StringIO()):
+        # Filesystem path ordering differs between Windows and POSIX.
+        user_files = list(reversed(release_files()))
+        source_files = list(reversed(repository_files()))
+        with redirect_stdout(io.StringIO()), \
+                patch('tools.build_release.release_files', return_value=user_files), \
+                patch('tools.build_release.repository_files', return_value=source_files):
             rebuilt = (build(self.output / 'repeat'), build_source_archive(self.output / 'repeat'))
         for original, repeated in zip((self.user_path, self.creator_path), rebuilt):
             self.assertEqual(original.read_bytes(), repeated.read_bytes())
+
+    def test_failed_zip_verification_preserves_previous_release(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            previous = output / self.user_path.name
+            with zipfile.ZipFile(previous, 'w') as archive:
+                archive.writestr('release.txt', 'Previously published build')
+            original = previous.read_bytes()
+            with patch.object(zipfile.ZipFile, 'testzip', return_value='unreadable member'):
+                with self.assertRaisesRegex(ValueError, 'Archive integrity'):
+                    build(output)
+            self.assertEqual(previous.read_bytes(), original)
+            self.assertEqual(list(output.iterdir()), [previous])
 
     def test_missing_installer_dependency_blocks_release_build(self):
         root = self.output / 'incomplete-source'
@@ -178,6 +232,48 @@ class SplitArchiveTests(unittest.TestCase):
             shutil.copyfile(path, root / relative)
         with self.assertRaisesRegex(ValueError, 'setup-windows.ps1'):
             build(self.output / 'incomplete-output', root=root)
+
+    def test_missing_runtime_module_blocks_both_archives(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / 'source'
+            for path in repository_files():
+                relative = path.relative_to(ROOT)
+                if relative.as_posix() != 'lazyrig/worker.py':
+                    target = root / relative
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(path, target)
+            for builder in (build, build_source_archive):
+                with self.subTest(builder=builder.__name__), self.assertRaisesRegex(ValueError, 'lazyrig/worker'):
+                    builder(Path(directory) / 'dist', root=root)
+
+    def test_overlay_recompiles_equal_size_modules_between_builds_on_the_same_day(self):
+        with tempfile.TemporaryDirectory() as temp:
+            work = Path(temp)
+            source = work / 'source'
+            for path in release_files():
+                target = source / path.relative_to(ROOT)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(path, target)
+            for revision in (1, 2):
+                build_id = f'20261124.{revision}'
+                (source / 'lazyrig/__init__.py').write_text(
+                    f'__version__ = "0.42"\n__build__ = "{build_id}"\n', encoding='utf-8')
+                (source / 'lazyrig/probe.py').write_text(f'value = {revision}\n', encoding='utf-8')
+                with redirect_stdout(io.StringIO()):
+                    archive_path = build(work / 'dist', root=source)
+                # Model an in-place ZIP extraction that preserves file timestamps and .pyc files.
+                with zipfile.ZipFile(archive_path) as archive:
+                    for name in ('lazyrig/__init__.py', 'lazyrig/probe.py'):
+                        entry = archive.getinfo('lazyrig-server/' + name)
+                        path = archive.extract(entry, work / 'installed')
+                        stamp = datetime(*entry.date_time).timestamp()
+                        os.utime(path, (stamp, stamp))
+                installed = work / 'installed/lazyrig-server'
+                result = subprocess.check_output(
+                    [sys.executable, '-E', '-S', '-c', 'from lazyrig import __build__, probe; print(__build__, probe.value)'],
+                    cwd=installed, text=True)
+                self.assertEqual(result.strip(), f'{build_id} {revision}')
+                self.assertTrue(any((installed / 'lazyrig/__pycache__').glob('probe.*.pyc')))
 
 
 if __name__ == '__main__':

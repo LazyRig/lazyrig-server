@@ -1,27 +1,26 @@
 """One disposable native process per loaded model."""
 import copy
-import json
+import math
 import multiprocessing as mp
 import os
-import re
-import socket
 import signal
-import subprocess
-import sys
 import time
 from pathlib import Path
-from .metrics import GenerationTimer
-from .response_format import configure_output, is_json
-from .runtime_settings import pipeline_properties, pipeline_target, attention_cache_failure
+from .metrics import GenerationTimer, prefix_cache_hit_tokens
+from .response_format import configure_output
+from .runtime_settings import pipeline_properties, pipeline_target, attention_cache_failure, xattention_kv_warning
 from .mtp import configure_generation
 from .image_options import NATIVE_OPTIONS
+from .image_edit import qwen_reference_tokens
+from . import image_lora, klein_profile
+from .image_sizes import image_architecture
 from .diffusion_settings import configure_pipeline as configure_diffusion
 from .sampling import apply as apply_sampling, snapshot as sampling_snapshot
 from .deadlines import check_deadline, time_budget
 from .memory import LoadMemoryGuard, publish_load_memory
 from .worker_status import WorkerProcessError
 from .worker_diagnostics import create_fault_log, enable_fault_log, read_fault_log, runtime_versions
-from .gpu_errors import kernel_build_failure
+from .gpu_errors import kernel_build_failure, sparse_layout_failure
 
 class Cancelled(Exception):
     def __init__(self, message='Job cancelled', *, worker_reusable=False):
@@ -33,14 +32,6 @@ TEXT_STOP_GRACE_SECONDS = 5.0
 WORKER_EXIT_GRACE_SECONDS = 2.0
 
 
-def _text_stop_requested(conn, state):
-    if not state[0] and conn.poll(0):
-        control = conn.recv()
-        if control != {'action': 'cancel_text'}:
-            raise ValueError('Unexpected control message during text generation')
-        state[0] = True
-    return state[0]
-
 class NativeWorkerError(RuntimeError):
     """An error reported by the native child, rather than IPC or cleanup."""
     pass
@@ -49,6 +40,30 @@ class WorkerCleanupError(RuntimeError):
     def __init__(self, worker, operation_error, cleanup_error):
         self.worker = worker
         super().__init__('Model load failed (' + str(operation_error) + '); worker cleanup is unconfirmed (' + str(cleanup_error) + ')')
+
+def _image_stage_metrics(pipeline):
+    timings = {'denoising_ms': None, 'vae_decode_ms': None}
+    try:
+        metrics = pipeline.get_performance_metrics()
+    except (AttributeError, RuntimeError, TypeError):
+        return timings, None
+    count = None
+    try:
+        durations = metrics.raw_metrics.iteration_durations
+        count = len(durations)
+        if count and all(math.isfinite(value) and value >= 0 for value in durations):
+            # The raw Python vector is in microseconds. The VAE accessor returns milliseconds.
+            timings['denoising_ms'] = round(sum(durations) / 1000, 3)
+    except (AttributeError, TypeError, ValueError, RuntimeError, OverflowError):
+        pass
+    try:
+        decode = metrics.get_vae_decoder_infer_duration()
+        if math.isfinite(decode) and decode >= 0:
+            timings['vae_decode_ms'] = round(decode, 3)
+    except (AttributeError, TypeError, ValueError, RuntimeError, OverflowError):
+        pass
+    return timings, count
+
 
 def _native_image(conn, pipeline, model, request):
     # Keep tensors, the generator and PIL buffers out of the long-lived receive
@@ -60,36 +75,78 @@ def _native_image(conn, pipeline, model, request):
         progress.update(step=int(step) + 1, steps=int(total), callbacks=progress['callbacks'] + 1)
         conn.send({'kind': 'progress', 'step': int(step) + 1, 'steps': int(total), 'simulated': False})
         return False
-    effective = {key: request[key] for key in NATIVE_OPTIONS if key in request}
+    native_options = {key: request[key] for key in NATIVE_OPTIONS if key in request}
+    effective = dict(native_options)
     if hasattr(pipeline, 'get_generation_config'):
         native = pipeline.get_generation_config()
         for key in NATIVE_OPTIONS:
             if key not in effective and hasattr(native, key):
                 effective[key] = getattr(native, key)
-    random_options = ({'generator': genai.TorchGenerator(request['seed'])}
-                      if model.get('runtime_profile') == 'qwen-image-21' else {'rng_seed': request['seed']})
     image_args, edit_options = (), {}
     if request['action'] == 'image_edit':
         import openvino as ov
         import numpy as np
-        with Image.open(request['input_images'][0]['path']) as source, source.convert('RGB') as rgb:
-            image_args = (ov.Tensor(np.array(rgb, dtype=np.uint8)[None]),)
+        tensors = []
+        for reference in request['input_images']:
+            with Image.open(reference['path']) as source, source.convert('RGB') as rgb:
+                tensors.append(ov.Tensor(np.array(rgb, dtype=np.uint8)[None]))
+        # One RGB tensor per reference, including when their dimensions differ.
+        # Preserve the single-tensor call for existing one-image adapters.
+        conditioning = tensors[0] if len(tensors) == 1 else tensors
+        image_args = (conditioning,)
+        if len(tensors) > 1 and model.get('_image_operation') != klein_profile.MULTI_OPERATION and 'max_sequence_length' not in native_options:
+            # Qwen counts all visual tokens against its encoder limit. Leave the
+            # native text allowance available even when ten pictures are present.
+            visual_tokens = sum(qwen_reference_tokens(t.shape[2], t.shape[1]) for t in tensors)
+            native_options['max_sequence_length'] = effective.get('max_sequence_length', 8192) + visual_tokens
+            effective['max_sequence_length'] = native_options['max_sequence_length']
         if 'strength' in request:
             edit_options['strength'] = request['strength']
-    result = pipeline.generate(request['prompt'], *image_args, width=request['width'], height=request['height'],
-        num_inference_steps=request['steps'], num_images_per_prompt=1, callback=callback,
-        **random_options, **edit_options,
-        **{key: request[key] for key in NATIVE_OPTIONS if key in request})
+    try:
+        result = pipeline.generate(request['prompt'], *image_args, width=request['width'], height=request['height'],
+            num_inference_steps=request['steps'], num_images_per_prompt=1, callback=callback,
+            rng_seed=request['seed'], **edit_options, **native_options)
+    except RuntimeError as error:
+        detail = str(error)
+        if (model.get('runtime_profile') == 'qwen-image-21' and 'decoder.up_blocks.' in detail
+                and 'Reshape' in detail and 'incompatible with input shape' in detail):
+            target = pipeline_target(model)
+            raise RuntimeError(
+                f"Qwen VAE decoder shape error on {target} at {request['width']}×{request['height']}. "
+                f"Compare the same export and size on another device to isolate the decoder failure.\n{detail}"
+            ) from error
+        raise
     # The callback's total is the runtime's actual schedule. Classic img2img
     # may use fewer steps than requested because of strength; compare against
     # that reported total, not num_inference_steps.
-    if progress['steps'] and progress['step'] < progress['steps']:
-        raise RuntimeError(f"Image pipeline returned after {progress['step']}/{progress['steps']} denoising steps; no artifact was published")
+    timings, completed = _image_stage_metrics(pipeline)
+    expected = progress['steps'] or request['steps']
+    if progress['step'] < expected and image_architecture(model) == 'Flux2KleinPipeline':
+        # GenAI can coalesce Klein callbacks on its progress thread. Its raw
+        # metrics contain one duration per completed denoising iteration of
+        # this generate() call, including when the final callback is omitted.
+        pixels = result.data
+        if (completed != expected or pixels.shape != (1, request['height'], request['width'], 3)
+                or pixels.dtype != 'uint8'):
+            raise RuntimeError(f"Could not verify all {expected} Klein denoising steps and a complete output image; no artifact was published")
+        progress.update(last_callback_step=progress['step'], completion_source='native_iteration_durations',
+                        step=completed, steps=expected)
+        conn.send({'kind': 'progress', 'step': completed, 'steps': expected, 'simulated': False})
+    elif progress['steps'] and progress['step'] < expected:
+        raise RuntimeError(f"Image pipeline returned after {progress['step']}/{expected} denoising steps; no artifact was published")
     inference = {'runtime': 'openvino', 'runtime_version': getattr(genai, '__version__', 'unknown'),
                  'pipeline': 'Image2ImagePipeline' if image_args else 'Text2ImagePipeline',
                  'seed': request['seed'], 'requested_steps': request['steps'], 'denoising': dict(progress),
-                 'returned_normally': True, 'visual_verification': 'not_performed', **effective}
+                 'returned_normally': True, 'visual_verification': 'not_performed', 'timings': timings, **effective}
+    if model.get('_image_operation') == klein_profile.MULTI_OPERATION:
+        inference.update(pipeline.details)
+    if 'lora' in model:
+        inference['lora_preset'] = {'id': model['id'], **image_lora.public_preset(model)}
+    if image_args:
+        inference['reference_count'] = len(request['input_images'])
     if model.get('runtime_profile') == 'qwen-image-21':
+        inference['runtime_source'] = 'server'
+        inference['random_generator'] = 'OpenVINO'
         inference['classifier_free_guidance'] = effective.get('guidance_scale', 4) > 1 and effective.get('negative_prompt') is not None
     # A retrievable artifact must always be a fully encoded image. A killed
     # worker can leave a .part file, never a truncated public PNG.
@@ -149,6 +206,14 @@ def _pipeline_setup(genai, ov, model):
     return properties, target, report
 
 
+def _streamed_token_count(tokens):
+    """GenAI can supply one token ID or a batch of accepted IDs per callback."""
+    try:
+        return len(tokens)
+    except TypeError:
+        return 1
+
+
 def _validate_split_inference(pipeline, progress=None):
     """Exercise both prefill and decode before advertising a split as ready.
 
@@ -159,7 +224,7 @@ def _validate_split_inference(pipeline, progress=None):
     counts = [0]
     class ProbeStreamer(genai.StreamerBase):
         def write(self, tokens):
-            counts[0] += len(tokens) if isinstance(tokens, list) else 1
+            counts[0] += _streamed_token_count(tokens)
             if progress is not None:
                 progress('tokens_reported', counts[0])
             return genai.StreamingStatus.RUNNING
@@ -188,9 +253,123 @@ def _validate_split_inference(pipeline, progress=None):
             'scope': 'short text prefill and decode; not image or long-context validation'}
 
 
+def _text_streamer_type(genai):
+    # The native base class is available only in the worker process. Keep the
+    # class per pipeline and all request buffers on the short-lived instance.
+    class Streamer(genai.StreamerBase):
+        def __init__(self, conn, tokenizer, timer):
+            super().__init__()
+            self.conn = conn
+            self.timer = timer
+            self.count = 0
+            self.last_emit = 0.0
+            self.finished = False
+            self.stop_requested = False
+            pieces = []
+            self.pieces = pieces
+
+            def on_text(piece):
+                pieces.append(piece)
+                return genai.StreamingStatus.RUNNING
+
+            # Reasoning and tool delimiters are separated by the API parser.
+            self.decoder = genai.TextStreamer(tokenizer, on_text, {"skip_special_tokens": False})
+
+        def poll_stop(self):
+            if not self.stop_requested and self.conn.poll(0):
+                if self.conn.recv() != {'action': 'cancel_text'}:
+                    raise ValueError('Unexpected control message during text generation')
+                self.stop_requested = True
+            return self.stop_requested
+
+        def write(self, tokens):
+            if self.poll_stop():
+                return genai.StreamingStatus.CANCEL
+            self.count += _streamed_token_count(tokens)
+            if self.timer:
+                self.timer.observe(self.count)
+            self.decoder.write(tokens)
+            now = time.monotonic()
+            if now - self.last_emit >= 0.02:
+                event = {"kind": "text", "text": "".join(self.pieces),
+                         "generated_tokens": self.count, "accuracy": "exact"}
+                if self.timer:
+                    event["timings"] = self.timer.snapshot(self.count)
+                self.conn.send(event)
+                self.last_emit = now
+            return genai.StreamingStatus.RUNNING
+
+        def end(self):
+            if not self.finished:
+                self.decoder.end()
+                self.finished = True
+
+    return Streamer
+
+
+def _native_text(conn, pipeline, model, request, genai, streamer_type):
+    """Keep native inputs, outputs and callbacks out of the idle worker."""
+    import numpy as np
+    import openvino as ov
+
+    tokenizer = pipeline.get_tokenizer()
+    config = pipeline.get_generation_config()
+    configure_output(genai, config, request.get("response_format"))
+    config.max_new_tokens = request["max_tokens"]
+    config.do_sample = request.get("temperature", 0.0) > 0
+    if config.do_sample:
+        config.temperature = request["temperature"]
+    config.apply_chat_template = False
+    config.num_return_sequences = 1
+    config.num_beams = 1
+    configure_generation(config, model, {**request.get("generation", {}), "temperature": request.get("temperature", 0)})
+    apply_sampling(config, request.get('generation', {}))
+    conn.send({'kind': 'sampling', 'settings': sampling_snapshot(config)})
+    prepared = request["prepared"]
+    inputs = (ov.Tensor(np.array([prepared["token_ids"]], dtype=np.int64))
+              if model["pipeline"] == "llm" else prepared["text"])
+    timer = GenerationTimer(prepared["context"]["input_tokens"]) if request.get("timings_per_token") else None
+    streamer = streamer_type(conn, tokenizer, timer)
+    image_options = {}
+    if prepared.get("images"):
+        from PIL import Image
+        tensors = []
+        for info in prepared["images"]:
+            with Image.open(info["path"]) as im:
+                tensors.append(ov.Tensor(np.array(im.convert("RGB"), dtype=np.uint8)[None]))
+        image_options["images"] = tensors
+    result = pipeline.generate(inputs, generation_config=config, streamer=streamer, **image_options)
+    streamer.end()
+    if streamer.poll_stop():
+        # CANCEL rolls back this generation in GenAI. Acknowledge
+        # only after native generate() and streamer cleanup return.
+        conn.send({'kind': 'cancelled', 'worker_reusable': True})
+        return
+    if timer:
+        timer.finish()
+    if hasattr(result, "tokens"):
+        text = tokenizer.decode(result.tokens[0], skip_special_tokens=False)
+        generated = len(result.tokens[0])
+    else:
+        text = "".join(streamer.pieces) if streamer.count else (result.texts[0] if hasattr(result, "texts") else str(result))
+        generated = streamer.count
+    runtime_input = None
+    perf = getattr(result, "perf_metrics", None)
+    if perf is not None:
+        runtime_input = perf.get_num_input_tokens()
+        generated = perf.get_num_generated_tokens()
+    cached = prefix_cache_hit_tokens(perf, runtime_input)
+    conn.send({"kind": "result", "text": text, "generated_tokens": generated,
+               "input_tokens": runtime_input, "accuracy": "exact",
+               **({"cached_tokens": cached} if cached is not None else {}),
+               **({"timings": timer.snapshot(generated, runtime_input, perf, cached_tokens=cached)} if timer else {})})
+
+
 def _child(conn, mode, model, job_name=None):
     placement_report = {}
     properties = {}
+    loading_target = None
+    warning = None
     fault_stream = enable_fault_log(model.get('_worker_fault_log'))
     try:
         if job_name:
@@ -206,9 +385,19 @@ def _child(conn, mode, model, job_name=None):
                "image": genai.Text2ImagePipeline}[model["pipeline"]]
         if model['pipeline'] == 'image' and model.get('_image_operation') == 'edit':
             cls = genai.Image2ImagePipeline
-        properties, target, placement_report = _pipeline_setup(genai, ov, model)
+        properties, loading_target, placement_report = _pipeline_setup(genai, ov, model)
+        warning = xattention_kv_warning(ov, model, loading_target, properties)
+        if warning:
+            conn.send({'kind': 'worker_diagnostics', 'sparse_kv_warning': warning})
         affinity_reader = properties.pop('_lazyrig_affinity_reader', None)
-        pipeline = cls(model["path"], target, **properties)
+        if model.get('_image_operation') == klein_profile.MULTI_OPERATION:
+            from .klein_multi import KleinMultiEdit
+            pipeline = KleinMultiEdit(model, loading_target, properties)
+        elif 'lora' in model:
+            pipeline = image_lora.load_pipeline(genai, cls, model, loading_target, properties)
+        else:
+            pipeline = cls(model["path"], loading_target, **properties)
+        loading_target = None
         if affinity_reader is not None:
             affinity_reader.verify_loaded(placement_report)
         selected = model.get('_placement', {}).get('devices', [])
@@ -220,95 +409,20 @@ def _child(conn, mode, model, job_name=None):
             placement_report['runtime_validation'] = _validate_split_inference(pipeline, probe_progress)
         if model['pipeline'] == 'image':
             configure_diffusion(genai, pipeline, model)
+        scheduler = properties.get('scheduler_config')
+        supplied = {key: getattr(scheduler, key) for key in
+                    ('enable_prefix_caching', 'max_num_batched_tokens', 'cache_interval_multiplier',
+                     'cache_size', 'max_num_seqs', 'dynamic_split_fuse', 'use_sparse_attention')
+                    if hasattr(scheduler, key)}
         conn.send({"kind": "ready", "pid": os.getpid(), 'placement_preflight': placement_report,
-                   'cooperative_text_stop': True})
+                   'scheduler_config': supplied, 'cooperative_text_stop': True})
+        streamer_type = None
         while True:
             request = conn.recv()
             if request["action"] == "text":
-                import openvino as ov
-                import numpy as np
-                tokenizer = pipeline.get_tokenizer()
-                pieces, counts = [], [0]
-                last_emit = [0.0]
-                stop_requested = [False]
-
-                def on_text(piece):
-                    pieces.append(piece)
-                    return genai.StreamingStatus.RUNNING
-
-                # Preserve think/tool delimiters until the API parser has
-                # separated channels; default decoding may remove them.
-                decoder = genai.TextStreamer(tokenizer, on_text, {"skip_special_tokens": False})
-
-                class Streamer(genai.StreamerBase):
-                    def __init__(self):
-                        super().__init__()
-                        self.finished = False
-                    def write(self, tokens):
-                        if _text_stop_requested(conn, stop_requested):
-                            return genai.StreamingStatus.CANCEL
-                        ids = tokens if isinstance(tokens, list) else [tokens]
-                        counts[0] += len(ids)
-                        if timer:
-                            timer.observe(counts[0])
-                        decoder.write(tokens)
-                        if time.monotonic() - last_emit[0] >= 0.02:
-                            conn.send({"kind": "text", "text": "".join(pieces), "generated_tokens": counts[0], "accuracy": "exact",
-                                       **({"timings": timer.snapshot(counts[0])} if timer else {})})
-                            last_emit[0] = time.monotonic()
-                        return genai.StreamingStatus.RUNNING
-                    def end(self):
-                        if not self.finished:
-                            decoder.end()
-                            self.finished = True
-
-                config = pipeline.get_generation_config()
-                configure_output(genai, config, request.get("response_format"))
-                config.max_new_tokens = request["max_tokens"]
-                config.do_sample = request.get("temperature", 0.0) > 0
-                if config.do_sample:
-                    config.temperature = request["temperature"]
-                config.apply_chat_template = False
-                config.num_return_sequences = 1
-                config.num_beams = 1
-                configure_generation(config, model, {**request.get("generation", {}), "temperature": request.get("temperature", 0)})
-                apply_sampling(config, request.get('generation', {}))
-                conn.send({'kind': 'sampling', 'settings': sampling_snapshot(config)})
-                prepared = request["prepared"]
-                inputs = (ov.Tensor(np.array([prepared["token_ids"]], dtype=np.int64))
-                          if model["pipeline"] == "llm" else prepared["text"])
-                timer = GenerationTimer(prepared["context"]["input_tokens"]) if request.get("timings_per_token") else None
-                streamer = Streamer()
-                image_options = {}
-                if prepared.get("images"):
-                    from PIL import Image
-                    tensors = []
-                    for info in prepared["images"]:
-                        with Image.open(info["path"]) as im:
-                            tensors.append(ov.Tensor(np.array(im.convert("RGB"), dtype=np.uint8)[None]))
-                    image_options["images"] = tensors
-                result = pipeline.generate(inputs, generation_config=config, streamer=streamer, **image_options)
-                streamer.end()
-                if _text_stop_requested(conn, stop_requested):
-                    # CANCEL rolls back this generation in GenAI. Acknowledge
-                    # only after native generate() and streamer cleanup return.
-                    conn.send({'kind': 'cancelled', 'worker_reusable': True})
-                    continue
-                if timer:
-                    timer.finish()
-                if hasattr(result, "tokens"):
-                    text = tokenizer.decode(result.tokens[0], skip_special_tokens=False)
-                    generated = len(result.tokens[0])
-                else:
-                    text = "".join(pieces) if counts[0] else (result.texts[0] if hasattr(result, "texts") else str(result))
-                    generated = counts[0]
-                runtime_input = None
-                if hasattr(result, "perf_metrics"):
-                    runtime_input = result.perf_metrics.get_num_input_tokens()
-                    generated = result.perf_metrics.get_num_generated_tokens()
-                conn.send({"kind": "result", "text": text, "generated_tokens": generated,
-                           "input_tokens": runtime_input, "accuracy": "exact",
-                           **({"timings": timer.snapshot(generated, runtime_input, getattr(result, "perf_metrics", None))} if timer else {})})
+                if streamer_type is None:
+                    streamer_type = _text_streamer_type(genai)
+                _native_text(conn, pipeline, model, request, genai, streamer_type)
             elif request["action"] in {"image", "image_edit"}:
                 target = Path(request["output_path"])
                 inference = _native_image(conn, pipeline, model, request)
@@ -319,6 +433,7 @@ def _child(conn, mode, model, job_name=None):
                 conn.send({'kind': 'cancelled', 'worker_reusable': True})
             else:
                 raise ValueError("Unsupported worker action")
+            del request  # The worker may remain blocked in recv() between turns.
     except EOFError:
         pass
     except Exception as exc:
@@ -326,6 +441,7 @@ def _child(conn, mode, model, job_name=None):
             failed_report = getattr(exc, 'placement_preflight', None) or placement_report
             conn.send({"kind": "error", "error": type(exc).__name__ + ": " + str(exc),
                        **kernel_build_failure(exc),
+                       **sparse_layout_failure(exc, model, properties, loading_target, warning),
                        **attention_cache_failure(exc, properties),
                        **({'placement_preflight': failed_report} if failed_report else {})})
         except (BrokenPipeError, EOFError, OSError):
@@ -363,26 +479,27 @@ class ProcessWorker:
                     check_deadline(cancelled)
                     memory_guard.check()
 
-                model, self._placement_view = prepare_manual_view(model, preparation_checkpoint)
+                if model.get('_image_operation') == klein_profile.MULTI_OPERATION:
+                    model, self._placement_view = klein_profile.prepare_text_view(model, preparation_checkpoint)
+                elif model.get('pipeline') == 'image' and model.get('lora'):
+                    from .klein_view import prepare_klein_view
+                    model, self._placement_view = prepare_klein_view(model, preparation_checkpoint)
+                else:
+                    model, self._placement_view = prepare_manual_view(model, preparation_checkpoint)
             self._fault_log_path = create_fault_log()
             model = {**model, '_worker_fault_log': self._fault_log_path}
-            if mode == "openvino" and model.get("runtime_profile", "default") != "default":
-                from .conversion import ensure_profile, ROOT
-                python = ensure_profile(model["runtime_profile"], cancelled, lambda t: print(t, end="", flush=True),
-                                        ROOT / ".runtime" / "profile-setup.log")
-                self._external(python, mode, model, cancelled, memory_guard=memory_guard)
-            else:
-                self._prepare_load_memory(memory_guard)
-                ctx = mp.get_context("spawn")
-                self.conn, child = ctx.Pipe()
-                self.process = ctx.Process(target=_spawn_child, args=(child, mode, model, self._job.name if self._job else None), daemon=True)
-                try:
-                    self.process.start()
-                finally:
-                    child.close()
+            self._prepare_load_memory(memory_guard)
+            ctx = mp.get_context("spawn")
+            self.conn, child = ctx.Pipe()
+            self.process = ctx.Process(target=_spawn_child, args=(child, mode, model, self._job.name if self._job else None), daemon=True)
+            try:
+                self.process.start()
+            finally:
+                child.close()
             event = next(self._receive(timeout, cancelled, memory_guard=memory_guard, stage='loading'))
             if event["kind"] != "ready":
                 raise RuntimeError("Worker did not become ready")
+            self.scheduler_config = event.get('scheduler_config', {})
             self._report_load_memory(memory_guard, 'ready')
         except BaseException as operation_error:
             if self._placement_view is None:
@@ -483,7 +600,7 @@ class ProcessWorker:
                 if item.get('kind') == 'worker_diagnostics':
                     if not hasattr(self, 'worker_diagnostics'):
                         self.worker_diagnostics = {}
-                    for key in ('runtime', 'fault_handler_enabled', 'validation'):
+                    for key in ('runtime', 'fault_handler_enabled', 'validation', 'sparse_kv_warning'):
                         if key in item:
                             self.worker_diagnostics[key] = copy.deepcopy(item[key])
                     continue
@@ -498,7 +615,7 @@ class ProcessWorker:
                 if item["kind"] == "error":
                     error = NativeWorkerError(item["error"])
                     error.worker_stage = stage
-                    if item.get('error_code') == 'gpu_kernel_build_failed':
+                    if item.get('error_code') in {'gpu_kernel_build_failed', 'gpu_sparse_layout_unavailable'}:
                         error.error_code = item['error_code']
                     if item.get('error_code') == 'attention_cache_budget_exceeded':
                         error.error_code = item['error_code']
@@ -522,46 +639,6 @@ class ProcessWorker:
                     return
             elif not self.process.is_alive():
                 raise self._exit_error(cancelled, stage, deadline)
-
-    def _external(self, python, mode, model, cancelled, memory_guard=None):
-        # Authenticated loopback IPC keeps nightly libraries separate from the LLM.
-        from multiprocessing.connection import Listener
-        from .conversion import quiet_environment, ROOT
-        secret = os.urandom(32)
-        with Listener(("127.0.0.1", 0), authkey=secret) as listener:
-            listener._listener._socket.settimeout(time_budget(.2, cancelled))
-            env = quiet_environment()
-            env["LAZYRIG_WORKER_SECRET"] = secret.hex()
-            env["HF_HUB_OFFLINE"] = "1"
-            if memory_guard is not None:
-                self._prepare_load_memory(memory_guard)
-            elif os.name == 'nt' and not getattr(self, '_job', None):
-                from .windows_job import WindowsJob
-                self._job = WindowsJob()
-            process = subprocess.Popen([str(python), "-m", "lazyrig.worker", str(listener.address[1])],
-                                       cwd=str(ROOT), env=env, stdin=subprocess.DEVNULL,
-                                       start_new_session=os.name != 'nt')
-            self.process = ExternalProcess(process)
-            deadline = time.monotonic() + time_budget(30, cancelled)
-            try:
-                while True:
-                    if cancelled.is_set():
-                        raise Cancelled()
-                    if memory_guard is not None:
-                        memory_guard.check()
-                    if not self.process.is_alive():
-                        raise self._exit_error(cancelled, 'connection')
-                    if time.monotonic() > deadline:
-                        raise RuntimeError("Isolated model runtime could not connect")
-                    try:
-                        self.conn = listener.accept()
-                        break
-                    except socket.timeout:
-                        continue
-                self.conn.send({"mode": mode, "model": model, 'job_name': self._job.name if getattr(self, '_job', None) else None})
-            except BaseException:
-                self.close()
-                raise
 
     def run(self, request, timeout, cancelled):
         try:
@@ -600,7 +677,7 @@ class ProcessWorker:
                     process.terminate()
                     process.join(3)
                 # Clear descendants in our POSIX session even if the leader has
-                # already exited. All external launches own a new session.
+                # already exited. Workers start in their own session.
                 if os.name != 'nt':
                     try:
                         os.killpg(process.pid, signal.SIGKILL)
@@ -643,39 +720,6 @@ class ProcessWorker:
             self._fault_log_path = None
 
 
-class ExternalProcess:
-    def __init__(self, process):
-        self.process = process
-
-    def is_alive(self):
-        return self.process.poll() is None
-
-    @property
-    def pid(self):
-        return self.process.pid
-
-    @property
-    def exitcode(self):
-        return self.process.poll()
-
-    def terminate(self):
-        self.process.terminate()
-
-    def kill(self):
-        self.process.kill()
-
-    def join(self, timeout=None):
-        try:
-            self.process.wait(timeout)
-        except subprocess.TimeoutExpired:
-            pass
-
-    def close(self):
-        # Popen exposes the Windows process handle; wait() alone leaves it open.
-        if os.name == 'nt':
-            self.process._handle.Close()
-
-
 class StoppedProcess:
     def __init__(self, pid):
         self.pid = pid
@@ -683,9 +727,3 @@ class StoppedProcess:
     def is_alive(self):
         return False
 
-
-if __name__ == "__main__":
-    from multiprocessing.connection import Client
-    connection = Client(("127.0.0.1", int(sys.argv[1])), authkey=bytes.fromhex(os.environ.pop("LAZYRIG_WORKER_SECRET")))
-    configuration = connection.recv()
-    _child(connection, configuration["mode"], configuration["model"], configuration.get('job_name'))

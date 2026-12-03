@@ -6,6 +6,7 @@ import threading
 import time
 import traceback
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import Mock, patch
 
 from lazyrig.admission import AdmissionError
@@ -115,6 +116,64 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(len(results), 1)
         self.assertEqual(self.wait_terminal(active['id'])['status'], 'cancelled')
+
+    def test_session_is_reserved_before_reading_and_preparing_its_history(self):
+        session = self.service.store.session()
+        request = {'session_id': session, 'model': 'qwen-chat', 'tools_enabled': False,
+                   'prompt': 'Read my earlier messages', 'max_tokens': 16}
+        entered, release = threading.Event(), threading.Event()
+        self.releases.append(release)
+        capture = self.service.images.capture
+        def delayed_capture(*args):
+            entered.set()
+            self.assertTrue(release.wait(5))
+            return capture(*args)
+        with ThreadPoolExecutor(1) as pool, patch.object(self.service.images, 'capture', side_effect=delayed_capture):
+            first = pool.submit(self.service.submit, request)
+            try:
+                self.assertTrue(entered.wait(2))
+                with self.assertRaisesRegex(ValueError, 'active job'):
+                    self.service.submit({**request, 'prompt': 'Second turn'})
+            finally:
+                release.set()
+            self.assertEqual(self.wait_terminal(first.result()['id'])['status'], 'completed')
+        self.assertEqual(self.wait_terminal(self.service.submit(request)['id'])['status'], 'completed')
+
+    def test_api_history_and_job_are_committed_together(self):
+        history = [{'role': role, 'content': f'{role} {turn}'}
+                   for turn in range(8) for role in ('user', 'assistant')]
+        request = {**CHAT, 'messages': [*history, *CHAT['messages']]}
+        store = self.service.store
+        statements = []
+        store.db.set_trace_callback(statements.append)
+        try:
+            job = start_chat(self.service, request, idempotency_key='batch-history')
+            self.assertEqual(self.wait_terminal(job['id'])['status'], 'completed')
+        finally:
+            store.db.set_trace_callback(None)
+        self.assertEqual(store.messages(job['session_id'])[:-1], request['messages'])
+        # The accepted request identity, job and whole incoming history share
+        # one commit. Writing each historical turn separately used to leave
+        # orphaned transcripts and add a disk sync per incoming message.
+        first = next(i for i, sql in enumerate(statements) if sql.startswith('INSERT INTO jobs('))
+        commit = statements.index('COMMIT', first)
+        transaction = statements[first:commit]
+        self.assertTrue(any(sql.startswith('INSERT INTO sessions ') for sql in transaction))
+        self.assertTrue(any(sql.startswith('INSERT INTO image_request_keys ') for sql in transaction))
+        self.assertEqual(sum(sql.startswith('INSERT INTO messages(') for sql in transaction), len(history))
+
+    def test_failed_api_history_write_leaves_no_session_job_or_retry_key(self):
+        store = self.service.store
+        store.db.execute("CREATE TRIGGER reject_assistant BEFORE INSERT ON messages "
+                         "WHEN json_extract(NEW.body, '$.role') = 'assistant' "
+                         "BEGIN SELECT RAISE(ABORT, 'fixture write failure'); END")
+        request = {**CHAT, 'messages': [*CHAT['messages'], {'role': 'assistant', 'content': 'Old reply'}, *CHAT['messages']]}
+        with self.assertRaises(AdmissionError):
+            start_chat(self.service, request, idempotency_key='retry-after-storage-recovery')
+        self.assertFalse(store.sessions())
+        self.assertFalse(store.jobs())
+        for table in ('messages', 'image_request_keys'):
+            self.assertEqual(store.db.execute('SELECT COUNT(*) FROM ' + table).fetchone()[0], 0)
 
     def test_matching_retries_prepare_and_launch_exactly_once(self):
         entered, release = threading.Event(), threading.Event()
@@ -359,9 +418,9 @@ class AdmissionTests(unittest.TestCase):
 
     def test_initial_event_failure_uses_terminal_fallback_if_final_write_also_fails(self):
         original = self.service.store.save_job
-        def save_initial_only(job, retry_identity=None):
+        def save_initial_only(job, retry_identity=None, **options):
             if retry_identity is not None:
-                return original(job, retry_identity=retry_identity)
+                return original(job, retry_identity=retry_identity, **options)
             raise OSError('simulated terminal write failure')
         with patch.object(self.service.store, 'save_job', side_effect=save_initial_only), \
                 patch.object(self.service.store, 'event', side_effect=OSError('simulated event failure')), \

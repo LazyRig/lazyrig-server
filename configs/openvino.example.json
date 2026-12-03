@@ -15,6 +15,11 @@
   "devices": [],
   "models": [],
   "terminal_metrics": true,
+  "chat_tool_limits": {
+    "max_tool_rounds": 64,
+    "max_tool_calls": 256,
+    "max_tool_calls_per_round": 32
+  },
   "context_compaction": {
     "enabled": true,
     "threshold": 0.75,

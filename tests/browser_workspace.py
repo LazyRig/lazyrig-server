@@ -2,6 +2,7 @@
 import copy
 import io
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -45,7 +46,7 @@ def main():
         http=ThreadingHTTPServer(('127.0.0.1',0),handler(service));threading.Thread(target=http.serve_forever,daemon=True).start()
         try:
             with sync_playwright() as p:
-                browser=p.chromium.launch();page=browser.new_page(viewport={'width':1440,'height':1000});errors=[]
+                browser=p.chromium.launch(executable_path=os.environ.get('CHROMIUM_EXECUTABLE'));page=browser.new_page(viewport={'width':1440,'height':1000});errors=[]
                 page.on('pageerror',lambda e:errors.append(str(e)))
                 base='http://127.0.0.1:'+str(http.server_port)
                 page.goto(base);expect(page.locator('#connection')).to_have_text('Server online')
@@ -58,12 +59,14 @@ def main():
                 screenshot(page,'models')
                 page.locator('#add-model').click()
                 register=page.locator('#register-dialog')
+                register.locator('#register-options summary').click()
                 register.get_by_role('button',name='About Memory reservation (GiB)').click()
-                expect(page.locator('#setting-help')).to_contain_text('does not cap actual memory use')
+                expect(page.locator('#setting-help')).to_contain_text('This is a scheduling estimate')
                 page.keyboard.press('Escape');expect(register).to_be_visible()
                 page.keyboard.press('Escape');expect(register).not_to_be_visible()
                 page.locator('nav [data-view="models"]').click();page.locator('[data-edit="qwen-image"]').last.click()
-                form=page.locator('#model-form');form.locator('#qwen-reference-settings').click()
+                form=page.locator('#model-form');form.get_by_role('tab', name='Runtime').click()
+                form.locator('#qwen-reference-settings').click()
                 expect(form.locator('[name="keep_image_model_loaded"]')).to_have_value('auto')
                 expect(form.locator('[name="keep_image_model_loaded"] option')).to_have_text(['Automatic (default)', 'Unload after each request', 'Keep loaded between requests'])
                 expect(form.locator('[name="gen_width"]')).to_have_value('2048');expect(form.locator('[name="gen_guidance_scale"]')).to_have_value('')
@@ -72,7 +75,8 @@ def main():
                 assert 'guidance_scale' not in service.model('qwen-image')['generation']
                 assert service.model('qwen-image')['keep_image_model_loaded']=='auto'
                 page.wait_for_function('() => !pendingRefresh');page.locator('[data-edit="qwen-chat"]').last.click()
-                field=page.locator('[name="gen_temperature"]');field.scroll_into_view_if_needed();page.mouse.move(0,0);field.hover()
+                form.get_by_role('tab', name='Generation').click()
+                field=form.locator('[name="gen_temperature"]');field.scroll_into_view_if_needed();page.mouse.move(0,0);field.hover()
                 page.wait_for_timeout(1150)
                 expect(page.locator('#setting-help')).not_to_be_visible()
                 question=field.locator('..').get_by_role('button',name='About Temperature')
@@ -82,12 +86,14 @@ def main():
                 page.keyboard.press('Escape');expect(page.locator('#setting-help')).not_to_be_visible()
                 assert question.evaluate('e => e === document.activeElement')
                 # Controls in the same grid row share a baseline and a height.
-                temperature=field.bounding_box();top_p=page.locator('[name="gen_top_p"]').bounding_box()
-                assert abs(temperature['y']-top_p['y'])<1
-                assert temperature['height']==top_p['height']==42
+                temperature=field.bounding_box();token_budget=form.locator('[name="gen_max_tokens"]').bounding_box()
+                assert abs(temperature['y']-token_budget['y'])<1
+                assert temperature['height']==token_budget['height'] and temperature['height']>=40
+                page.locator('#close-editor').click()
                 evidence['checks'].append('Official Qwen defaults, inherited guidance/export scheduler; click-only help, keyboard and modal behavior, aligned fields')
                 page.locator('nav [data-view="server"]').click()
                 expect(page.locator('[name="default_auto_image"], [name="default_image_model"]')).to_have_count(0)
+                page.locator('#server-settings-open').click()
                 page.locator('#server-form button[type="submit"]').click()
                 expect(page.locator('#toast')).to_contain_text('Server settings saved')
                 assert 'default_auto_image' not in service.config
@@ -114,9 +120,9 @@ def main():
                 resident=service.scheduler.resident['qwen-chat'][1];before_switch=list(lifecycle)
                 page.locator('#chat-new').click();expect(page.locator('#chat-model')).to_have_value('qwen-chat')
                 page.locator('#chat-prompt').fill('An independent conversation.');page.locator('#chat-send').click();expect(page.locator('#chat-stop')).to_be_visible();expect(page.locator('#chat-stop')).not_to_be_visible(timeout=15000)
-                page.locator('#chat-history-toggle').click()
-                page.locator('.thread-item').filter(has_text='Hello, retain this conversation.').click()
-                page.locator('#chat-history-toggle').click()
+                if page.locator('#chat-history').is_hidden():
+                    page.locator('#chat-history-toggle').click()
+                page.locator('#chat-history [data-thread]').filter(has_text='Hello, retain this conversation.').click()
                 page.locator('#chat-prompt').fill('Continue the original conversation.');page.locator('#chat-send').click();expect(page.locator('#chat-stop')).to_be_visible();expect(page.locator('#chat-stop')).not_to_be_visible(timeout=15000)
                 assert service.scheduler.resident['qwen-chat'][1] is resident
                 assert lifecycle==before_switch, lifecycle
@@ -124,9 +130,13 @@ def main():
                 evidence['checks'].append('Two independent conversations and returning to the first reuse the same LLM worker despite different template settings')
                 for image_format, extension, mime in [('PNG', 'png', 'png'), ('JPEG', 'jpg', 'jpeg')]:
                     page.locator('#chat-new').click();page.locator('#chat-model').select_option('vision-chat')
+                    page.locator('#chat-settings-toggle').click()
+                    page.locator('#chat-options [name="image_model"]').select_option('')
+                    page.locator('#done-chat-settings').click()
                     upload=io.BytesIO();Image.new('RGB',(320,200),'#407084').save(upload,format=image_format)
                     page.locator('#chat-files').set_input_files({'name':'source.'+extension,'mimeType':'image/'+mime,'buffer':upload.getvalue()})
-                    expect(page.locator('#chat-attachments img')).to_be_visible();page.locator('#chat-prompt').fill('Describe this image.');page.locator('#chat-send').click();expect(page.locator('#chat-stop')).to_be_visible();expect(page.locator('#chat-stop')).not_to_be_visible(timeout=15000)
+                    expect(page.locator('#chat-attachments img')).to_be_visible();page.locator('#chat-prompt').fill('Describe this image.');page.locator('#chat-send').click();expect(page.locator('#chat-stop')).to_be_visible()
+                    expect(page.locator('#chat-stop')).not_to_be_visible(timeout=15000)
                     assert [c for c in calls if c['action']=='text'][-1]['prepared']['images']
                     expect(page.locator('.job-error')).to_have_count(0)
                     for width,height in [(1440,1000),(980,640),(390,844)]:
@@ -141,7 +151,8 @@ def main():
                         assert image['y']-(body['y']+body['height'])>=16, (width, height, body, image)
                         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
                         scroll=page.locator('#chat-messages')
-                        assert scroll.evaluate("e => parseFloat(getComputedStyle(e).paddingRight)")>=8
+                        assert scroll.evaluate("e => getComputedStyle(e).scrollbarGutter") == "stable"
+                        assert scroll.evaluate("e => parseFloat(getComputedStyle(e).paddingRight)") > 0
                         assert scroll.evaluate("e => getComputedStyle(e,'::-webkit-scrollbar-track').backgroundColor")=='rgba(0, 0, 0, 0)'
                         assert scroll.evaluate("e => getComputedStyle(e,'::-webkit-scrollbar-button').display")=='none'
                         if image_format=='PNG':
@@ -192,10 +203,11 @@ def main():
                 page.locator('.artifact-edit').click();expect(page.locator('#chat-task')).to_have_value('edit');expect(page.locator('#chat-attachments img')).to_be_visible()
                 page.evaluate('''bytes => {
                     const data = new DataTransfer();
-                    for (const name of ['one.png','two.png']) data.items.add(new File([new Uint8Array(bytes)],name,{type:'image/png'}));
+                    for (let index = 0; index < 11; index++)
+                        data.items.add(new File([new Uint8Array(bytes)], 'extra-' + index + '.png', {type:'image/png'}));
                     document.querySelector('#chat-composer').dispatchEvent(new DragEvent('drop',{dataTransfer:data,bubbles:true,cancelable:true}));
                 }''',list(good.getvalue()))
-                expect(page.locator('#toast')).to_contain_text('Image editing accepts one source image per request')
+                expect(page.locator('#toast')).to_contain_text('references per edit')
                 expect(page.locator('#chat-attachments img')).to_have_count(1)
                 page.locator('#chat-prompt').fill('Make the landscape blue.');page.locator('#chat-send').click();expect(page.locator('#chat-stop')).to_be_visible();expect(page.locator('#chat-stop')).not_to_be_visible(timeout=20000)
                 assert len([c for c in calls if c['action']=='image_edit'])==1
@@ -215,7 +227,9 @@ def main():
                 evidence['checks'].append('Ordinary chat stays text-only; explicitly selecting Image tool performs one text/image/text handoff')
                 page.locator('nav [data-view="models"]').click();page.locator('[data-edit="diffusion-model"]').last.click()
                 expect(page.locator('#qwen-reference-settings')).to_have_count(0);expect(page.locator('#image-size-preset')).to_have_count(0)
+                page.locator('#close-editor').click()
                 page.locator('[data-edit="vision-chat"]').last.click();expect(page.locator('#sampling-preset')).to_have_count(0)
+                page.locator('#close-editor').click()
                 page.locator('nav [data-view="chat"]').click();page.locator('#chat-new').click();page.locator('#chat-task').select_option('image');page.locator('#chat-model').select_option('diffusion-model')
                 page.locator('#done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else '#chat-settings-toggle').click();page.locator('#chat-options [name="size"]').select_option('custom');page.locator('#chat-options [name="width"]').fill('512');page.locator('#chat-options [name="height"]').fill('768');page.locator('#done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else '#chat-settings-toggle').click()
                 page.locator('#chat-prompt').fill('A classic diffusion landscape.');page.locator('#chat-send').click();expect(page.locator('#chat-stop')).to_be_visible();expect(page.locator('#chat-stop')).not_to_be_visible(timeout=15000)

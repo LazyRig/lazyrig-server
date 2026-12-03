@@ -5,6 +5,12 @@ documented [API subset](API.md) when connecting a chat client, an image tool or
 your own application. Client setup uses the same API whether LazyRig is hosted
 on Windows or Linux.
 
+To connect **Blender or another MCP tool server to LazyRig Chat**, follow the
+[MCP guide](MCP.md). v0.42 supports local stdio commands, Streamable HTTP and
+legacy SSE, with per-conversation selection and approval before tool execution.
+Those connections are managed in **MCP connections**; the API settings below are
+for applications that use LazyRig as their inference provider.
+
 ## Configure the server
 
 1. Open the administration console at `http://127.0.0.1:8765` on the server machine. Check that the displayed version matches your installation.
@@ -17,8 +23,9 @@ Models load automatically. [Model residency](MODEL-SETTINGS.md#keep-multiple-mod
 
 Client tool calls and their follow-up messages reuse the compatible loaded chat
 model. Changing `max_tokens`, `max_completion_tokens`, sampling or prompt history
-does not reload it. Explicit client output limits take precedence; 8,192 is the
-fallback when neither the client nor the model supplies a limit. A rejected tool
+does not reload it. Explicit client output limits take precedence. When neither
+the client nor the model supplies a limit, the server reserves half the context
+window for output, up to 8,192 tokens. A rejected tool
 call or invalid JSON response still fails the request, but keeps the live text
 worker if inference completed normally. Native failures, Stop and deadlines
 still retire it. `generation complete` in the terminal describes inference only;
@@ -118,7 +125,7 @@ For external frontends, enable `stream: true` and allow sufficient time for mode
 
 LazyRig accepts `chat_template_kwargs`, `reasoning_effort` and `timings_per_token` on chat requests. You may keep the frontend's template options and reasoning selector enabled. Template options apply per request; `none` disables thinking. If the frontend sends both a positive effort and `chat_template_kwargs: {"enable_thinking": false}`, thinking remains disabled. Qwen3.8 maps frontend `minimal`/`high` to its native `low`/`xhigh` levels.
 
-If the same unsupported-fields message remains after upgrading, stop the old server process, replace the application files, start it again and refresh the administration page. Check the version reported by `/api/health` at the exact endpoint configured in the frontend matches your installed release. No setup reinstall is needed for this patch. Invalid field types and unsupported fields beyond the documented API still receive validation errors.
+If the same unsupported-fields message remains after upgrading, check `/api/health` at the address configured in the frontend. If it identifies the old release, stop that server and follow the [upgrade steps](UPGRADING.md). Invalid field types and fields outside the documented API receive validation errors.
 
 ## Hermes response channels and titles
 
@@ -153,11 +160,11 @@ hermes
 
 Existing explicit provider settings can take precedence over environment fallbacks. Keep credentials in your existing key/environment configuration. No OpenAI cloud account or cloud model is involved when the configured URL points to LazyRig.
 
-Hermes's edit path calls `client.images.edit(...)` with a named source file. LazyRig accepts that multipart format (`image` or a single `image[]`), plus JSON for direct callers. Send **one source image**, an edit prompt, `model`, and optionally `size` and `n: 1`. The default result contains `b64_json`, which Hermes can save without a second authenticated request. Examples are in [API.md](API.md#image-editing). A local file available to Hermes can be uploaded; a client-side path in a JSON request cannot be opened by the server. Hermes may reject a private artifact URL before contacting the server; use its saved local output as the source, or make a direct JSON edit request with LazyRig's artifact path.
+Hermes's edit path calls `client.images.edit(...)` with a named source file. LazyRig accepts that multipart format. Clients that expose multiple inputs can repeat `image[]` or send an ordered JSON array for Qwen-Image-2.1. Supply an edit prompt, `model`, and optionally `size` and `n: 1`. The default result contains `b64_json`, which Hermes can save without a second authenticated request. Examples are in [API.md](API.md#image-editing). A local file available to Hermes can be uploaded; a client-side path in a JSON request cannot be opened by the server. Hermes may reject a private artifact URL before contacting the server; use its saved local output as the source, or make a direct JSON edit request with LazyRig's artifact path.
 
 Check **Models → Settings → Image editing** before testing. A complete Qwen-Image-2.1 export needs `vae_encoder`, `vision_encoder`, and `text_encoder_i2i` XML/BIN pairs. Use **Chat → Edit image** to verify the upload/API route. The server switches between generation and editing automatically; manual unloading or a second model registration is unnecessary.
 
-Ask for square 1024×1024 output initially. Hermes may select 1536×1024 or 1024×1536 for other aspect ratios; raise the image model's maximum dimensions and memory reservation if you want those sizes. Qwen edits do not use `strength`. Masks, multiple reference images and transparent output are not supported by this adapter.
+Ask for square 1024×1024 output initially. Hermes may select 1536×1024 or 1024×1536 for other aspect ratios; raise the image model's maximum dimensions and memory reservation if you want those sizes. Qwen edits do not use `strength`. Qwen accepts up to ten references and produces an opaque PNG.
 
 Keep the client's timeout long enough for native model loading and editing; a subsequent chat request may also wait for LLM restoration. Direct integrations may use `Prefer: respond-async` and poll the returned result URL; Hermes's standard SDK image call is synchronous. Closing a synchronous request cancels unfinished work. A timeout also closes the connection; use async submission if work must survive it. Background jobs require an explicit POST to `cancel_url` to stop them. Use the recovery workflow below before repeating an uncertain edit. Server-managed `generate_image` chat routing remains text-to-image; Hermes's own edit tool should call `/v1/images/edits`.
 
@@ -198,7 +205,7 @@ Prefer: respond-async
 
 Before submission, the reserved-by-convention URL returns 404 because the job does not exist. After acceptance, GET of that same artifact URL returns 202 JSON with `x_result_ready: false` and `Retry-After: 1` while pending; it returns 200 image bytes when ready, including during cleanup or optional LLM restoration. A failed job with no image returns an error, never a placeholder image. Read the result URL for JSON metadata and any cleanup/restoration warning. New generations use `.png`; older saved SVG artifacts remain readable for compatibility.
 
-Repeated submissions with the same key and identical request retrieve the existing job; they do not generate a second image. A different body or an ID belonging to another job/file returns 409. Keys and output identities survive restart. Previously assigned keys retain their original job IDs; do not assume the filename of a key first used before this feature. Preserve the server data directory when upgrading; use a separate copied directory for this beta test as described in [BETA-TEST.md](BETA-TEST.md).
+Repeated submissions with the same key and identical request retrieve the existing job. A different body or an ID belonging to another job or file returns HTTP 409. Keys and output identities survive restart. For older keys, use the job ID returned by the server. Preserve the complete data directory when [upgrading](UPGRADING.md). To test on a copy, follow [Safe setup with an existing installation](BETA-TEST.md#safe-setup-with-an-existing-installation).
 
 This is an HTTP contract usable by any frontend. It does not require a local state file, helper script, shared filesystem or client-side model management. `tools/image_job.py` remains an optional command-line convenience, not a requirement.
 

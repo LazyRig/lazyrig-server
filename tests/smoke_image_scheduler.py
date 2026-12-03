@@ -1,6 +1,5 @@
 """Native CPU sampler replacement using a supplied small classic image export."""
 import argparse
-import base64
 import copy
 import hashlib
 import io
