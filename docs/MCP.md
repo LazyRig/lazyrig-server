@@ -199,59 +199,13 @@ summary.
 
 ## Worked example with the official Blender Lab MCP server
 
-Use the [official Blender Lab project](https://projects.blender.org/lab/blender_mcp)
-and [Blender's setup guide](https://www.blender.org/lab/mcp-server/). It has two
-parts: the Blender MCP add-on inside Blender, and a separate MCP server process.
-Blender Lab’s MCP add-on for this example requires Blender **5.1 or newer**. Check its setup guide when choosing a version of the add-on and its companion server.
+1. **Blender 5.1 or later:** Drag the MCP add-on ZIP into Blender and install it. If you use the drag-and-drop links in [Blender Lab’s setup guide](https://www.blender.org/lab/mcp-server/), drop the repository link first and the add-on link second. Enable the add-on, start its server, and leave Blender open.
+2. **LazyRig:** Download the `.mcpb` from [Blender Lab’s releases](https://projects.blender.org/lab/blender_mcp/releases). Open **MCP connections → Import → Bundle file**, drop it there, and choose **Install connection**.
+3. Click **Connect**. In Chat, open the plug menu and select **Blender** under **Tools for this chat**.
 
-1. Add the official `https://lab.blender.org/` extensions repository in Blender,
-   install and enable its MCP add-on, and start the add-on's connection service
-   as described by Blender's guide. Keep Blender open with the scene you want
-   to use.
-2. Install the official MCP server in a **separate Python environment**. Keep
-   its dependencies separate from LazyRig’s pinned MCP SDK so each application
-   can use the versions it requires. If you already installed the official server
-   separately, keep using that installation. Otherwise these
-   commands create a sibling environment from the `lazyrig-server` folder.
+![Drop the Blender Lab .mcpb file into the orange-outlined area in LazyRig.](images/tutorial/v042-16-mcp-bundle-drop-zone.png)
 
-   **Windows Command Prompt:**
-
-   ```bat
-   .venv\Scripts\python.exe -m venv ..\blender-mcp-env
-   ..\blender-mcp-env\Scripts\python.exe -m pip install "git+https://projects.blender.org/lab/blender_mcp.git#subdirectory=mcp"
-   ```
-
-   **Linux:**
-
-   ```sh
-   .venv/bin/python -m venv ../blender-mcp-env
-   ../blender-mcp-env/bin/python -m pip install "git+https://projects.blender.org/lab/blender_mcp.git#subdirectory=mcp"
-   ```
-
-   This source installation also requires Git. The executable it installs is
-   named `blender-mcp`; use the executable from this official installation.
-3. In LazyRig, import the following example after replacing the executable path
-   with the one from that separate environment:
-
-   ```json
-   {
-     "mcpServers": {
-       "Blender Lab": {
-         "command": "C:\\LazyRig\\blender-mcp-env\\Scripts\\blender-mcp.exe",
-         "args": [],
-         "env": {
-           "BLENDER_MCP_HOST": "localhost",
-           "BLENDER_MCP_PORT": "9876"
-         }
-       }
-     }
-   }
-   ```
-
-   On Linux, use the separate environment's absolute `bin/blender-mcp` path.
-   Port `9876` is the add-on's internal TCP connection used by the official MCP
-   process. Do not enter `http://localhost:9876` as LazyRig's MCP server URL.
-4. Choose **Connect**. Open **View tools** on the connection to see its advertised tool names. In a **Chat & vision** conversation, use the plug button (**MCP tools**) and select **Blender Lab** under **Tools for this chat**.
+No manual Python environment is needed. The bundle uses `uv` to set up its dependencies on first connection. If the preview says `uv` is missing, make it available to LazyRig before connecting.
 
 ### Try it with a Blender scene
 
