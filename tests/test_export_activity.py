@@ -81,7 +81,7 @@ class ExportActivityTests(unittest.TestCase):
             self.assertEqual(command[command.index("--windows-job") + 1], "fixture-job")
             self.assertEqual(command[command.index("--ratio") + 1], "0.8")
             for key in ("TMP", "TEMP", "TMPDIR"):
-                self.assertEqual(Path(env[key]), self.root / "converter-work")
+                self.assertEqual(Path(env[key]), self.root.resolve() / "converter-work")
                 self.assertTrue(Path(env[key]).is_dir())
             self.assertFalse(monitor.receipt.exists())
             monitor.receipt.touch()

@@ -60,11 +60,12 @@ class KleinPresetHTTPTests(unittest.TestCase):
         models = {m['id']: m for m in self.json('/v1/models')['data']}
         self.assertNotIn('lora_preset', models['klein'])
         self.assertEqual(models['product']['lora_preset'], {'base_model': 'klein', 'strength': .75})
-        self.assertNotIn(str(self.path), json.dumps(models))
+        for path in (self.path, self.path.resolve()):
+            self.assertNotIn(str(path), json.dumps(models))
         self.assertEqual(models['product']['image_editing']['max_input_images'], 1)
         originals = copy.deepcopy(self.service.config)
         saved = restore_settings({**originals, 'models': []})
-        self.assertEqual(next(m for m in saved['models'] if m['id'] == 'product')['lora'], self.body['lora'])
+        self.assertEqual(next(m for m in saved['models'] if m['id'] == 'product')['lora'], {'path': str(self.path.resolve()), 'strength': .75})
         body = {'model': 'product', 'prompt': 'Blue ceramic mug', 'size': '256x256', 'response_format': 'url'}
         for path, extra, reused in [('generations', {}, False), ('generations', {}, True),
                                     ('edits', {'image': image_url()}, False), ('edits', {'image': image_url()}, True)]:
@@ -121,4 +122,4 @@ class KleinPresetHTTPTests(unittest.TestCase):
         q = urlencode({'path': str(self.path.parent)})
         self.assertNotIn('files', self.json('/api/folders?' + q))
         listing = self.json('/api/folders?' + q + '&kind=lora')
-        self.assertEqual(listing['files'], [{'name': self.path.name, 'path': str(self.path)}])
+        self.assertEqual(listing['files'], [{'name': self.path.name, 'path': str(self.path.resolve())}])

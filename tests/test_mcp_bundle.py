@@ -1,4 +1,5 @@
 """MCPB archive and installation contracts. Fixtures contain no downloaded code."""
+from contextlib import chdir
 import copy
 import io
 import json
@@ -133,7 +134,7 @@ class MCPBundleTests(unittest.TestCase):
         self.assertTrue(Path(private['cwd']).is_dir())
         script = Path(next(arg for arg in private['args'] if arg.endswith('/server/main.py') or arg.endswith('\\server\\main.py')))
         self.assertEqual(script.read_text(), source)
-        self.assertTrue(script.is_relative_to(self.root / 'data'))
+        self.assertTrue(script.is_relative_to(self.root.resolve() / 'data'))
 
     def test_supported_manifest_versions_and_unknown_version_rejected(self):
         for version in ('0.1', '0.2', '0.3', '0.4'):
@@ -382,15 +383,16 @@ class MCPBundleTests(unittest.TestCase):
 
     def test_relative_data_directory_still_produces_absolute_launch_paths(self):
         from lazyrig.mcp_bundle import BundleManager
-        relative = os.path.relpath(self.root / 'relative-data', Path.cwd())
-        manager = BundleManager(relative)
-        preview = manager.inspect(plain_bundle())
-        prepared = manager.prepare_install(preview['bundle_id'], {})
-        config = prepared['config']
-        self.assertTrue(Path(config['cwd']).is_absolute())
-        self.assertTrue(Path(config['args'][0]).is_absolute())
-        self.assertTrue(Path(config['args'][0]).is_file())
-        manager.remove_files(preview['bundle_id'])
+        # Keep the relative path fixture on one volume regardless of the checkout drive.
+        with chdir(self.root):
+            manager = BundleManager(Path('relative-data'))
+            preview = manager.inspect(plain_bundle())
+            prepared = manager.prepare_install(preview['bundle_id'], {})
+            config = prepared['config']
+            self.assertTrue(Path(config['cwd']).is_absolute())
+            self.assertTrue(Path(config['args'][0]).is_absolute())
+            self.assertTrue(Path(config['args'][0]).is_file())
+            manager.remove_files(preview['bundle_id'])
 
     def test_uv_requires_project_metadata_and_rejects_vendored_libs(self):
         manifest = bundle_manifest('uv', manifest_version='0.4')
