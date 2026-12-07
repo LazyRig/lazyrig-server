@@ -18,8 +18,9 @@ choose their devices from the same interface.
 ## What you can do
 
 - **Chat and use vision.** Choose a local language model, ask a question or attach a picture for a vision model to inspect.
-- **Generate and edit images.** Choose an image model directly, or let a compatible chat model call it and continue the conversation with the result.
+- **Generate and edit images.** Use one or more reference images in a single edit with a compatible model. Work directly with an image model, or let Chat call it and continue the conversation with the result.
 - **Manage models.** Import a supported checkpoint from Hugging Face or register a local OpenVINO export. Choose the device, set the context limit and control how long each model stays loaded.
+- **Use external tools in Chat.** Connect a compatible MCP server so a tool-capable model can work with other apps. [Set up MCP tools](docs/MCP.md#set-up-and-connect)
 - **Serve other applications.** Connect clients to the chat and image endpoints using the registered model alias. [Supported endpoints](docs/API.md)
 
 ### New in v0.42
