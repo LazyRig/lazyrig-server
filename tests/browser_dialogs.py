@@ -98,7 +98,7 @@ def main():
                     for blank in ('', '   '):
                         page.locator('#register-path').fill(blank)
                         page.locator('#inspect-folder').click()
-                        visible_alert(page, 'register-dialog', 'Choose a model folder first.')
+                        visible_alert(page, 'register-dialog', 'Choose a model folder or URL first.')
                         expect(page.locator('#register-path')).to_be_focused()
                         assert inspect_requests == [], 'Blank paths must not start a server scan'
                     page.screenshot(path=str(args.output_dir / f'empty-path-alert-{width}.png'))
