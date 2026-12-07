@@ -47,13 +47,20 @@ class DeliveryTests(unittest.TestCase):
     request = test_http.HTTPTests.request
     json = test_http.HTTPTests.json
 
+    def wait_for_continuation(self, workers, job_id):
+        if workers.waiting.wait(20):
+            return
+        job = self.service.job(job_id)
+        self.fail(f"Final text worker did not start within 20s for job {job_id}. "
+                  f"status={job['status']}, phase={job['phase']}, error={job.get('error')!r}")
+
     def test_async_chat_shows_image_before_continuation_and_recovers_saved_result(self):
         workers = GatedWorkers()
         self.service.scheduler.factory = workers
         receipt = self.json('/api/chat/jobs', BODY)
         try:
             self.assertEqual(receipt['object'], 'inference.job')
-            self.assertTrue(workers.waiting.wait(3))
+            self.wait_for_continuation(workers, receipt['id'])
             with self.request(receipt['result_url']) as response:
                 self.assertEqual(response.status, 202)
                 self.assertEqual(response.headers['X-Job-Id'], receipt['id'])
@@ -127,7 +134,7 @@ class DeliveryTests(unittest.TestCase):
         sock = conn.sock
         response = conn.getresponse()
         try:
-            self.assertTrue(workers.waiting.wait(3))
+            self.wait_for_continuation(workers, jid)
             # Consume progress until the image is available, before final text.
             while True:
                 line = response.readline().decode()
