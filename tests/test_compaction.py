@@ -6,9 +6,10 @@ import threading
 import time
 import unittest
 
-from lazyrig.compaction import (ContextCompactor, CompactionError, ContextOverflow, DEFAULTS,
-                                SUMMARY_INSTRUCTION, groups, protected_groups, validate)
+from lazyrig.compaction import (ContextCompactor, CompactionError, ContextOverflow, DEFAULTS, SUMMARY_PREFIX,
+                                SUMMARY_INSTRUCTION, _hash, groups, protected_groups, validate)
 from lazyrig.compat import start_chat, completion
+from lazyrig.storage import Store
 from lazyrig.deadlines import DeadlineEvent, deadline_context, RequestDeadline
 from lazyrig.worker import Cancelled, NativeWorkerError
 from support import DEFAULT, TokenizerService, Service, FixtureWorker
@@ -106,7 +107,41 @@ class CompactionTests(unittest.TestCase):
         self.assertFalse(stats['reused'])
         self.assertGreater(len(self.calls), calls)
 
-    def test_model_template_tools_and_budget_invalidate_cached_summary(self):
+    def test_two_durable_compactions_reuse_latest_after_restart_without_changing_history(self):
+        with tempfile.TemporaryDirectory() as root:
+            initial = conversation()
+            extended = initial + [{'role': 'assistant', 'content': 'More work follows.'}] + conversation(width=500)[3:]
+            original = copy.deepcopy(extended)
+            store = Store(root)
+            try:
+                self.compactor = ContextCompactor(self.tokens, store)
+                _, _, first = self.compact(initial)
+                self.assertIn('checkpoint', first)
+                result, _, second = self.compact(extended)
+                self.assertTrue(second['reused'])
+                self.assertTrue(second['checkpoint']['merged_previous'])
+                self.assertNotEqual(first['checkpoint']['id'], second['checkpoint']['id'])
+                self.assertEqual(len([m for m in result if m['content'].startswith(SUMMARY_PREFIX)]), 1)
+                self.assertEqual(extended, original)
+            finally:
+                store.close()
+            reopened = Store(root)
+            try:
+                self.compactor = ContextCompactor(self.tokens, reopened)
+                tail = [{'role': 'assistant', 'content': 'Ready.'}, {'role': 'user', 'content': 'What next?'}]
+                actual, _, after_restart = self.compact(extended + tail)
+                self.assertEqual(actual, result + tail)
+                self.assertTrue(after_restart['reused'])
+                self.assertEqual(after_restart['summary_calls'], 0)
+                self.assertNotIn('checkpoint', after_restart)  # No duplicate UI divider.
+                edited = copy.deepcopy(extended)
+                edited[4]['content'] = 'This earlier answer was corrected.'
+                _, _, changed = self.compact(edited + tail)
+                self.assertFalse(changed['reused'])
+            finally:
+                reopened.close()
+
+    def test_model_template_and_tools_scope_unreferenced_checkpoints_but_budget_does_not(self):
         rows = conversation()
         self.compact(rows)
         self.model['template_context']['enable_thinking'] = True
@@ -114,8 +149,180 @@ class CompactionTests(unittest.TestCase):
         self.assertFalse(stats['reused'])
         _, _, stats = self.compact(rows, tools=[{'type': 'function', 'function': {'name': 'look'}}])
         self.assertFalse(stats['reused'])
+        self.model['scheduler_config'] = {'cache_size': 2, 'enable_prefix_caching': True}
         _, _, stats = self.compact(rows, budget=512)
+        self.assertTrue(stats['reused'])
+        self.assertEqual(stats['summary_calls'], 0)
+
+    def test_recover_matching_legacy_browser_checkpoint_after_restart(self):
+        rows = conversation()
+        with tempfile.TemporaryDirectory() as root:
+            initial = Store(root)
+            try:
+                compacted, _, _ = self.compact(rows)
+                index = next(i for i, row in enumerate(compacted) if row['content'].startswith(SUMMARY_PREFIX))
+                summary = compacted[index]['content'][len(SUMMARY_PREFIX):]
+                scope = _hash({'model': self.model, 'tools': None, 'system': False,
+                               'options': self.options, 'budget': 256})
+                hint = _hash([scope, rows, summary])
+                self.assertTrue(initial.save_context_checkpoint(scope, _hash(rows), len(rows), compacted, index))
+            finally:
+                initial.close()
+            store = Store(root)
+            try:
+                self.compactor = ContextCompactor(self.tokens, store)
+                self.model['scheduler_config'] = {'cache_size': 2, 'enable_prefix_caching': True}
+                tail = [{'role': 'assistant', 'content': 'Done.'}, {'role': 'user', 'content': 'Continue.'}]
+                recovered, prepared, stats = self.compact(rows + tail, budget=512, checkpoint_ids=(hint,))
+                self.assertEqual(recovered, compacted + tail)
+                self.assertTrue(prepared['context']['fits'])
+                self.assertTrue(stats['reused'])
+                self.assertEqual(stats['summary_calls'], 0)
+                self.assertNotIn('checkpoint', stats)
+                changed = copy.deepcopy(rows)
+                changed[4]['content'] = 'This earlier reply was edited.'
+                _, _, stats = self.compact(changed + tail, budget=512, checkpoint_ids=(hint,))
+                self.assertFalse(stats['reused'])
+                _, _, stats = self.compact(rows + tail, budget=512, checkpoint_ids=('0'*64,))
+                self.assertFalse(stats['reused'])
+            finally:
+                store.close()
+
+    def checkpoint_store(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        store = Store(directory.name)
+        self.addCleanup(store.close)
+        self.compactor = ContextCompactor(self.tokens, store)
+        return store
+
+    def test_longest_checkpoint_wins_with_an_older_browser_receipt(self):
+        def exchanges(start, stop):
+            return [{'role': role, 'content': f'{role} {i} ' + 'x' * 600}
+                    for i in range(start, stop) for role in ('user', 'assistant')]
+
+        next_action = {'role': 'user', 'content': 'next action'}
+        short = exchanges(0, 16) + [next_action]
+        long = short + [{'role': 'assistant', 'content': 'ready'}] + exchanges(16, 32) + [next_action]
+        tail = [{'role': 'assistant', 'content': 'ready now'}, {'role': 'user', 'content': 'go'}]
+        self.assertEqual((len(short), len(long)), (33, 67))
+        transcript = long + tail
+        original = copy.deepcopy(transcript)
+        for placement in ('current', 'strict legacy', 'receipted legacy'):
+            with self.subTest(placement=placement):
+                store = self.checkpoint_store()
+                _, _, first = self.compact(short, summarize=lambda *_: ('First handover', {}))
+                ids = [first['checkpoint']['id']]
+                if placement != 'current':
+                    # Produce a genuine summary, but persist it only under the .12 key.
+                    self.compactor = ContextCompactor(self.tokens)
+                summary = 'More recent handover'
+                long_budget = 512 if placement == 'receipted legacy' else 256
+                longer, _, _ = self.compact(long, budget=long_budget, summarize=lambda *_: (summary, {}))
+                if placement != 'current':
+                    scope = _hash({'model': self.model, 'tools': None, 'system': False,
+                                   'options': self.options, 'budget': long_budget})
+                    index = next(i for i, row in enumerate(longer) if row['content'] == SUMMARY_PREFIX + summary)
+                    self.assertTrue(store.save_context_checkpoint(scope, _hash(long), len(long), longer, index))
+                    if placement == 'receipted legacy':
+                        ids.append(_hash([scope, long, summary]))
+
+                self.compactor = ContextCompactor(self.tokens, store)
+                actual, _, stats = self.compact(transcript, checkpoint_ids=ids)
+                self.assertEqual(actual, longer + tail)
+                self.assertTrue(stats['reused'])
+                self.assertEqual(stats['summary_calls'], 0)
+                self.assertNotIn('checkpoint', stats)
+                self.assertEqual(transcript, original)
+
+    def test_explicit_receipt_bridges_models_only_with_exact_history_and_hard_retention(self):
+        rows = conversation()
+        store = self.checkpoint_store()
+        saved, _, first = self.compact(rows)
+        ids = [first['checkpoint']['id']]
+        tail = [{'role': 'assistant', 'content': 'Ready.'}, {'role': 'user', 'content': 'Continue.'}]
+        transcript = rows + tail
+        original = copy.deepcopy(transcript)
+        self.model.update(id='another-model', path='another-directory', context_limit=65536)
+        tools = [{'type': 'function', 'function': {'name': 'look'}}]
+        self.compactor = ContextCompactor(self.tokens, store)
+        for active_tools in (None, tools):
+            bare, _, stats = self.compact(transcript, tools=active_tools)
+            self.assertFalse(stats['reused'])
+            self.assertEqual(bare, transcript)
+        actual, _, stats = self.compact(transcript, tools=tools, checkpoint_ids=ids)
+        self.assertEqual(actual, saved + tail)
+        self.assertTrue(stats['reused'])
+        self.assertEqual(stats['summary_calls'], 0)
+        self.assertNotIn('checkpoint', stats)
+
+        edited = copy.deepcopy(transcript)
+        edited[6]['content'] = 'Corrected historical fact.'
+        actual, _, stats = self.compact(edited, tools=tools, checkpoint_ids=ids)
         self.assertFalse(stats['reused'])
+        self.assertEqual(actual, edited)
+        self.options['protect_first_n'] = 16
+        self.assertTrue(any(row not in saved for row in rows[:16]))
+        actual, _, stats = self.compact(transcript, tools=tools, checkpoint_ids=ids)
+        self.assertFalse(stats['reused'])
+        self.assertEqual(actual, original)
+        self.assertEqual(transcript, original)
+
+    def test_recovered_tool_continuation_fits_smaller_window_without_another_summary(self):
+        store = self.checkpoint_store()
+        self.model['context_limit'] = 65536
+        rows = [{'role': 'system', 'content': 'Rules'}, {'role': 'user', 'content': 'Start'},
+                {'role': 'assistant', 'content': 'Yes'}, {'role': 'user', 'content': 'A' * 100000},
+                {'role': 'assistant', 'content': 'Ack'}, {'role': 'user', 'content': 'U' * 121040}]
+        saved, _, first = self.compact(rows, budget=2048, summarize=lambda *_: ('stored concise handover', {}))
+        ids = [first['checkpoint']['id']]
+        tail = [{'role': 'assistant', 'content': '', 'tool_calls': [
+                    {'id': 'one', 'type': 'function', 'function': {'name': 'ok', 'arguments': '{}'}}]},
+                {'role': 'tool', 'tool_call_id': 'one', 'content': 'done'}]
+        transcript = rows + tail
+        original = copy.deepcopy(transcript)
+        self.model['context_limit'] = 32768
+        self.compactor = ContextCompactor(self.tokens, store)
+        expected = self.tokens.prepare(self.model, saved + tail, 2048, False, add_system=False)
+        headroom = expected['context']['remaining_after_budget']
+        self.assertGreaterEqual(headroom, 256)
+        self.assertLess(headroom, 384)
+        actual, prepared, stats = self.compact(transcript, budget=2048, checkpoint_ids=ids)
+        self.assertEqual(actual, saved + tail)
+        self.assertEqual(actual[-3:], [rows[-1]] + tail)
+        self.assertEqual(prepared, expected)
+        self.assertTrue(stats['reused'])
+        self.assertEqual(stats['summary_calls'], 0)
+        self.assertNotIn('checkpoint', stats)
+        self.assertEqual(transcript, original)
+
+        # A forced native retry cannot return the same context. A request
+        # inside the safety margin cannot use the threshold-only exception either.
+        with self.assertRaises(ContextOverflow):
+            self.compact(actual, budget=2048, force=True)
+        with self.assertRaises(ContextOverflow):
+            self.compact(transcript, budget=2048 + headroom - 255, checkpoint_ids=ids)
+        self.assertEqual(transcript, original)
+
+    def test_ineffective_threshold_summary_keeps_fitting_prompt_but_cannot_satisfy_native_retry(self):
+        rows = conversation(pairs=1, width=8)
+        rows[-1]['content'] = 'Q' * 4300
+        self.options['threshold'] = .25
+        original = copy.deepcopy(rows)
+
+        def summarize(prepared, budget, remaining):
+            return 'A verbose handover. ' * 24, {}
+
+        actual, prepared, stats = self.compact(rows, summarize=summarize)
+        self.assertEqual(actual, original)
+        self.assertTrue(prepared['context']['fits'])
+        self.assertGreater(stats['summary_calls'], 0)
+        self.assertEqual(stats['skipped'], 'ineffective_summary')
+        self.assertNotIn('checkpoint', stats)
+        self.assertFalse(self.compactor.cache)
+        with self.assertRaisesRegex(CompactionError, 'did not free enough context'):
+            self.compact(rows, summarize=summarize, force=True)
+        self.assertEqual(rows, original)
 
     def test_latest_user_and_all_its_tool_results_are_hard_protected(self):
         rows = conversation() + [{'role': 'assistant', 'content': '', 'tool_calls': [

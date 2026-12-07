@@ -1,6 +1,7 @@
 """Sampling persistence, request precedence, native binding and result diagnostics."""
 import copy
 import json
+from pathlib import Path
 import sys
 import types
 import unittest
@@ -25,7 +26,9 @@ class SamplingHTTPTests(unittest.TestCase):
 
     def test_official_presets_persist_and_request_overrides_reach_worker(self):
         presets = self.json('/api/state')['sampling_presets']
-        self.assertEqual([p['generation'] for p in presets], [THINKING, INSTRUCT])
+        self.assertEqual({p['id']: p['generation'] for p in presets},
+                         {'qwen3.8-thinking': THINKING, 'qwen3.8-instruct': INSTRUCT,
+                          'qwen4-thinking': THINKING, 'qwen4-instruct': INSTRUCT})
         workers = FixtureWorkers([('Done.', 2)] * 3)
         self.service.scheduler.factory = workers
         saved = {**INSTRUCT, 'frequency_penalty': .25}
@@ -41,6 +44,27 @@ class SamplingHTTPTests(unittest.TestCase):
             self.assertEqual(call['generation'], {k: v for k, v in expected.items() if k != 'temperature'})
             self.assertEqual(self.service.store.job(result['x_job_id'])['generation'], call['generation'])
         self.assertEqual(self.service.model('qwen-chat')['generation'], saved)
+
+    def test_qwen4_uses_mode_defaults_and_preserves_saved_and_request_overrides(self):
+        model = next(m for m in self.service.config['models'] if m['id'] == 'qwen-chat')
+        model['template_context'] = {}
+        # An existing registration need not have newer inspection metadata.
+        model['path'] = self.temp.name
+        (Path(self.temp.name) / 'config.json').write_text('{"text_config":{"model_type":"qwen4_moe_text"}}', encoding='utf-8')
+        self.assertTrue(self.json('/api/state')['models'][0]['is_qwen4'])
+        workers = FixtureWorkers([('Done.', 2)] * 4)
+        self.service.scheduler.factory = workers
+        body = {'model': 'qwen-chat', 'messages': [{'role': 'user', 'content': 'Hello'}], 'max_tokens': 32}
+        for payload, expected in [(body, THINKING),
+                                  ({**body, 'chat_template_kwargs': {'enable_thinking': False}}, INSTRUCT),
+                                  ({**body, 'reasoning_effort': 'none', 'top_p': .6}, {**INSTRUCT, 'top_p': .6})]:
+            self.json('/v1/chat/completions', payload)
+            call = workers.calls[-1]
+            self.assertEqual(call['temperature'], expected['temperature'])
+            self.assertEqual(call['generation'], {k: v for k, v in expected.items() if k != 'temperature'})
+        self.json('/api/settings', {'model': 'qwen-chat', 'generation': {'presence_penalty': .25}})
+        self.json('/v1/chat/completions', {**body, 'chat_template_kwargs': {'enable_thinking': False}})
+        self.assertEqual(workers.calls[-1]['generation']['presence_penalty'], .25)
 
     def test_invalid_sampling_is_rejected_before_admission_or_settings_changes(self):
         workers = FixtureWorkers([])

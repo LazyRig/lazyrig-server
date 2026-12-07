@@ -24,6 +24,23 @@ class DeviceCore:
 
 
 class DeviceDiscoveryTests(unittest.TestCase):
+    def test_windows_luid_requires_a_whole_unambiguous_adapter(self):
+        core = DeviceCore({device: {'DEVICE_LUID': code} for device, code in (
+            ('GPU.0', 'ACD7000000000000'), ('GPU.1', '0000000000000000'),
+            ('GPU.2', 'bad'), ('GPU.0.1', 'ACD7000000000000'))})
+        with patch.object(device_info.sys, 'platform', 'win32'):
+            self.assertEqual([d['memory_adapter'] for d in device_info.discover_devices(core)],
+                             ['acd7000000000000', None, None, None])
+
+    def test_linux_physical_identity_requires_complete_valid_pci_fields(self):
+        from types import SimpleNamespace
+        core = DeviceCore({'GPU.0': {'DEVICE_PCI_INFO': SimpleNamespace(domain=0, bus=3, device=0, function=0)},
+                           'GPU.1': {'DEVICE_PCI_INFO': SimpleNamespace(domain=0, bus=7, device=1000, function=0)},
+                           'GPU.2': {}})
+        with patch.object(device_info.sys, 'platform', 'linux'):
+            self.assertEqual([d['memory_adapter'] for d in device_info.discover_devices(core)],
+                             ['0000:03:00.0', None, None])
+
     def test_mixed_devices_keep_raw_capacity_and_runtime_identity(self):
         core = DeviceCore({
             'CPU': {'FULL_DEVICE_NAME': 'Host processor'},

@@ -227,7 +227,7 @@ def main():
                 assert calls[before+1]['prepared']['images'][0]['sha256'] == calls[before+2]['input_images'][0]['sha256']
                 assert calls[before+3]['prepared']['images'], 'Vision continuation must receive output pixels'
                 assert calls[before+2]['seed'] != next(c['seed'] for c in calls if c['action']=='image')
-                assert calls[before+1]['prepared']['messages'][0]['content'] == (Path('lazyrig/prompts/image_editing.txt').read_text())
+                assert calls[before+1]['prepared']['messages'][0]['content'] == (Path('lazyrig/prompts/image_editing.txt').read_text(encoding='utf-8'))
                 expect(page.locator('.image-prompt')).to_have_count(1)
                 page.locator('.image-prompt summary').click()
                 expect(page.locator('.image-prompt')).to_contain_text('Change the subject to deep blue')
@@ -257,7 +257,7 @@ def main():
                 image = [c for c in calls if c['action']=='image'][-1]
                 assert (image['width'], image['height']) == (512,768)
                 assert image['prompt'] == generation_rewrite['rewritten_prompt']
-                assert [c for c in calls if c.get('response_format', {}).get('type') == 'json_schema'][-1]['prepared']['messages'][0]['content'] == Path('lazyrig/prompts/image_generation.txt').read_text()
+                assert [c for c in calls if c.get('response_format', {}).get('type') == 'json_schema'][-1]['prepared']['messages'][0]['content'] == Path('lazyrig/prompts/image_generation.txt').read_text(encoding='utf-8')
                 evidence['checks'].append('Direct generation can use a selected text enhancer; explicit dimensions override suggested aspect ratio')
                 evidence['checks'].append('Multiline generation enhancements reach the image worker intact; editing still requires one paragraph')
 
@@ -326,8 +326,9 @@ def main():
                 inputs = image['input_images']
                 assert [(r['width'], r['height']) for r in inputs] == [(512, 256), (256, 512)]
                 assert [r['sha256'] for r in enhancer['prepared']['images']] == [r['sha256'] for r in inputs]
-                assert (image['width'], image['height']) == (256, 512)
-                evidence['checks'].append('Successive file picks preserve both references. Moving Picture 2 earlier changes enhancement and edit order. The output follows the requested picture.')
+                assert inference_requests[-1][1]['size'] == 'auto'
+                assert (image['width'], image['height']) == (inputs[0]['width'], inputs[0]['height'])
+                evidence['checks'].append('Successive picks preserve the two reordered references in enhancement and editing. Automatic sizing follows the first reference.')
 
                 page.locator('#chat-new').click()
                 page.locator('#chat-task').select_option('chat')

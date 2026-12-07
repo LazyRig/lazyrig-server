@@ -111,6 +111,25 @@ class MCPBundleTests(unittest.TestCase):
     def install(self, preview, values=None):
         return self.host.install_bundle({'bundle_id': preview['bundle_id'], 'user_config': values or {}})
 
+    @unittest.skipUnless(os.name == "nt", "Windows extended paths")
+    def test_install_and_remove_deep_windows_bundle_members(self):
+        from lazyrig.mcp_bundle import BundleManager
+
+        manager = BundleManager(self.root / ("validation-" + "a" * 70))
+        manifest = bundle_manifest()
+        member = "/".join(["manual"] + ["section-" + "b" * 39] * 5 + ["page.txt"])
+        payload = archive_bytes(manifest, {"server/main.py": "# fixture", member: b"content"})
+        preview = manager.inspect(payload)
+        bundle_id = preview["bundle_id"]
+        prepared = manager.prepare_install(bundle_id, {})
+        root = prepared["directory"]
+        self.assertGreater(len(str(root / member)), 260)
+        extended_root = Path(chr(92) * 2 + "?" + chr(92) + str(root))
+        self.assertEqual((extended_root / member).read_bytes(), b"content")
+        self.assertEqual(list(manager.installed.iterdir()), [root])
+        manager.remove_files(bundle_id)
+        self.assertFalse(root.exists())
+
     def private_config(self, server_id):
         rows = json.loads(self.host.config_path.read_text())['servers']
         return next(row for row in rows if row['id'] == server_id)

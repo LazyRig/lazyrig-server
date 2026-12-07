@@ -22,7 +22,7 @@ from .service import Service, TERMINAL
 from .storage_lock import DataDirectoryInUse
 from .runtime_update import QwenRuntimeRequired
 from . import compat
-from .catalog import browse, inspect_export
+from .catalog import browse
 from .mtp import model_capabilities
 from . import __build__, __version__
 from .image_edit import parse_multipart
@@ -305,10 +305,12 @@ def handler(service):
                 url = urlparse(self.path)
                 path = url.path
                 if path == "/api/state":
-                    summary = parse_qs(url.query).get("summary")
+                    options = parse_qs(url.query)
+                    summary = options.get("summary")
                     dashboard = summary == ["dashboard"]
                     self.reply(service.state(summary=dashboard or summary == ["1"],
-                                             include_sessions=not dashboard, compact_imports=dashboard))
+                                             include_sessions=not dashboard, compact_imports=dashboard,
+                                             include_device_memory=options.get('device_memory') == ['1']))
                 elif path == "/api/server/chat-tool-limits":
                     self.reply({"chat_tool_limits": service.chat_tool_limits()})
                 elif path == "/api/mcp":
@@ -564,7 +566,7 @@ def handler(service):
                 elif path == "/api/models":
                     self.reply(service.register(body), 201)
                 elif path == "/api/models/inspect":
-                    self.reply(inspect_export(body["path"]))
+                    self.reply(service.inspect_model_source(body))
                 elif path == "/api/devices/refresh":
                     self.reply(service.refresh_devices())
                 elif path == "/api/server/api-key":

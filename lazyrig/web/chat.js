@@ -80,7 +80,7 @@ window.Chat = (() => {
   async function newChat({title='New conversation',task=$('#chat-task').value||'chat',model=$('#chat-model').value,messages=[],folderId=newChatFolder()?.id||null,source=null}={}){
     $('#chat-history-search').value='';
     const t={id:uuid(),title,created:Date.now(),updated:Date.now(),folderId,task,model,settings:{},messages,draft:'',source};
-    threads.set(t.id,t);select(t.id);await save(t);
+    threads.set(t.id,t);promoteActivity(t);select(t.id);await save(t);
     await transaction('readwrite',store=>store.put({id:t.id,folderId}),'memberships');$('#chat-prompt').focus();
     return t;
   }
@@ -119,7 +119,40 @@ window.Chat = (() => {
     // An outside conversation clears any previously selected folder.
     selectFolder(threadFolder(t));
   }
-  const orderedFolders=()=>[...folders.values()].sort((a,b)=>a.name.localeCompare(b.name)||a.id.localeCompare(b.id));
+  const historyOrderKey='lazyrig.history-order.v1';
+  function historyOrder(){
+    try{const saved=JSON.parse(localStorage.getItem(historyOrderKey)||'{}');
+      return {folderIds:Array.isArray(saved?.folderIds)?saved.folderIds:[],threadIds:Array.isArray(saved?.threadIds)?saved.threadIds:[]};
+    }catch{return {folderIds:[],threadIds:[]};}
+  }
+  function applyHistoryOrder(records,ids,fallback){
+    const unplaced=new Map(records.map(record=>[record.id,record])),ordered=[];
+    for(const id of ids){const record=unplaced.get(id);if(record){ordered.push(record);unplaced.delete(id);}}
+    return ordered.concat([...unplaced.values()].sort(fallback));
+  }
+  function orderedFolders(){
+    const latest=new Map();
+    for(const t of threads.values()){const id=threadFolder(t);if(id)latest.set(id,Math.max(latest.get(id)||0,t.updated||t.created||0));}
+    return applyHistoryOrder([...folders.values()],historyOrder().folderIds,(a,b)=>
+      (Math.max(b.created||0,latest.get(b.id)||0)-Math.max(a.created||0,latest.get(a.id)||0))||
+      a.name.localeCompare(b.name)||a.id.localeCompare(b.id));
+  }
+  const orderedThreads=()=>applyHistoryOrder([...threads.values()],historyOrder().threadIds,recentFirst);
+  const ahead=(id,ids)=>[id,...ids.filter(other=>other!==id)];
+  function writeHistoryOrder(folderIds,threadIds){
+    try{localStorage.setItem(historyOrderKey,JSON.stringify({folderIds,threadIds}));}catch(e){storageError(e);}
+  }
+  function promoteActivity(t){
+    const id=threadFolder(t),folderIds=orderedFolders().map(f=>f.id),threadIds=orderedThreads().map(item=>item.id);
+    writeHistoryOrder(id?ahead(id,folderIds):folderIds,ahead(t.id,threadIds));
+  }
+  function reorderHistory(kind,id,targetId,after){
+    const folderIds=orderedFolders().map(f=>f.id),threadIds=orderedThreads().map(t=>t.id);
+    const ids=kind==='folder'?folderIds:threadIds,from=ids.indexOf(id);
+    if(from<0||id===targetId||!ids.includes(targetId))return;
+    ids.splice(from,1);ids.splice(ids.indexOf(targetId)+(after?1:0),0,id);
+    writeHistoryOrder(folderIds,threadIds);renderThreads();
+  }
   async function revealFolder(id){const f=folders.get(id);if(f?.collapsed){const next={...f,collapsed:false};await transaction('readwrite',store=>store.put(next),'folders');folders.set(id,next);}}
   async function moveThread(id,folderId){
     if(folderId&&!folders.has(folderId))throw new Error('That folder no longer exists.');
@@ -132,10 +165,11 @@ window.Chat = (() => {
     const historyTop=$('#chat-threads').scrollTop;
     updateNewChatDestination();
     closeThreadMenu();
-    const items=folderId=>[...threads.values()].filter(t=>threadFolder(t)===folderId).sort(recentFirst).map(t=>`<div class="thread-row ${threadSelected(t)?'active':''}"><button class="thread-item ${threadSelected(t)?'active':''}" data-thread="${t.id}" draggable="${folders.size>0}" aria-current="${threadSelected(t)?'true':'false'}" title="${esc(t.title)}">${esc(t.title)}</button><button class="thread-menu-trigger icon-button" data-thread-menu="${t.id}" aria-label="Actions for ${esc(t.title)}" aria-haspopup="menu" aria-expanded="false" aria-controls="chat-thread-menu" title="Conversation actions">${UI.icon('more')}</button></div>`).join('');
+    const ordered=orderedThreads();
+    const items=folderId=>ordered.filter(t=>threadFolder(t)===folderId).map(t=>`<div class="thread-row ${threadSelected(t)?'active':''}"><button class="thread-item ${threadSelected(t)?'active':''}" data-thread="${t.id}" draggable="true" aria-current="${threadSelected(t)?'true':'false'}" title="${esc(t.title)}">${esc(t.title)}</button><button class="thread-menu-trigger icon-button" data-thread-menu="${t.id}" aria-label="Actions for ${esc(t.title)}" aria-haspopup="menu" aria-expanded="false" aria-controls="chat-thread-menu" title="Conversation actions">${UI.icon('more')}</button></div>`).join('');
     $('#chat-threads').innerHTML=orderedFolders().map(f=>{
       const count=[...threads.values()].filter(t=>threadFolder(t)===f.id).length;
-      return `<div class="history-folder" data-folder="${f.id}" data-folder-drop="${f.id}"><div class="history-folder-row"><button class="history-folder-toggle" data-folder-toggle="${f.id}" aria-expanded="${!f.collapsed}" aria-current="${f.id===selectedFolder?'location':'false'}" aria-controls="folder-contents-${f.id}" title="${esc(f.name)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V5h6l2 2h10v13H3Z"/>${f.collapsed?'':'<path d="M3 11h18"/>'}</svg><span>${esc(f.name)}</span>${count?`<small>${count}</small>`:''}</button><button class="history-folder-menu icon-button" data-folder-menu="${f.id}" aria-label="Manage folder ${esc(f.name)}" title="Manage folder">${UI.icon('more')}</button></div><div id="folder-contents-${f.id}" class="history-folder-contents" ${f.collapsed?'hidden':''}>${items(f.id)}</div></div>`;
+      return `<div class="history-folder" data-folder="${f.id}" data-folder-drop="${f.id}"><div class="history-folder-row"><button class="history-folder-toggle" data-folder-toggle="${f.id}" draggable="true" aria-expanded="${!f.collapsed}" aria-current="${f.id===selectedFolder?'location':'false'}" aria-controls="folder-contents-${f.id}" title="${esc(f.name)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V5h6l2 2h10v13H3Z"/>${f.collapsed?'':'<path d="M3 11h18"/>'}</svg><span>${esc(f.name)}</span>${count?`<small>${count}</small>`:''}</button><button class="history-folder-menu icon-button" data-folder-menu="${f.id}" aria-label="Manage folder ${esc(f.name)}" title="Manage folder">${UI.icon('more')}</button></div><div id="folder-contents-${f.id}" class="history-folder-contents" ${f.collapsed?'hidden':''}>${items(f.id)}</div></div>`;
     }).join('')+(folders.size?`<div class="history-unfiled" data-folder-drop="" aria-label="Conversations outside folders">${items(null)}</div>`:items(null));
     $('#chat-move').hidden=!folders.size||!active();
     for(const b of $$('#chat-threads [data-thread]'))b.onclick=()=>{if(b.dataset.thread!==current)select(b.dataset.thread);else{selectThreadFolder(active());updateThreadSelection();if(narrowChat.matches)setPanel('chat-history-toggle','chat-history','history',false,true);}};
@@ -178,27 +212,54 @@ window.Chat = (() => {
     for(const b of $$('#chat-threads [data-thread]')){const selected=threadSelected(threads.get(b.dataset.thread));b.classList.toggle('active',selected);b.setAttribute('aria-current',String(selected));b.closest('.thread-row').classList.toggle('active',selected);}
     for(const b of $$('#chat-threads [data-folder-toggle]'))b.setAttribute('aria-current',b.dataset.folderToggle===selectedFolder?'location':'false');
   }
-  let draggedThreadId=null;
-  const threadDragType='application/x-lazyrig-conversation';
-  function clearHistoryDrag(){draggedThreadId=null;for(const el of $$('#chat-threads .is-drop-target,#chat-threads .is-dragging'))el.classList.remove('is-drop-target','is-dragging');}
+  let historyDrag=null;
+  const historyDragType='application/x-lazyrig-history';
   const historyList=$('#chat-threads');
+  function clearHistoryDrop(){
+    for(const el of historyList.querySelectorAll('.is-drop-target,.is-drop-before,.is-drop-after'))
+      el.classList.remove('is-drop-target','is-drop-before','is-drop-after');
+  }
+  function clearHistoryDrag(){historyDrag=null;clearHistoryDrop();historyList.querySelector('.is-dragging')?.classList.remove('is-dragging');}
+  function historyDrop(event){
+    if(!historyDrag)return null;
+    const source=historyDrag,thread=event.target.closest('.thread-row'),heading=event.target.closest('.history-folder-row');
+    const folderArea=event.target.closest('[data-folder-drop]');
+    if(source.kind==='folder'){
+      if(!heading)return null;
+      const id=heading.querySelector('[data-folder-toggle]').dataset.folderToggle;
+      return id===source.id?null:{el:heading,id};
+    }
+    const folderId=folderArea?.dataset.folderDrop||null;
+    if(thread){
+      const id=thread.querySelector('[data-thread]').dataset.thread;
+      return {el:thread,id,folderId};
+    }
+    return folderArea&&threadFolder(threads.get(source.id))!==folderId?{el:folderArea,folderId}:null;
+  }
+  const dropAfter=(event,el)=>{const box=el.getBoundingClientRect();return event.clientY>=box.top+box.height/2;};
   historyList.addEventListener('dragstart',e=>{
-    const source=e.target.closest('[data-thread]');if(!source||!ready||!folders.size)return;
-    draggedThreadId=source.dataset.thread;closeThreadMenu();e.dataTransfer.effectAllowed='move';e.dataTransfer.setData(threadDragType,draggedThreadId);source.closest('.thread-row').classList.add('is-dragging');
+    const button=e.target.closest('[data-thread],[data-folder-toggle]');if(!button||!ready||$('#chat-history-search').value.trim()){e.preventDefault();return;}
+    const kind=button.dataset.thread?'thread':'folder',id=button.dataset.thread||button.dataset.folderToggle;
+    historyDrag={kind,id};closeThreadMenu();e.dataTransfer.effectAllowed='move';e.dataTransfer.setData(historyDragType,id);
+    button.closest('.thread-row,.history-folder-row').classList.add('is-dragging');
   });
   historyList.addEventListener('dragover',e=>{
-    const target=e.target.closest('[data-folder-drop]');if(!draggedThreadId||!target)return;
-    e.preventDefault();e.dataTransfer.dropEffect='move';for(const el of historyList.querySelectorAll('.is-drop-target'))if(el!==target)el.classList.remove('is-drop-target');target.classList.add('is-drop-target');
+    const drop=historyDrop(e);clearHistoryDrop();if(!drop)return;
+    e.preventDefault();e.dataTransfer.dropEffect='move';
+    if(drop.id===historyDrag.id)return;
+    drop.el.classList.add(drop.id?(dropAfter(e,drop.el)?'is-drop-after':'is-drop-before'):'is-drop-target');
   });
-  historyList.addEventListener('dragleave',e=>{const target=e.target.closest('[data-folder-drop]');if(target&&!target.contains(e.relatedTarget))target.classList.remove('is-drop-target');});
+  historyList.addEventListener('dragleave',e=>{if(!historyList.contains(e.relatedTarget))clearHistoryDrop();});
   historyList.addEventListener('drop',async e=>{
-    const target=e.target.closest('[data-folder-drop]');if(!draggedThreadId||!target)return;
-    e.preventDefault();const id=e.dataTransfer.getData(threadDragType),folderId=target.dataset.folderDrop||null,valid=id===draggedThreadId,overSelf=e.target.closest('[data-thread]')?.dataset.thread===id;clearHistoryDrag();if(!valid)return;
-    // A few pixels of mouse movement can make the browser emit a drag instead
-    // of a click. Releasing on the same conversation still selects it.
-    if(overSelf){if(id!==current)select(id);return;}
-    if(threadFolder(threads.get(id))===folderId)return;
-    try{await moveThread(id,folderId);renderThreads();}catch(error){toast(error.message);}
+    const source=historyDrag,drop=historyDrop(e);if(!source||!drop)return;
+    e.preventDefault();const valid=e.dataTransfer.getData(historyDragType)===source.id,after=dropAfter(e,drop.el);clearHistoryDrag();if(!valid)return;
+    try{
+      if(source.kind==='folder'){reorderHistory('folder',source.id,drop.id,after);return;}
+      // Short drag on the same row behaves like a click.
+      if(drop.id===source.id){if(source.id!==current)select(source.id);return;}
+      if(threadFolder(threads.get(source.id))!==drop.folderId){await moveThread(source.id,drop.folderId);renderThreads();}
+      if(drop.id)reorderHistory('thread',source.id,drop.id,after);
+    }catch(error){toast(error.message);}
   });
   document.addEventListener('dragend',clearHistoryDrag);
   window.addEventListener('blur',clearHistoryDrag);
@@ -267,7 +328,7 @@ window.Chat = (() => {
         const name=form.elements.folder_name.value.trim();if(!name)throw new Error('Enter a folder name.');
         const original=folders.get(historyDialogId),id=historyDialogAction==='edit'?historyDialogId:uuid();
         const next={...original,id,name,collapsed:original?.collapsed||false};
-        await transaction('readwrite',store=>store.put(next),'folders');folders.set(id,next);if(historyDialogAction==='create')selectFolder(id);
+        await transaction('readwrite',store=>store.put(next),'folders');folders.set(id,next);if(historyDialogAction==='create'){writeHistoryOrder(ahead(id,orderedFolders().map(f=>f.id)),orderedThreads().map(t=>t.id));selectFolder(id);}
       }
       $('#chat-folder-dialog').close();renderThreads();
     }catch(e){toast(e.message);}
@@ -338,7 +399,11 @@ window.Chat = (() => {
     $$('.chat-text-option').forEach(el=>el.hidden=task!=='chat');$$('.chat-image-option').forEach(el=>el.hidden=task==='chat');$$('.chat-strength-option').forEach(el=>el.hidden=task!=='edit'||!model?.image_editing?.supports_strength);
     options().elements.negative_prompt.closest('.chat-image-option').hidden=task==='chat'||model?.image_editing?.supports_negative_prompt===false;
     const toolEnabled=task==='chat'&&!!options().elements.image_model.value;
-    const toolButton=$('#chat-image-tool');toolButton.hidden=task!=='chat'||!state?.models.some(m=>m.task==='text-to-image'&&m.enabled!==false);toolButton.setAttribute('aria-pressed',String(toolEnabled));toolButton.innerHTML=UI.icon('image')+'<span>Image tool</span>';toolButton.title=toolEnabled?'Image tool: '+options().elements.image_model.value:'Enable image tool';toolButton.setAttribute('aria-label',toolButton.title);
+    const toolButton=$('#chat-image-tool'), tools=$('#chat-tools'), panel=$('#chat-tools-panel'), toggle=$('#chat-tools-toggle');
+    const hasImage=task==='chat'&&!!state?.models.some(m=>m.task==='text-to-image'&&m.enabled!==false);
+    toolButton.hidden=!hasImage;toolButton.setAttribute('aria-checked',String(toolEnabled));toolButton.title=toolEnabled?options().elements.image_model.value:'';
+    tools.hidden=!hasImage;toggle.classList.toggle('has-enabled-tools',toolEnabled);
+    if(tools.hidden&&panel.matches(':popover-open'))panel.hidePopover();
     const imageModel=task==='chat'?state?.models.find(m=>m.id===options().elements.image_model.value):model;
     $$('.chat-size-option').forEach(el=>el.hidden=task==='chat'&&!toolEnabled);
     $$('.chat-enhancement-option').forEach(el=>el.hidden=task==='chat'&&!toolEnabled);$$('.chat-enhancement-model').forEach(el=>el.hidden=task==='chat'||!options().elements.enhance_prompt.checked);
@@ -357,7 +422,16 @@ window.Chat = (() => {
     else if(files.length)renderFiles();
     if(active()&&state&&!selecting){active().task=task;active().model=model?.id||'';checkpoint();save().catch(storageError);}window.Help.install();updateModelState();updateButtons();
   }
-  function updateButtons(){const busy=!!pending(active()),preparingTools=preparing.has(active()?.id);$('#chat-send').hidden=busy;$('#chat-stop').hidden=!busy;$('#chat-send').disabled=!ready||!$('#chat-model').value||readingFiles>0||preparingTools;$('#chat-stop').disabled=!!(pending(active())?.stopRequested||pending(active())?.cancelRequested);$('#chat-model').disabled=busy||readingFiles>0||preparingTools;$('#chat-task').disabled=busy||readingFiles>0||preparingTools;$('#chat-folder-new').disabled=!ready;$('#chat-new').disabled=!ready||!state;window.MCP?.updateChat(mcpSelection());}
+  const busySteerable=m=>m?.task==='chat'&&m.workflow?.version===2&&!m.stopRequested&&!m.cancelRequested&&
+    !m.workflow.toolsSuspended&&!m.workflow.mcpRecoveryExhausted;
+  const queuedSteer=m=>m?.steering?.find(note=>['queued','dispatching'].includes(note.status));
+  const currentVision=()=>['vlm','vlm-text'].includes(selectedModelInfo()?.pipeline);
+  function updateSteerButton(m){
+    const button=$('#chat-steer'),input=$('#chat-prompt');
+    button.hidden=!busySteerable(m)||!(input.value.trim()||files.length);
+    button.disabled=button.hidden||readingFiles>0||!!queuedSteer(m);
+  }
+  function updateButtons(){updateSteerButton(pending(active()));const busy=!!pending(active()),preparingTools=preparing.has(active()?.id);$('#chat-send').hidden=busy;$('#chat-stop').hidden=!busy;$('#chat-send').disabled=!ready||!$('#chat-model').value||readingFiles>0||preparingTools;$('#chat-stop').disabled=!!(pending(active())?.stopRequested||pending(active())?.cancelRequested);$('#chat-model').disabled=busy||readingFiles>0||preparingTools;$('#chat-task').disabled=busy||readingFiles>0||preparingTools;$('#chat-folder-new').disabled=!ready;$('#chat-new').disabled=!ready||!state;window.MCP?.updateChat(mcpSelection());}
   // Escape first, then add only a small set of known Markdown elements. Raw
   // HTML, remote images, scripts and arbitrary URL schemes are never rendered.
   function markdown(text){
@@ -378,9 +452,14 @@ window.Chat = (() => {
   }
   function metricHTML(m){const c=m.context||{},t=m.timings||{},items=[];
     if(t.prompt_per_second!=null)items.push('Prompt ≈ '+Number(t.prompt_per_second).toFixed(1)+' t/s');
-    if(t.predicted_per_second!=null)items.push('Decode '+Number(t.predicted_per_second).toFixed(1)+' t/s');
+    const liveDecode=!done(m.status)&&Object.hasOwn(t,'x_live_decode_tps');
+    const decode=liveDecode?t.x_live_decode_tps:t.predicted_per_second;
+    if(decode!=null)items.push('Decode '+Number(decode).toFixed(1)+' t/s');
     if(c.context_limit)items.push('Context '+fmt(c.used_tokens||c.input_tokens)+' / '+fmt(c.context_limit)+(c.accuracy?.startsWith('estimated')?' ≈':''));
-    if(c.compaction?.applied)items.push('Context compacted · '+fmt(c.compaction.input_tokens_before)+' → '+fmt(c.compaction.input_tokens_after)+(c.compaction.reused?' · summary reused':''));
+    if(c.compaction?.applied){
+      const label=c.compaction.summary_calls===0?'Context summary reused':'Context compacted';
+      items.push(label+' \u00b7 '+fmt(c.compaction.input_tokens_before)+' \u2192 '+fmt(c.compaction.input_tokens_after));
+    }
     if(m.finishReason==='length')items.push('Output limit reached'+(c.output_budget?' · request budget '+fmt(c.output_budget)+' tokens':''));
     return items.map(v=>`<span>${esc(v)}</span>`).join('');
   }
@@ -433,7 +512,7 @@ window.Chat = (() => {
     const text=status==='succeeded'?'Recovered from a GPU resource error · retried once':status==='retrying'&&!done(m.status)?'GPU recovery · automatic retry 1/1':'Automatic GPU recovery did not complete (1/1)';
     return `<div class="fine image-recovery" data-recovery-status="${esc(status)}" role="status">${text}</div>`;
   }
-  function mcpStamp(m){return (m.toolCalls||[]).map(call=>JSON.stringify([call.id,call.status,call.approval,call.resultText?.length,call.displayText?.length,call.diagnostic,call.errorCode,call.timeoutSeconds,call.timeoutSource,call.elapsedSeconds,call.execution_unknown])).join('|')+';'+(m.toolImages?.length||0)+';'+(m.toolNameWarning||'');}
+  function mcpStamp(m){return (m.toolCalls||[]).map(call=>JSON.stringify([call.id,call.status,call.approval,call.resultText?.length,call.displayText?.length,call.diagnostic,call.errorCode,call.timeoutSeconds,call.timeoutSource,call.elapsedSeconds,call.execution_unknown,call.isError])).join('|')+';'+(m.toolImages?.length||0)+';'+(done(m.status)||!!m.stopRequested)+';'+(m.toolNameWarning||'');}
   function mcpPreview(text,limit=12000){
     const value=String(text??'');
     return '<pre>'+esc(value.slice(0,limit))+(value.length>limit?'\n[Preview shortened.]':'')+'</pre>';
@@ -465,14 +544,23 @@ window.Chat = (() => {
     if(text===diagnostic)text='';
     else if(diagnostic)text=text.split(/\n\s*\n/).filter(part=>part.trim()!==diagnostic).join('\n\n');
     const labels={approval:'Approval required',queued:'Queued',submitting:'Starting',running:'Running',reconnecting:'Reconnecting',completed:'Returned',failed:'Reported error',cancelled:'Cancelled',interrupted:'Interrupted',denied:'Declined'};
-    return {text,diagnostic,status:timeout?'timed_out':call.status,label:timeout?'Timed out':call.execution_unknown&&call.status==='failed'?'Interrupted':labels[call.status]||call.status};
+    const reportedError=call.isError||(legacy&&String(call.resultText||'').startsWith('Tool reported an error.\n'));
+    const status=timeout?'timed_out':call.status==='completed'&&reportedError?'failed':call.status;
+    return {text,diagnostic,status,label:timeout?'Timed out':call.execution_unknown&&status==='failed'?'Interrupted':labels[status]||status};
   }
-  function mcpActivityHTML(m,opened){
+  function mcpActivityHTML(m,opened,historyOpen){
     if(!m.toolCalls?.length)return '';
-    return '<div class="mcp-calls">'+m.toolCalls.map(call=>{
+    const finished=[],active=[];
+    for(const call of m.toolCalls){
       const display=mcpCallDisplay(call);
-      return `<div class="mcp-call" data-call-status="${esc(display.status)}"><details class="mcp-call-details" data-mcp-call="${esc(call.id)}" ${opened.has(call.id)||call.status==='approval'?'open':''}><summary><span class="mcp-call-icon">${UI.icon('code')}</span><span class="mcp-call-name">${esc(call.name)}<small>${esc(call.server)}</small></span><span class="mcp-call-status">${esc(display.label)}</span></summary><div class="mcp-call-body">${mcpArgumentsHTML(call.arguments)}${display.text?'<div class="fine mcp-call-section-title">Result</div>'+mcpPreview(display.text):''}</div></details>${display.diagnostic?'<p class="mcp-call-diagnostic">'+esc(display.diagnostic)+'</p>':''}${call.execution_unknown?'<p class="mcp-call-uncertainty">The app may have applied this action. Check its state before trying again.</p>':''}${call.status==='approval'&&!call.approval&&!done(m.status)&&!m.stopRequested?`<div class="mcp-approval-actions"><button type="button" class="primary" data-mcp-decision="approve" data-mcp-call-id="${esc(call.id)}">Run tool</button><button type="button" class="secondary" data-mcp-decision="decline" data-mcp-call-id="${esc(call.id)}">Decline</button><button type="button" class="secondary" data-mcp-decision="allow-chat" data-mcp-call-id="${esc(call.id)}" title="Run this tool and allow future tools from this connection in this chat">Always allow ${esc(call.server)} in this chat</button></div>`:''}</div>`;
-    }).join('')+'</div>';
+      const card=`<div class="mcp-call" data-call-status="${esc(display.status)}"><details class="mcp-call-details" data-mcp-call="${esc(call.id)}" ${opened.has(call.id)||call.status==='approval'?'open':''}><summary><span class="mcp-call-icon">${UI.icon('code')}</span><span class="mcp-call-name">${esc(call.name)}<small>${esc(call.server)}</small></span><span class="mcp-call-status">${esc(display.label)}</span></summary><div class="mcp-call-body">${mcpArgumentsHTML(call.arguments)}${display.text?'<div class="fine mcp-call-section-title">Result</div>'+mcpPreview(display.text):''}</div></details>${display.diagnostic?'<p class="mcp-call-diagnostic">'+esc(display.diagnostic)+'</p>':''}${call.execution_unknown?'<p class="mcp-call-uncertainty">The app may have applied this action. Check its state before trying again.</p>':''}${call.status==='approval'&&!call.approval&&!done(m.status)&&!m.stopRequested?`<div class="mcp-approval-actions"><button type="button" class="primary" data-mcp-decision="approve" data-mcp-call-id="${esc(call.id)}">Run tool</button><button type="button" class="secondary" data-mcp-decision="decline" data-mcp-call-id="${esc(call.id)}">Decline</button><button type="button" class="secondary" data-mcp-decision="allow-chat" data-mcp-call-id="${esc(call.id)}" title="Run this tool and allow future tools from this connection in this chat">Always allow ${esc(call.server)} in this chat</button></div>`:''}</div>`;
+      if(['completed','failed','timed_out','cancelled','interrupted','denied'].includes(display.status))finished.push(card);
+      else active.push(card);
+    }
+    const history=finished.length
+      ? `<details class="message-history mcp-completed" ${historyOpen?'open':''}><summary>Tool calls (${finished.length})</summary><div class="mcp-call-history">${finished.join('')}</div></details>`
+      : '';
+    return '<div class="mcp-calls">'+history+active.join('')+'</div>';
   }
   function artifactPath(url){
     try{
@@ -501,6 +589,62 @@ window.Chat = (() => {
       data-image-job-model="${esc(sameJob?message.model:'')}" data-operation="${esc(operation)}"
       data-timings="${esc(JSON.stringify(artifact.inference?.timings||null))}" data-references="${Number(refs)}" data-size-adjustment="${esc(JSON.stringify(artifact.size_adjustment||null))}">
       <div class="fine">Loading saved image…</div></figure>`;
+  }
+  function syncMediaChildren(parent,children){
+    const wanted=new Set(children);
+    for(const node of [...parent.children])if(!wanted.has(node))node.remove();
+    let next=parent.firstElementChild;
+    for(const node of children){
+      if(node===next)next=next.nextElementSibling;
+      else parent.insertBefore(node,next);
+    }
+  }
+  function renderMessageMedia(row,message){
+    const media=row.querySelector(':scope > .message-card > .message-images');
+    function thumbnails(items,attribute,tool){
+      const previous=media.querySelectorAll('img['+attribute+']');
+      return (items||[]).map((item,index)=>{
+        const img=previous[index]||document.createElement('img');
+        if(!previous[index]){
+          img.setAttribute(attribute,index);img.dataset.imagePreview='';
+          img.tabIndex=0;img.setAttribute('role','button');
+          img.onload=()=>{if(img.isConnected)syncChatScroll();};
+        }
+        img.alt=item.name||(tool?'Tool image':'Input image');
+        img.setAttribute('aria-label',tool?'Open tool image '+(index+1)+' of '+items.length:'Open image preview');
+        if(item.url&&img.getAttribute('src')!==item.url)img.src=item.url;
+        return img;
+      });
+    }
+    const children=thumbnails(message.attachments,'data-attachment-index',false);
+    const frames=thumbnails(message.toolImages,'data-tool-image-index',true);
+    if(message.role==='assistant'&&frames.length>1){
+      let history=media.querySelector('.tool-image-history');
+      if(!history){
+        history=document.createElement('details');
+        history.className='message-history tool-image-history';
+        history.innerHTML='<summary></summary><div class="tool-image-frames"></div>';
+      }
+      const earlier=frames.slice(0,-1);
+      history.querySelector('summary').textContent='Earlier tool '+(earlier.length===1?'image':'images')+' ('+earlier.length+')';
+      syncMediaChildren(history.querySelector('.tool-image-frames'),earlier);
+      children.push(history,frames.at(-1));
+    }else children.push(...frames);
+
+    const previous=[...media.querySelectorAll(':scope > figure')];
+    for(const artifact of message.artifacts||[]){
+      const markup=artifactFigure(message,artifact);
+      const index=previous.findIndex(node=>node.dataset.artifact===artifact.url);
+      let figure=index<0?null:previous.splice(index,1)[0];
+      if(!figure||figure.artifactMarkup!==markup){
+        const template=document.createElement('template');template.innerHTML=markup;
+        const updated=template.content.firstElementChild;
+        figure=updated;
+        figure.artifactMarkup=markup;
+      }
+      children.push(figure);
+    }
+    syncMediaChildren(media,children);
   }
   function reasoningScrollPosition(details){
     const text=details.querySelector('.reasoning-text');
@@ -551,8 +695,57 @@ window.Chat = (() => {
     while(child){const sibling=child.nextSibling;old.append(child);child=sibling;}
     return true;
   }
-  function renderMessageBody(row,m){
-    const body=row.querySelector('.message-body'),value=m.content||'';
+  function toolRoundText(message){
+    if(message.role!=='assistant'||message.task!=='chat')return [];
+    return (message.apiHistory||[]).flatMap(entry=>{
+      if(entry.role!=='assistant'||!entry.tool_calls?.length||typeof entry.content!=='string')return [];
+      const value=entry.content.split('<tool_call',1)[0].trim();
+      return value&&!value.startsWith('{')?[value]:[];
+    });
+  }
+  function finalMessageText(message,rounds){
+    const value=message.content||'';
+    const last=message.apiHistory?.at(-1);
+    // A resumed turn may still display the same completed tool-round text
+    // until the next generation begins. Do not render it twice.
+    return last?.role==='assistant'&&last.tool_calls?.length&&rounds.at(-1)===value.trim()?'':value;
+  }
+  function renderToolRoundText(row,rounds){
+    const list=row.querySelector('.message-tool-narration');
+    for(let i=0;i<rounds.length;i++){
+      const child=list.children[i];
+      if(child?.renderedText===rounds[i])continue;
+      const block=document.createElement('div');
+      block.className='message-body';
+      block.innerHTML=markdown(rounds[i]);
+      block.renderedText=rounds[i];
+      if(child)child.replaceWith(block);
+      else list.append(block);
+    }
+    while(list.children.length>rounds.length)list.lastElementChild.remove();
+  }
+  function renderSteering(row,m,rounds){
+    const list=row.querySelector('.message-steering'),notes=(m.steering||[]).filter(n=>n.status!=='restored');
+    row.classList.toggle('steer-starts-reply',Boolean(notes.length&&!rounds.length&&!notes[0].previousReply));
+    const stamp=JSON.stringify([done(m.status),notes.map(n=>[n.id,n.status])]);
+    if(list.steeringStamp===stamp)return;
+    list.steeringStamp=stamp;
+    const pendingIcon='<span class="steer-pending" role="img" aria-label="Pending" title="Pending"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 4.5V8l2.2 1.5"/></svg></span>';
+    const replyHead=`<div class="message-head steer-reply-head"><strong>${esc(m.model||'ASSISTANT')}</strong></div>`;
+    list.innerHTML=notes.map((n,index)=>{
+      const pending=n.status!=='applied'&&!done(m.status);
+      const status=n.status==='applied'?'':pending?pendingIcon:`<span>${n.status==='dispatching'?'Delivery unconfirmed':'Not sent'}</span>`;
+      return `${n.previousReply?`${index?replyHead:''}<div class="message-body">${markdown(n.previousReply)}</div>`:''}
+        <section class="message user steer-message${pending?' is-pending':''}">
+          <div class="message-head">${pending&&n.status==='queued'?`<button class="steer-withdraw" type="button" data-restore-steering="${esc(n.id)}" aria-label="Withdraw to draft" title="Withdraw to draft"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 4.5 7 7m0-7-7 7"/></svg></button>`:''}<strong>YOU</strong>${status}</div>
+          <div class="message-card"><div class="message-body">${esc(n.text).replace(/\n/g,'<br>')}</div>
+          <div class="message-images">${n.attachments.map(a=>`<img src="${esc(a.url)}" alt="${esc(a.name||'Input image')}" data-image-preview role="button" tabindex="0" aria-label="Open image preview">`).join('')}</div></div>
+          ${!pending&&n.status==='queued'?`<button type="button" class="text-button steer-restore" data-restore-steering="${esc(n.id)}">Restore to draft</button>`:''}
+        </section>`;
+    }).join('')+(notes.length?replyHead:'');
+  }
+  function renderMessageBody(row,m,value){
+    const body=row.querySelector(':scope > .message-card > .message-body');
     if(body.renderedText===value)return;
     const html=m.role==='user'?esc(value).replace(/\n/g,'<br>'):markdown(value);
     if(!holdsText(body) || !body.hasChildNodes()){
@@ -572,13 +765,26 @@ window.Chat = (() => {
     }
     body.renderedText=complete?value:undefined;
   }
+  function compactionHTML(message, opened){
+    const checkpoints=message.task==='chat'?(message.compactionCheckpoints||[]):[];
+    return `<div class="chat-compactions" data-checkpoint-stamp="${esc(JSON.stringify(checkpoints.map(c=>c.id)))}">${checkpoints.map(c=>
+      `<details class="message-history chat-compaction" data-compaction-id="${esc(c.id)}" ${opened.has(c.id)?'open':''}>
+        <summary>Context compacted</summary>
+        <div class="chat-compaction-summary">
+          <div class="chat-compaction-heading"><strong>Saved context summary</strong><span class="fine">${fmt(c.summarized_messages)} earlier messages summarized${c.merged_previous?' · Includes previous summary':''}</span></div>
+          <div class="chat-compaction-text">${esc(c.summary)}</div>
+          <p class="fine">Earlier messages and attachments stay in the chat.</p>
+        </div>
+      </details>`).join('')}</div>`;
+  }
   function renderMessages(scroll=false){
     const t=active();if(!t)return;const container=$('#chat-messages'),top=readScrollPosition();
     const rows=new Map([...container.children].map(row=>[row.dataset.message,row]));
     const openedTools=new Set([...container.querySelectorAll('[data-mcp-call][open]')].map(e=>e.dataset.mcpCall));
-    const savedImages=new Map([...container.querySelectorAll('article')].map(row=>[row.dataset.message,[...row.querySelector('.message-images').children]]));
+    const openedCompactions=new Set([...container.querySelectorAll('[data-compaction-id][open]')].map(e=>e.dataset.compactionId));
+    const bodyHTML='<div class="message-body"></div>',mediaHTML='<div class="message-images"></div>';
     const template=document.createElement('template');
-    template.innerHTML=t.messages.length?t.messages.map(m=>`<article class="message ${m.role}" data-message="${m.id}" data-mcp-stamp="${esc(mcpStamp(m))}"><div class="message-head"><strong>${m.role==='user'?'YOU':esc(m.model||'ASSISTANT')}</strong>${m.role==='assistant'?`<span>${esc(m.task==='chat'?'':m.task==='edit'?'IMAGE EDIT':'IMAGE GENERATION')}</span>`:''}</div><div class="message-card">${mcpActivityHTML(m,openedTools)}<div class="message-body"></div><div class="message-images">${(m.attachments||[]).map((a,index)=>`<img data-image-preview tabindex="0" role="button" aria-label="Open image preview" data-attachment-index="${index}" alt="${esc(a.name||'Input image')}">`).join('')}${(m.toolImages||[]).map((a,index)=>`<img data-image-preview tabindex="0" role="button" aria-label="Open tool image preview" data-tool-image-index="${index}" alt="${esc(a.name||'Tool image')}">`).join('')}${(m.artifacts||[]).map(a=>artifactFigure(m,a)).join('')}</div>${m.role==='assistant'?`<div class="message-metrics">${metricHTML(m)}</div>${!done(m.status)?`<div class="job-progress"><span>${esc(m.stopRequested||m.cancelRequested?'Cancelling…':m.phase||'Submitting…')}</span>${m.progress?`<progress value="${m.progress.step}" max="${m.progress.steps}"></progress><span>${m.progress.step}/${m.progress.steps} steps</span>`:''}</div>`:''}${imageRecoveryNotice(m)}${m.toolNameWarning?`<p class="fine mcp-name-warning" role="note">${esc(m.toolNameWarning)}</p>`:''}${m.enhancement?.rewritten_prompt?`<details class="image-prompt"><summary>Image prompt</summary><p>${esc(m.enhancement.rewritten_prompt)}</p>${m.enhancement.width && m.enhancement.height ? `<span class="fine">${m.enhancement.width} × ${m.enhancement.height}</span>` : ''}</details>`:''}${m.error?`<div class="job-error">${esc(m.error)}${m.errorCode==='qwen_runtime_required'?' <button class="text-button" type="button" data-open-update>Open Update runtime</button>':''}${resumableEdit(m)?` <button class="text-button" type="button" data-retry-edit="${esc(m.id)}">Retry edit</button>`:''}${m.status==='failed'&&m.errorCode!=='qwen_runtime_required'&&m.errorCode!=='chat_tool_limit'?(m.toolCalls?.length?'<div class="fine">Earlier tool activity is saved. Check the current state before repeating an action.</div>':'<div class="fine">This failed request will not be resent with later messages.</div>'):''}</div>`:''}<div class="message-tools">${UI.button('copy','Copy message',`data-copy-message="${m.id}"`)}${m.jobId?UI.button('code','Response JSON',`data-result="${m.jobId}"`)+UI.button('refresh','Refresh status',`data-refresh-job="${m.id}"`):''}</div>`:''}</div></article>`).join(''):
+    template.innerHTML=t.messages.length?t.messages.map(m=>`<article class="message ${m.role}" data-message="${m.id}" data-mcp-stamp="${esc(mcpStamp(m))}">${compactionHTML(m,openedCompactions)}<div class="message-head"><strong>${m.role==='user'?'YOU':esc(m.model||'ASSISTANT')}</strong>${m.role==='assistant'?`<span>${esc(m.task==='chat'?'':m.task==='edit'?'IMAGE EDIT':'IMAGE GENERATION')}</span>`:''}</div><div class="message-card"><div class="message-tool-narration"></div><div class="message-steering"></div>${mcpActivityHTML(m,openedTools,rows.get(m.id)?.querySelector('.mcp-completed')?.open)}${m.role==='assistant'?mediaHTML+bodyHTML:bodyHTML+mediaHTML}${m.role==='assistant'?`<div class="message-footer"><div class="message-metrics">${metricHTML(m)}</div>${!done(m.status)?`<div class="job-progress"><span>${esc(m.stopRequested||m.cancelRequested?'Cancelling…':m.phase||'Submitting…')}</span>${m.progress?`<progress value="${m.progress.step}" max="${m.progress.steps}"></progress><span>${m.progress.step}/${m.progress.steps} steps</span>`:''}</div>`:''}${imageRecoveryNotice(m)}${m.toolNameWarning?`<p class="fine mcp-name-warning" role="note">${esc(m.toolNameWarning)}</p>`:''}${m.enhancement?.rewritten_prompt?`<details class="image-prompt"><summary>Image prompt</summary><p>${esc(m.enhancement.rewritten_prompt)}</p>${m.enhancement.width && m.enhancement.height ? `<span class="fine">${m.enhancement.width} × ${m.enhancement.height}</span>` : ''}</details>`:''}${m.error?`<div class="job-error">${esc(m.error)}${m.errorCode==='qwen_runtime_required'?' <button class="text-button" type="button" data-open-update>Open Update runtime</button>':''}${resumableEdit(m)?` <button class="text-button" type="button" data-retry-edit="${esc(m.id)}">Retry edit</button>`:''}${m.status==='failed'&&m.errorCode!=='qwen_runtime_required'&&m.errorCode!=='chat_tool_limit'?(m.toolCalls?.length?'<div class="fine">Earlier tool activity is saved. Check the current state before repeating an action.</div>':m.task==='chat'?'<div class="fine">Your request stays in the conversation. The unfinished reply won’t be sent as history.</div>':'<div class="fine">This failed request will not be resent with later messages.</div>'):''}</div>`:''}<div class="message-tools">${UI.button('copy','Copy message',`data-copy-message="${m.id}"`)}${m.jobId?UI.button('code','Response JSON',`data-result="${m.jobId}"`)+UI.button('refresh','Refresh status',`data-refresh-job="${m.id}"`):''}</div></div>`:''}</div></article>`).join(''):
       '<div class="chat-empty"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 4H3v13h5v4l5-4h8Z"/><path d="M7 9h10M7 13h6"/></svg><h2>Start a conversation</h2><p>Chat, understand an image, or create one.</p></div>';
     // Keep the actual articles and text panes mounted through tool activity and
     // completion. Reattaching the same node later still collapses a DOM Range.
@@ -590,27 +796,26 @@ window.Chat = (() => {
       if(!row || !next.dataset.message){container.insertBefore(next,container.children[index]||null);}
       else{
         if(row!==container.children[index])container.insertBefore(row,container.children[index]||null);
-        row.dataset.mcpStamp=next.dataset.mcpStamp;
         row.querySelector('.message-head').replaceWith(next.querySelector('.message-head'));
-        const card=row.querySelector('.message-card'),body=card.querySelector('.message-body');
-        for(const child of [...card.children])if(child!==body && !child.matches('details.reasoning'))child.remove();
-        const calls=next.querySelector('.mcp-calls');if(calls)body.before(calls);
-        body.after(...next.querySelectorAll('.message-body ~ *'));
+        const currentCompactions=row.querySelector('.chat-compactions'), updatedCompactions=next.querySelector('.chat-compactions');
+        if(currentCompactions.dataset.checkpointStamp!==updatedCompactions.dataset.checkpointStamp)
+          currentCompactions.replaceWith(updatedCompactions);
+        if(row.dataset.mcpStamp!==next.dataset.mcpStamp){
+          const calls=row.querySelector('.mcp-calls'),updated=next.querySelector('.mcp-calls');
+          if(calls&&updated)calls.replaceWith(updated);
+          else if(updated)row.querySelector(':scope > .message-card > .message-body,:scope > .message-card > .message-images').before(updated);
+          else calls?.remove();
+          row.dataset.mcpStamp=next.dataset.mcpStamp;
+        }
+        const footer=row.querySelector('.message-footer');
+        if(footer)footer.replaceWith(next.querySelector('.message-footer'));
       }
       index++;
     }
-    // Keep decoded images and their occupied space across completion/status
-    // rerenders. Loading placeholders can otherwise clamp the scroll position.
     for(const row of container.querySelectorAll('article')){
       const message=renderedMessages.get(row.dataset.message);
-      renderMessageBody(row,message);renderReasoning(row,message);
-      const previous=savedImages.get(row.dataset.message)||[];
-      for(const node of [...row.querySelector('.message-images').children]){
-        const inputURL=node.tagName==='IMG'?(node.hasAttribute('data-tool-image-index')?renderedMessages.get(row.dataset.message)?.toolImages?.[Number(node.dataset.toolImageIndex)]?.url:renderedMessages.get(row.dataset.message)?.attachments?.[Number(node.dataset.attachmentIndex)]?.url):null;
-        const index=previous.findIndex(old=>old.tagName===node.tagName&&(node.tagName==='IMG'?old.getAttribute('src')===inputURL:old.dataset.artifact===node.dataset.artifact&&old.dataset.modelName===node.dataset.modelName&&old.dataset.imageJobModel===node.dataset.imageJobModel&&old.dataset.operation===node.dataset.operation&&old.dataset.timings===node.dataset.timings&&old.dataset.references===node.dataset.references&&old.dataset.sizeAdjustment===node.dataset.sizeAdjustment&&old.querySelector('img')));
-        if(index>=0)node.replaceWith(previous.splice(index,1)[0]);
-        else if(inputURL){node.onload=()=>{if(node.isConnected)syncChatScroll();};node.src=inputURL;}
-      }
+      const rounds=toolRoundText(message);
+      renderMessageMedia(row,message);renderToolRoundText(row,rounds);renderSteering(row,message,rounds);renderMessageBody(row,message,finalMessageText(message,rounds));renderReasoning(row,message);
     }
     for(const button of container.querySelectorAll('[data-mcp-decision]'))button.onclick=async()=>{
       const id=button.dataset.mcpCallId, message=t.messages.find(m=>m.workflow?.step?.id===id&&!done(m.status)&&!m.stopRequested);
@@ -627,12 +832,20 @@ window.Chat = (() => {
       }catch(e){storageError(e);}
     };
     bindCodeCopy(container);
-    for(const b of container.querySelectorAll('[data-copy-message]'))b.onclick=()=>copy(t.messages.find(m=>m.id===b.dataset.copyMessage).content);
+    for(const b of container.querySelectorAll('[data-copy-message]'))b.onclick=()=>{
+      const message=t.messages.find(m=>m.id===b.dataset.copyMessage);
+      const rounds=toolRoundText(message);
+      copy([...rounds,finalMessageText(message,rounds)].filter(Boolean).join('\n\n'));
+    };
     for(const b of container.querySelectorAll('[data-result]'))b.onclick=async()=>{try{const m=t.messages.find(item=>item.jobId===b.dataset.result);downloadJSON(m?.workflow?{steps:m.workflow.completed,active_request:m.workflow.step?.id,status:m.status,error:m.error,tool_calls:m.toolCalls,tool_interruption:m.toolInterruption,image_recovery:m.imageRecovery,artifacts:m.artifacts,messages:m.apiHistory}:await api('/api/jobs/'+b.dataset.result+'/result'),'lazyrig-response-'+b.dataset.result+'.json');}catch(e){toast(e.message);}};
     for(const b of container.querySelectorAll('[data-retry-edit]'))b.onclick=()=>retryEdit(t,t.messages.find(m=>m.id===b.dataset.retryEdit));
     for(const b of container.querySelectorAll('[data-open-update]'))b.onclick=()=>$('#runtime-update-open').click();
     for(const b of container.querySelectorAll('[data-refresh-job]'))b.onclick=()=>{const m=t.messages.find(m=>m.id===b.dataset.refreshJob);if(m)resumeSaved(t,m);};
-    for(const figure of container.querySelectorAll('[data-artifact]'))if(!figure.querySelector('img'))loadArtifact(figure).catch(e=>{if(figure.isConnected)figure.textContent=e.message;});
+    for(const figure of container.querySelectorAll('[data-artifact]')){
+      if(figure.loading||figure.querySelector('img'))continue;
+      figure.loading=true;
+      loadArtifact(figure).catch(e=>{if(figure.isConnected)figure.textContent=e.message;}).finally(()=>{figure.loading=false;});
+    }
     syncChatScroll(scroll,top);updateButtons();
     notice(pending(t)?'Accepted requests continue on the server. This browser resumes the tool conversation when you return.':'Conversations are saved in this browser. Generated files are saved on the server.');
   }
@@ -642,10 +855,11 @@ window.Chat = (() => {
       renderPending=false;if(t.id!==current)return;
       const m=t.messages.findLast(item=>item.role==='assistant');
       const row=m&&document.querySelector(`article[data-message="${m.id}"]`);
-      if(!row||done(m.status)||row.dataset.mcpStamp!==mcpStamp(m)||(m.artifacts||[]).length!==row.querySelectorAll('figure').length||
+      if(!row||done(m.status)||row.dataset.mcpStamp!==mcpStamp(m)||(m.artifacts||[]).length!==row.querySelectorAll(':scope > .message-card > .message-images > figure').length||
           (m.imageRecovery?.status||'')!==(row.querySelector('.image-recovery')?.dataset.recoveryStatus||'')){renderMessages();return;}
       const top=readScrollPosition();
-      renderMessageBody(row,m);
+      const rounds=toolRoundText(m);
+      renderToolRoundText(row,rounds);renderSteering(row,m,rounds);renderMessageBody(row,m,finalMessageText(m,rounds));
       renderReasoning(row,m);
       row.querySelector('.message-metrics').innerHTML=metricHTML(m);
       const progress=row.querySelector('.job-progress');if(progress)progress.innerHTML=`<span>${esc(m.stopRequested||m.cancelRequested?'Cancelling…':m.phase||'Working…')}</span>${m.progress?`<progress value="${m.progress.step}" max="${m.progress.steps}"></progress><span>${m.progress.step}/${m.progress.steps} steps</span>`:''}`;
@@ -798,7 +1012,9 @@ window.Chat = (() => {
     const draftFile=img.hasAttribute('data-draft-index')?files[Number(img.dataset.draftIndex)]:null;
     ImagePreview.open(src,img.alt||'Image preview',async file=>{
       if(thread!==active())throw new Error('The conversation changed. Open the picture in the intended chat.');
-      if(pending(thread))throw new Error('Wait for the current response, then select Send to chat.');
+      const m=pending(thread);
+      if(m&&(!busySteerable(m)||!currentVision()))throw new Error('Wait for the current response, then select Send to chat.');
+      if(m&&$('#chat-attach').hidden)throw new Error('The active model cannot receive this image.');
       if($('#chat-attach').hidden){
         const hasChat=state.models.some(m=>m.enabled!==false&&m.task==='text-generation');
         selectImageTask(hasChat?'chat':'edit');
@@ -818,7 +1034,7 @@ window.Chat = (() => {
       t.runtimeDraft=files.slice();
       save(t).catch(storageError);
     }
-    renderFiles();
+    renderFiles();updateSteerButton(pending(t));
   }
   function renderFiles(){
     const editor=$('#chat-task').value==='edit'?selectedModelInfo():state?.models.find(m=>m.id===options().elements.image_model.value);
@@ -841,6 +1057,9 @@ window.Chat = (() => {
     // the conversation even for warnings saved by previous dashboard builds.
     return t.messages.filter((message,index)=>{
       const reply=t.messages[index+1];
+      // A failed chat reply is not a reason to forget the user's request.
+      // Keep the existing retry policy for standalone image jobs.
+      if(t.task==='chat'&&message.role==='user'&&message.task==='chat')return true;
       return message.role!=='user'||reply?.role!=='assistant'||reply.status!=='failed'||runtimeBlockedEdit(reply)||reply.errorCode==='chat_tool_limit'||reply.toolCalls?.length;
     });
   }
@@ -857,6 +1076,9 @@ window.Chat = (() => {
     const sources=[], history=requestHistory(t), current=history.at(-1);
     for(const m of history){
       for(const [i,a] of (m.attachments||[]).entries())sources.push({url:a.url,...(m===current?{picture:i+1}:{}),description:((m.attachments.length>1?'Picture '+(i+1)+', ':'')+'uploaded '+(a.name||'image')+' with request: '+m.content).slice(0,512)});
+      for(const note of (m.steering||[]).filter(n=>n.status==='applied')){
+        for(const a of note.attachments)sources.push({url:a.url,description:('Steering attachment '+(a.name||'image')).slice(0,512)});
+      }
       for(const a of m.artifacts||[])sources.push({url:new URL(a.url,location.origin).pathname,description:('Previously '+(a.operation==='edit'?'edited':'generated')+' image: '+(a.prompt||m.content)).slice(0,512)});
     }
     return sources.map((source,index)=>({...source,id:'image_'+(index+1)}));
@@ -886,10 +1108,22 @@ window.Chat = (() => {
             const effects=m.toolCalls?.length?' '+interruptedMCPHistory(m).content:'';
             body.messages.push({role:'assistant',content:pausedEditNotice(m)+effects});
           }else if(m.toolCalls?.length)body.messages.push(interruptedMCPHistory(m));
+          else if(['failed','cancelled','interrupted'].includes(m.status)){
+            body.messages.push({role:'assistant',content:'My previous reply ended before completion. The user request above is still part of the conversation.'});
+          }
+          if(m.status!=='completed'&&!atToolLimit){
+            for(const note of (m.steering||[]).filter(n=>n.status==='applied')){
+              body.messages.push({role:'user',content:vision&&note.attachments.length?
+                [{type:'text',text:note.text},...note.attachments.map(a=>({type:'image_url',image_url:{url:a.url}}))]:note.text});
+            }
+          }
         }
       }
       for(const name of ['max_tokens','temperature','top_p','top_k','min_p','presence_penalty','repetition_penalty','seed'])if(settings[name]!=='')body[name]=Number(settings[name]);
       body.timings_per_token=true;
+      const checkpoints=history.flatMap(m=>(m.compactionCheckpoints||[]).map(c=>c.id))
+        .filter(id=>typeof id==='string'&&/^[a-f0-9]{64}$/.test(id)).slice(-16);
+      if(checkpoints.length)body.context_checkpoint_ids=checkpoints;
       if(settings.auto_compact==='false')body.auto_compact=false;
       if(settings.image_model){const imageModel=state.models.find(m=>m.id===settings.image_model);body.tools=InferenceClient.imageTools(imageModel,imageSources(t),settings.enhance_prompt,InferenceClient.settingsSize(imageModel,settings),user.content);}
       if(settings.thinking!=='')body.chat_template_kwargs={enable_thinking:settings.thinking==='true'};
@@ -964,6 +1198,7 @@ window.Chat = (() => {
       try{await save(t);}catch(e){
         t.messages.splice(-2);t.messages[index]=m;t.updated=previousUpdated;Object.assign(m,previous);throw e;
       }
+      promoteActivity(t);if(active()!==t)renderThreads();
       if(active()===t){
         if(fromComposer&&$('#chat-prompt').value.trim()===command){$('#chat-prompt').value='';resizeComposer();checkpoint();}
         renderThreads();renderMessages(true);
@@ -971,8 +1206,52 @@ window.Chat = (() => {
       watch(t,m);
     }catch(e){toast(e.message);}finally{preparing.delete(t.id);updateButtons();}
   }
+  async function queueSteering(){
+    const t=active(),m=pending(t),input=$('#chat-prompt');
+    if(!busySteerable(m)||readingFiles||queuedSteer(m))return;
+    if(files.length&&!currentVision()){toast('The active model must support vision to steer with images.');return;}
+    const draft=input.value,text=draft.trim()||(files.length?'Please use the attached image as guidance.':'');
+    if(!text)return;
+    const submittedFiles=new Set(files);
+    const note={id:uuid(),status:'queued',text,attachments:structuredClone(files)};
+    const wasUpdated=t.updated;
+    (m.steering ||= []).push(note);t.updated=Date.now();
+    const previousDraft=t.draft,previousFiles=t.runtimeDraft,previousPrompt=t.runtimeDraftPrompt;
+    if(t.draft===draft)t.draft='';
+    delete t.runtimeDraft;delete t.runtimeDraftPrompt;
+    updateSteerButton(m);
+    try{await save(t);}catch(e){
+      if(note.status==='queued'){
+        m.steering=m.steering.filter(item=>item!==note);t.updated=wasUpdated;
+        if(!t.draft)t.draft=previousDraft;
+        if(previousFiles){t.runtimeDraft=previousFiles;t.runtimeDraftPrompt=previousPrompt;}
+        updateSteerButton(m);storageError(e);return;
+      }
+    }
+    promoteActivity(t);
+    if(active()!==t)return;
+    if(input.value===draft)input.value='';
+    files=files.filter(file=>!submittedFiles.has(file));
+    resizeComposer();checkpoint();renderFiles();renderThreads();scheduleRender(t);
+    notice(note.status==='queued'?'Steering queued. It will reach the model at the next safe point.':'Steering sent to the model.');
+  }
+  async function restoreSteering(t,note){
+    const input=$('#chat-prompt');
+    if(active()!==t||note.status!=='queued')return;
+    if(input.value.trim()||files.length){toast('Clear the current draft or copy it before restoring the queued message.');return;}
+    note.status='restored';
+    const oldDraft=t.draft,oldFiles=t.runtimeDraft;
+    t.draft=note.text;if(note.attachments.length)t.runtimeDraft=note.attachments.slice();
+    try{await save(t);}catch(e){note.status='queued';t.draft=oldDraft;t.runtimeDraft=oldFiles;storageError(e);return;}
+    if(active()!==t)return;
+    if(!input.value.trim())input.value=note.text;
+    files=[...note.attachments,...files];
+    resizeComposer();checkpoint();renderFiles();scheduleRender(t);updateButtons();input.focus();
+  }
   async function send(event){
-    event.preventDefault();const t=active();if(!t||pending(t)||readingFiles||preparing.has(t.id)||deletingThreads.has(t.id))return;
+    event.preventDefault();const t=active();
+    if(pending(t))return queueSteering();
+    if(!t||readingFiles||preparing.has(t.id)||deletingThreads.has(t.id))return;
     const submittedDraft=$('#chat-prompt').value;
     let prompt=submittedDraft.trim();if(!prompt)return;
     const task=$('#chat-task').value;
@@ -1031,6 +1310,7 @@ window.Chat = (() => {
       if(previousFiles){t.runtimeDraft=previousFiles;t.runtimeDraftPrompt=previousPrompt;}
       t.messages.splice(-2);storageError(e);return;
     }
+    promoteActivity(t);if(active()!==t)renderThreads();
     // A user can start the next draft while tool discovery or storage is pending.
     if(active()===t){
       const composer=$('#chat-prompt');
@@ -1046,7 +1326,7 @@ window.Chat = (() => {
     }
     watch(t,message);
   }
-  function applyJob(m,job){m.cancelRequested=!!job.cancel_requested;m.status=job.status;m.phase=job.phase;m.progress=job.progress;m.content=job.content??job.text??m.content;m.reasoning=job.reasoning_content||'';m.artifacts=job.artifacts||[];m.context=job.context;m.timings=job.timings;m.error=job.error;m.enhancement=job.prompt_enhancement;m.imageRecovery=job.image_recovery;}
+  function applyJob(m,job){m.cancelRequested=!!job.cancel_requested;m.status=job.status;m.phase=job.phase;m.progress=job.progress;m.content=job.content??job.text??m.content;m.reasoning=job.reasoning_content||'';m.artifacts=job.artifacts||[];m.context=job.context;m.compactionCheckpoints=job.compaction_checkpoints||m.compactionCheckpoints;m.timings=job.timings;m.error=job.error;m.enhancement=job.prompt_enhancement;m.imageRecovery=job.image_recovery;}
   async function cancelJob(t,m){
     if(!m.jobId||done(m.status)||m.cancelRequested)return;
     const step=m.workflow?.step;
@@ -1188,8 +1468,14 @@ window.Chat = (() => {
     syncChatScroll(false,top);
   }
   window.addEventListener('resize',()=>requestAnimationFrame(resizeComposer));
-  $('#chat-prompt').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();if(!pending(active()))$('#chat-composer').requestSubmit();}};
-  let draftTimer;$('#chat-prompt').oninput=()=>{resizeComposer();checkpoint();const t=active();clearTimeout(draftTimer);draftTimer=setTimeout(()=>{if(t&&threads.get(t.id)===t)save(t).catch(storageError);},500);};
+  $('#chat-steer').onclick=queueSteering;
+  $('#chat-prompt').onkeydown=e=>{
+    if(e.key!=='Enter'||e.shiftKey||e.isComposing)return;
+    e.preventDefault();
+    if(pending(active()))queueSteering();
+    else $('#chat-composer').requestSubmit();
+  };
+  let draftTimer;$('#chat-prompt').oninput=()=>{resizeComposer();updateSteerButton(pending(active()));checkpoint();const t=active();clearTimeout(draftTimer);draftTimer=setTimeout(()=>{if(t&&threads.get(t.id)===t)save(t).catch(storageError);},500);};
   $('#chat-prompt').onpaste=e=>{const incoming=[...(e.clipboardData?.files||[])];if(incoming.length){e.preventDefault();addFiles(incoming).catch(error=>toast(error.message));}};
   const composer=$('#chat-composer');composer.ondragover=e=>{if(![...e.dataTransfer.types].includes('Files'))return;e.preventDefault();composer.classList.add('drop-target');};composer.ondragleave=()=>composer.classList.remove('drop-target');composer.ondrop=e=>{composer.classList.remove('drop-target');if(!e.dataTransfer.files.length)return;e.preventDefault();addFiles(e.dataTransfer.files).catch(error=>toast(error.message));};
   $('#chat-stop').onclick=async()=>{
@@ -1224,6 +1510,19 @@ window.Chat = (() => {
   for(const [button,panel,label] of panels)$('#'+button).onclick=()=>setPanel(button,panel,label,$('#'+panel).hidden);
   $('#close-chat-settings').onclick=$('#done-chat-settings').onclick=()=>setPanel('chat-settings-toggle','chat-options','parameters',false,true);
   $('#chat-settings-dialog').addEventListener('close',()=>{options().hidden=true;$('#chat-settings-toggle').setAttribute('aria-expanded','false');$('#chat-settings-toggle').title='Conversation settings';window.Help.hide();});
+  const toolsToggle=$('#chat-tools-toggle'),toolsPanel=$('#chat-tools-panel');
+  function placeToolsPanel(){
+    const anchor=toolsToggle.getBoundingClientRect();
+    const width=Math.min(220,window.innerWidth-24);
+    toolsPanel.style.left=Math.max(12,Math.min(anchor.left,window.innerWidth-width-12))+'px';
+    toolsPanel.style.bottom=(window.innerHeight-anchor.top+8)+'px';
+    toolsPanel.style.maxHeight=Math.max(48,anchor.top-20)+'px';
+  }
+  toolsPanel.addEventListener('beforetoggle',e=>{if(e.newState==='open')placeToolsPanel();});
+  toolsPanel.addEventListener('toggle',()=>toolsToggle.setAttribute('aria-expanded',String(toolsPanel.matches(':popover-open'))));
+  const repositionTools=()=>{if(toolsPanel.matches(':popover-open'))placeToolsPanel();};
+  window.addEventListener('resize',repositionTools);
+  window.addEventListener('scroll',repositionTools,true);
   let previousImageTool='';
   $('#chat-image-tool').onclick=()=>{const field=options().elements.image_model;if(field.value){previousImageTool=field.value;field.value='';}else{field.value=state.models.find(m=>m.id===previousImageTool&&m.task==='text-to-image'&&m.enabled!==false)?.id||defaultImageTool()?.id||'';}field.dispatchEvent(new Event('change',{bubbles:true}));};
   document.addEventListener('keydown',e=>{
@@ -1235,6 +1534,17 @@ window.Chat = (() => {
   });
   $('#chat-latest').onclick=()=>syncChatScroll(true);
   const messageList=$('#chat-messages');messageList.tabIndex=0;
+  messageList.addEventListener('click',event=>{
+    const button=event.target.closest('[data-restore-steering]');
+    if(button){
+      const t=active(),id=button.closest('article').dataset.message;
+      const note=t?.messages.find(m=>m.id===id)?.steering?.find(item=>item.id===button.dataset.restoreSteering);
+      if(note)restoreSteering(t,note);
+      return;
+    }
+    const summary=event.target.closest('.message-history > summary');
+    if(summary&&!summary.parentElement.open)followLatest=false;
+  });
   messageList.addEventListener('toggle',({target})=>{
     if(target.matches('details.reasoning[open]') && target.closest('article')?.querySelector('.job-progress')){
       const text=target.querySelector('.reasoning-text');

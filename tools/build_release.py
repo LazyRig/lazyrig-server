@@ -16,7 +16,7 @@ USER_ROOT_FILES = {
     'setup-windows.ps1', 'setup.sh', 'start-server.bat', 'start-server.sh', 'update-runtime.bat', 'diagnose-gpu.bat',
 }
 USER_DOCS = {
-    'GETTING-STARTED.md', 'WINDOWS-SETUP.md', 'CONNECTING.md', 'API.md', 'BETA-TEST.md', 'MCP.md',
+    'QWEN4.md', 'GETTING-STARTED.md', 'WINDOWS-SETUP.md', 'CONNECTING.md', 'API.md', 'BETA-TEST.md', 'MCP.md',
     'MODEL-SETTINGS.md', 'CONTEXT-COMPACTION.md', 'UPGRADING.md', 'IMAGE-SETTINGS.md', 'PROMPT-ENHANCEMENT.md', 'MODEL-LICENSES.md', 'RUNTIME-UPDATES.md',
 }
 USER_ASSETS = {
@@ -28,7 +28,7 @@ USER_ASSETS = {
 )}
 RUNTIME_MODULES = {
     '__init__', '__main__', 'admission', 'catalog', 'chat_images', 'compaction', 'compat', 'config',
-    'context', 'conversion', 'deadlines', 'device_info', 'diffusion_settings', 'downloads',
+    'context', 'conversion', 'deadlines', 'device_info', 'device_memory', 'diffusion_settings', 'downloads',
     'export_activity', 'export_model', 'gpu_diagnostics', 'gpu_errors', 'http_transport',
     'idempotency', 'image_edit', 'image_lora', 'image_options', 'image_sizes', 'klein_multi', 'klein_profile', 'klein_view',
     'local_model_source', 'manual_affinity', 'mcp_bundle', 'mcp_host', 'mcp_runtime', 'memory',
@@ -36,7 +36,7 @@ RUNTIME_MODULES = {
     'profile_check', 'prompt_enhancement', 'reasoning', 'request_options', 'response_format',
     'runtime_settings', 'runtime_update', 'sampling', 'scheduler', 'server', 'service',
     'state_order', 'storage', 'storage_lock', 'templates', 'terminal', 'tool_calls', 'vision',
-    'windows_job', 'worker', 'worker_diagnostics', 'worker_status',
+    'windows_job', 'windows_worker_qos', 'worker', 'worker_diagnostics', 'worker_memory', 'worker_status',
 }
 USER_FILES = (USER_ROOT_FILES | USER_ASSETS | {'docs/' + name for name in USER_DOCS}
               | {'lazyrig/' + name + '.py' for name in RUNTIME_MODULES})

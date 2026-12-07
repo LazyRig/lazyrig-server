@@ -111,7 +111,7 @@ the model's saved `generation.max_tokens`, then half the configured context wind
 rounded down and capped at 8,192 tokens. The client may
 choose a different allowance on every request without reloading a compatible
 worker. Input plus the requested allowance must fit the configured context;
-Automatic context compaction may summarize eligible older exchanges to make room. It never silently reduces the client's output allowance; protected input that still cannot fit is rejected. Send `auto_compact: false` to preserve the exact prompt.
+Automatic context compaction may summarize eligible older exchanges to make room. It never silently reduces the client's output allowance; protected input that still cannot fit is rejected. Send `auto_compact: false` to preserve the exact prompt. To reuse a previously received summary, include up to 16 server-issued IDs in the optional `context_checkpoint_ids` array with the full message history. See [checkpoint matching and model changes](CONTEXT-COMPACTION.md).
 
 Completed inference that fails tool-call validation returns its error without
 dispatching any client tool. A malformed JSON response returns HTTP 502 with
@@ -526,9 +526,12 @@ Model settings also accept `name`, `device`, `path`, `pipeline`, `memory_gib`, `
 
 When LazyRig constructs a native scheduler configuration, omitted `max_num_seqs`
 defaults to 1 because each model worker processes one request at a time. Explicit
-overrides are retained. `cache_size` includes linear-attention state on hybrid
-models and is an initial allocation, not a hard RAM/VRAM cap; 0 allocates on
-demand. A native linear-state/cache mismatch is saved with
+overrides are retained. A positive `cache_size` sets the scheduler cache pool
+in whole GiB. Hybrid models share it between KV blocks and linear-attention
+state, including prefix checkpoints. With `cache_size` and `num_kv_blocks` both
+zero, the runtime can allocate on demand. A model preset may supply a positive
+default. These settings do not measure free cache or the token capacity of a
+particular request. A native linear-state/cache mismatch is saved with
 `error_code: attention_cache_budget_exceeded` and `cache_settings`, without
 silently increasing memory or retrying other devices.
 
@@ -901,3 +904,16 @@ See [Runtime updates](RUNTIME-UPDATES.md).
 For an opted-in compatible distilled Klein 4B or 9B alias, send one ordered image array (base first) or repeated multipart image fields. Read the alias's image_editing.max_input_images in /v1/models; do not assume four inputs for every Klein alias. A single input still uses the stock pipeline. LoRA presets do not support this preview.
 
 For image edits, send size=auto to fit the output canvas to the first, oriented input within the selected model grid. Exact API dimensions remain strict.
+
+## Measured device memory (v0.42.1)
+
+Open **Devices** to see each adapter's reported capacity, followed by its **Planning budget** and **Scheduling reservation**. The circle shows memory attributable to loaded LazyRig workers. Its numeric value can exceed the reported capacity. Model colors follow the dashboard's text and image icons.
+
+| Device | What LazyRig measures |
+| --- | --- |
+| Intel GPU (Windows and Linux) | OpenVINO's GPU plugin allocations inside the GenAI worker. The circle adds device USM and OpenCL buffers; host and shared allocations are separate. Snapshots update after load and completed inference. These counters do not report all physical VRAM usage or include other applications. A missing backend reading stays unavailable. |
+| CPU | Unique resident memory (USS) of a CPU-only model worker, including its runtime and interpreter. Shared or file-backed pages can make USS smaller than the model on disk. |
+
+A split worker gets a separate reading on each identifiable GPU. Its process-wide CPU footprint cannot establish which host pages belong to the CPU portion. A device with an incomplete reading shows **Unavailable**. **Idle** means LazyRig has no loaded worker on the device.
+
+The owner dashboard requests `GET /api/state?summary=dashboard&device_memory=1`. The optional `device_memory.devices` object contains a status for each detected device, a byte count for measured entries, their source and their model contributions. The response includes `valid_for_ms` for freshness. The dashboard cache refreshes at most once every four seconds while requested and expires after twelve seconds without a fresh collection. GPU readings reflect the last successful worker checkpoint, not a live residency measurement during inference. The scheduler continues to use its configured admission data.

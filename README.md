@@ -2,7 +2,7 @@
 
 **Local chat, vision and image generation in one browser workspace.**
 
-**v0.42** · Built on OpenVINO™ GenAI · [Apache 2.0](LICENSE)
+**v0.42.1** · Built on OpenVINO™ GenAI · [Apache 2.0](LICENSE)
 
 LazyRig runs compatible AI models on your computer. Chat with a language model,
 ask questions about pictures, generate and edit images, or connect another
@@ -11,7 +11,9 @@ choose their devices from the same interface.
 
 [Download LazyRig Server](https://github.com/LazyRig/lazyrig-server/releases) · [Getting started](docs/GETTING-STARTED.md) · [Connect a client](docs/CONNECTING.md)
 
-**Already have LazyRig?** Stop LazyRig, copy the contents of the new ZIP’s `lazyrig-server` folder into your existing LazyRig folder, choose **Replace** for matching files, then start as usual. [Upgrade and rollback](docs/UPGRADING.md) · [Changelog](CHANGELOG.md#v042)
+**Already have LazyRig?** Stop LazyRig, copy the contents of the new ZIP’s `lazyrig-server` folder into your existing LazyRig folder, choose **Replace** for matching files, then start as usual. [Upgrade and rollback](docs/UPGRADING.md) · [Changelog](CHANGELOG.md#v0421)
+
+**Qwen4:** [Runtime, compatible exports, and recommended B60 settings](docs/QWEN4.md).
 
 ## What you can do
 

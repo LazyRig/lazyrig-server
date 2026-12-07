@@ -219,6 +219,35 @@ window.InferenceClient = (() => {
       next: task === 'chat' ? 'chat' : 'prepare_image', rounds: 0, repairs: 0, completed: [], callQueue: [], step: null};
   }
 
+  function applySteering(m, f) {
+    // A frozen request or a partly handled call batch cannot accept new input.
+    if (f.task !== 'chat' || !f.chatBody || f.step || f.callQueue.length ||
+        f.toolsSuspended || f.mcpRecoveryExhausted || m.stopRequested ||
+        !['chat', 'done'].includes(f.next) || !f.completed.length) return;
+    const note = m.steering?.find(item => item.status === 'queued');
+    if (!note) return;
+
+    const turn = {role: 'user', content: note.attachments.length
+      ? [{type: 'text', text: note.text}, ...note.attachments.map(item => ({type: 'image_url', image_url: {url: item.url}}))]
+      : note.text};
+    if (f.next === 'done') note.previousReply = m.content || '';
+    note.status = 'dispatching';
+    note.requestId = nextRequestId(f);
+    f.chatBody.messages.push(turn);
+    (m.apiHistory ||= []).push(turn);
+    if (f.imageModel) {
+      f.sources = f.sources.map(({picture, ...source}) => source);
+      for (const [i, image] of note.attachments.entries()) {
+        f.sources.push({id: 'image_' + (f.sources.length + 1), url: image.url, picture: i + 1,
+          description: ('Steering attachment ' + (image.name || 'image')).slice(0, 512)});
+      }
+      f.originalRequest = note.text;
+      f.chatBody.tools = [...imageTools(f.imageModel, f.sources, f.settings.enhance_prompt, f.fixedSize, f.originalRequest),
+        ...(f.mcp?.tools || [])];
+    }
+    f.next = 'chat';
+  }
+
   // Hooks are local persistence, authenticated fetch, UI updates and conversion
   // of a selected source to a data URL. All inference goes through /v1.
   async function run(t, m, hooks) {
@@ -249,7 +278,21 @@ window.InferenceClient = (() => {
       if (f.step?.kind === 'image' && m.enhancement && !m.enhancement.width && artifact.width && artifact.height)
         Object.assign(m.enhancement, {width: artifact.width, height: artifact.height});
     }
+    function rememberCheckpoints(checkpoints) {
+      if (f.step?.kind !== 'chat') return;
+      for (const checkpoint of checkpoints || []) {
+        if (!checkpoint?.id || typeof checkpoint.summary !== 'string') continue;
+        const saved = m.compactionCheckpoints ||= [];
+        if (!saved.some(entry => entry.id === checkpoint.id)) saved.push(checkpoint);
+        if (f.chatBody && /^[a-f0-9]{64}$/.test(checkpoint.id)) {
+          const recent = f.chatBody.context_checkpoint_ids || [];
+          if (!recent.includes(checkpoint.id))
+            f.chatBody.context_checkpoint_ids = [...recent, checkpoint.id].slice(-16);
+        }
+      }
+    }
     function apply(job) {
+      rememberCheckpoints(job.compaction_checkpoints);
       m.cancelRequested = Boolean(job.cancel_requested);
       m.phase = f.step.kind === 'enhance' && ['Processing conversation', 'Generating response'].includes(job.phase)
         ? 'Enhancing image prompt' : job.phase;
@@ -272,7 +315,7 @@ window.InferenceClient = (() => {
         const preview = {role: 'user', content: [{type: 'text', text: 'Generated outputs from completed image tools. Inspect these images before describing the results. For a transferred object, compare the source and output silhouettes, proportions, control layout and visible markings. Report concrete differences. If identity is uncertain, say so. A shared color or object type is insufficient to confirm a match. Do not automatically regenerate.'}, ...f.resultPreviews]};
         f.chatBody.messages.push(preview); (m.apiHistory ||= []).push(preview); f.resultPreviews = [];
       }
-      f.chatBody.tools = f.toolsSuspended ? [] : [...(f.imageModel ? imageTools(f.imageModel, f.sources, f.settings.enhance_prompt, f.fixedSize, f.originalRequest) : []), ...(f.mcp?.tools || [])];
+      f.chatBody.tools = f.toolsSuspended || f.mcpRecoveryExhausted ? [] : [...(f.imageModel ? imageTools(f.imageModel, f.sources, f.settings.enhance_prompt, f.fixedSize, f.originalRequest) : []), ...(f.mcp?.tools || [])];
       f.next = f.callQueue.length ? 'call' : 'chat';
     }
     function rejectedMCPName(error) {
@@ -365,7 +408,18 @@ window.InferenceClient = (() => {
               if (stopped()) { activity.status = 'cancelled'; activity.execution_unknown = step.attempted; await save(); return null; }
               step.attempted = true; activity.status = 'submitting';
               await save(); render();
-              record = await responseJSON(await fetchAPI(step.endpoint, {method: 'POST', body: JSON.stringify(step.body), signal: AbortSignal.timeout(15000)}));
+              const response = await fetchAPI(step.endpoint, {method: 'POST', body: JSON.stringify(step.body), signal: AbortSignal.timeout(15000)});
+            try { record = await responseJSON(response); }
+            catch (e) {
+              // These responses are issued by the host before persisting or dispatching a call.
+              if ((e.status === 400 && e.code === 'invalid_tool_arguments') ||
+                  (e.status === 404 && e.code === 'tool_not_found')) {
+                step.result = {id: step.id, status: 'failed', error: e.message, error_code: e.code,
+                  result_source: 'host', execution_unknown: false, dispatched: false};
+                await save(); return step.result;
+              }
+              throw e;
+            }
             }
             if (record.id !== step.id) throw Object.assign(new Error('MCP host returned an unexpected call receipt. The tool was not retried.'), {terminal: true});
             step.accepted = true; await save();
@@ -388,6 +442,46 @@ window.InferenceClient = (() => {
           await pause(delay); delay = Math.min(delay * 2, 5000);
         }
       }
+    }
+    function mcpRejectionGuidance(record, parts) {
+      if (record.execution_unknown || stopped()) return '';
+      const step = f.step, binding = step.binding;
+      const key = binding.server_id + ':' + binding.tool_name;
+      const attempted = f.mcpRecoveryAttempts ||= {};
+      const hostRejection = record.dispatched === false && record.result_source === 'host' &&
+        ['invalid_tool_arguments', 'tool_not_found'].includes(record.error_code);
+      // Do not infer that a general application error or a timeout is side-effect-free.
+      // Match only explicit lookup or validation failures returned by the tool.
+      const certainServerRejection = record.status === 'completed' && record.result_source === 'server' &&
+        (record.result?.isError || record.result?.is_error) &&
+        parts.some(text => /^(?:unknown tool(?:set)?\b|(?:invalid|missing required) (?:tool )?(?:arguments?|parameters?)\b)/i.test(text.trimStart()));
+      if (!hostRejection && !certainServerRejection) {
+        if (record.status === 'completed' && !record.result?.isError && !record.result?.is_error) delete attempted[key];
+        return '';
+      }
+      if (attempted[key]) {
+        f.mcpRecoveryExhausted = true;
+        return '\n\nLazyRig: The correction was rejected again. Do not retry. Report what succeeded and what remains blocked.';
+      }
+      attempted[key] = true;
+      const declared = f.mcp?.tools?.find(tool => tool.function?.name === step.call.function.name)?.function;
+      const declaredSchema = JSON.stringify(declared?.parameters ?? {});
+      const relevant = f.mcp?.tools?.filter(tool => f.mcp.bindings?.[tool.function?.name]?.server_id === binding.server_id) || [];
+      const available = relevant.slice(0, 24).map(tool => ({function: tool.function.name,
+        tool: f.mcp.bindings[tool.function.name].tool_name}));
+      const describe = relevant.find(tool => f.mcp.bindings[tool.function.name].tool_name === 'describe_toolset');
+      const fields = declared?.parameters?.properties;
+      const dispatcher = binding.tool_name === 'call_tool' && fields?.tool_name && fields?.toolset_name && describe;
+      return '\n\nLazyRig recovery: the call was rejected. Make one corrected attempt only if the intended operation is clear. ' +
+        'Do not repeat the rejected arguments or rerun successful actions. After it succeeds, continue the original request. ' +
+        'Use the exact available function name and argument schema; do not guess missing values.' +
+        '\nFunction: ' + step.call.function.name +
+        (declaredSchema.length <= 2800 ? '\nInput schema: ' + declaredSchema : '\nUse the full declared input schema.') +
+        '\nAvailable functions on this connection: ' + JSON.stringify(available) +
+        (dispatcher ? '\nThis dispatcher uses separate toolset_name and tool_name fields. Use ' +
+          describe.function.name + ' to look up the operation if its definition is not already in the chat. ' +
+          'When toolset_name is supplied, pass only the short operation name as tool_name, not a toolset-qualified name. ' +
+          'Put operation-specific parameters in arguments, not the operation name.' : '');
     }
     function mcpToolMessage(record) {
       const step = f.step, call = step.call, value = record.result || {}, parts = [], plain = [], images = [];
@@ -416,7 +510,11 @@ window.InferenceClient = (() => {
       const uncertainty = record.execution_unknown ? 'The remote operation may have executed. Do not automatically repeat it; inspect the application state or ask the user. Further tools are disabled for this turn.\n' : '';
       const text = (failed ? 'Tool reported an error.\n' : '') + uncertainty + (plain.join('\n\n') || 'Tool returned no content.');
       const boundedText = text.length > 200000 ? text.slice(0, 200000) + '\n[Tool text truncated at 200,000 characters.]' : text;
-      parts.push({type: 'text', text: boundedText});
+      const recovery = mcpRejectionGuidance(record, plain);
+      const continuationText = images.length && !failed && !record.execution_unknown
+        ? boundedText + '\nFor viewport checks, reuse the latest capture of the same view. Capture again after a material change, when another view is needed, or when the user asks.'
+        : boundedText + recovery;
+      parts.push({type: 'text', text: continuationText});
       if (vision(f.enhancer)) for (const image of images) parts.push({type: 'image_url', image_url: {url: image.url}});
       (m.toolImages ||= []).push(...images);
       const activity = mcpActivity(step); activity.resultText = boundedText; activity.isError = Boolean(failed); activity.execution_unknown = Boolean(record.execution_unknown);
@@ -430,7 +528,7 @@ window.InferenceClient = (() => {
       activity.resultSource = record.result_source || (hostResult ? 'host' : 'server');
       if (activity.status === 'denied') { activity.displayText = 'Declined. This tool was not run.'; activity.diagnostic = ''; activity.resultSource = 'client'; }
       if (activity.status !== 'denied') activity.status = failed ? record.status === 'completed' ? 'failed' : record.status : 'completed';
-      return {role: 'tool', tool_call_id: call.id, content: parts.length > 1 ? parts : boundedText};
+      return {role: 'tool', tool_call_id: call.id, content: parts.length > 1 ? parts : continuationText};
     }
     async function resultForStep() {
       const step = f.step;
@@ -457,7 +555,10 @@ window.InferenceClient = (() => {
             const receipt = await responseJSON(await fetchAPI(step.endpoint, {method: 'POST',
               headers: {Prefer: 'respond-async', 'Idempotency-Key': step.id}, body: JSON.stringify(step.body)}));
             if (receipt.id !== step.id) { const e = new Error('Server does not support recoverable chat requests. Upgrade the server before using this dashboard.'); e.terminal = true; throw e; }
-            step.accepted = true; await save();
+            step.accepted = true;
+            const note = m.steering?.find(item => item.requestId === step.id && item.status === 'dispatching');
+            if (note) note.status = 'applied';
+            await save();
           }
           if (!job) job = await get('/api/jobs/' + step.id);
           apply(job);
@@ -486,6 +587,7 @@ window.InferenceClient = (() => {
                 if (!raw || block.includes('event: end')) continue;
                 const e = JSON.parse(raw.slice(6)); step.seq = e.seq || step.seq;
                 if (e.kind === 'text' && step.kind === 'chat') { m.content = visibleText(e.content ?? e.text ?? '', step.body.tools); m.reasoning = e.reasoning_content; m.timings = e.timings || m.timings; m.context = e.context; }
+                if (e.kind === 'context_compacted' && e.checkpoint) rememberCheckpoints([e.checkpoint]);
                 if (e.kind === 'progress') m.progress = {step: e.step, steps: e.steps};
                 if (e.kind === 'image_retry') { m.progress = null; m.imageRecovery = e.recovery; }
                 if (e.kind === 'image_recovered') m.imageRecovery = e.recovery;
@@ -529,6 +631,8 @@ window.InferenceClient = (() => {
         stopped();
         if (m.stopRequested && !f.step?.attempted) break;
         if (!f.step) {
+          // setStep saves both the consumed note and the exact next request in one snapshot.
+          applySteering(m, f);
           if (f.next === 'done') {
             m.status = 'completed'; m.phase = 'Complete';
             // Completed turns retain responses/history, not duplicated source
@@ -654,6 +758,14 @@ window.InferenceClient = (() => {
             const activity = mcpActivity(f.step); f.step = null;
             await finishMCPInterruption(result, activity); return;
           }
+          if (f.mcpRecoveryExhausted) {
+            for (const skipped of f.callQueue) {
+              const notice = {role: 'tool', tool_call_id: skipped.id,
+                content: 'Not executed: the earlier tool rejected the corrected call.'};
+              f.chatBody.messages.push(notice); (m.apiHistory ||= []).push(notice);
+            }
+            f.callQueue = [];
+          }
           finishToolQueue();
         } else if (kind === 'chat') {
           const choice = result.choices?.[0]; if (!choice) throw new Error('Chat response contains no choice.');
@@ -663,9 +775,16 @@ window.InferenceClient = (() => {
           const message = choice.message;
           if (message.tool_calls?.length) {
             if (f.toolsSuspended) throw new Error('Further tools were stopped because an earlier operation may have executed. Inspect the application before continuing.');
-            admitToolBatch(f, message.tool_calls);
+            if (f.mcpRecoveryExhausted) {
+              m.content = 'The tool rejected the corrected call. Review the error above before trying again.';
+              f.next = 'done';
+              const final = {role: 'assistant', content: m.content};
+              f.chatBody.messages.push(final); (m.apiHistory ||= []).push(final);
+            } else admitToolBatch(f, message.tool_calls);
           } else f.next = 'done';
-          f.chatBody.messages.push(message); (m.apiHistory ||= []).push(message);
+          if (!(f.mcpRecoveryExhausted && message.tool_calls?.length)) {
+            f.chatBody.messages.push(message); (m.apiHistory ||= []).push(message);
+          }
         } else if (kind === 'enhance') {
           // An in-flight edit saved by an earlier dashboard can still hold one source.
           const sizes = f.referenceSizes || (f.source ? [f.source] : []);

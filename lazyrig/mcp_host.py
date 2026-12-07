@@ -30,6 +30,7 @@ CATALOG_BYTES = 2 * 1024 * 1024
 ARGUMENT_BYTES = 1024 * 1024
 RESULT_BYTES = 16 * 1024 * 1024
 IMAGE_BYTES = 10 * 1024 * 1024
+IMAGE_TYPES = {"image/png", "image/jpeg", "image/webp", "image/gif"}
 ACTIVE_CALL_LIMIT = 32
 TERMINAL = {"completed", "failed", "cancelled", "interrupted"}
 ID_RE = re.compile(r"[a-f0-9]{32}\Z")
@@ -43,6 +44,36 @@ class MCPHostError(ValueError):
 
 def _json_bytes(value):
     return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+
+
+def _unwrap_toolset_image(payload):
+    """Promote a typed image in a toolset JSON return; never forward its base64 as text."""
+    if not isinstance(payload, dict) or not isinstance(nested := payload.get("returnValue"), dict):
+        return payload, None
+    wrapped = nested.get("image")
+    if not isinstance(wrapped, dict) or not {"mimeType", "data"} <= wrapped.keys():
+        return payload, None
+    mime, data = wrapped["mimeType"], wrapped["data"]
+    message, image = "Image omitted: unsupported or invalid embedded raster image.", None
+    if isinstance(mime, str) and mime in IMAGE_TYPES and isinstance(data, str):
+        if len(data) > 4 * ((IMAGE_BYTES + 2) // 3):
+            message = "Image omitted: embedded image exceeds the 10 MiB limit."
+        else:
+            try:
+                decoded = base64.b64decode(data, validate=True)
+            except (ValueError, binascii.Error):
+                decoded = b""
+            if len(decoded) > IMAGE_BYTES:
+                message = "Image omitted: embedded image exceeds the 10 MiB limit."
+            elif (
+                mime == "image/png" and decoded.startswith(b"\x89PNG\r\n\x1a\n")
+                or mime == "image/jpeg" and decoded.startswith(b"\xff\xd8\xff")
+                or mime == "image/webp" and decoded.startswith(b"RIFF") and decoded[8:12] == b"WEBP"
+                or mime == "image/gif" and decoded[:6] in {b"GIF87a", b"GIF89a"}
+            ):
+                image = {"type": "image", "mimeType": mime, "data": data}
+                message = "Image attached as an MCP image block."
+    return {**payload, "returnValue": {**nested, "image": message}}, image
 
 
 def _atomic(path, value):
@@ -782,13 +813,35 @@ class MCPHost:
         if len(_json_bytes(raw)) > RESULT_BYTES:
             raise MCPHostError("MCP result exceeds 16 MiB; the operation may already have completed. Do not retry it automatically", "result_too_large")
         blocks = []
-        for block in raw.get("content", []):
+        content = raw.get("content", [])
+        # If both forms are present, keep the server's native block and don't add
+        # a duplicate copy. Ordinary text and ordinary native images stay intact.
+        seen_images = {(block.get("mimeType"), block.get("data")) for block in content
+                       if block.get("type") == "image"}
+        def add_unwrapped(image):
+            if image is not None:
+                key = image["mimeType"], image["data"]
+                if key not in seen_images:
+                    seen_images.add(key)
+                    blocks.append(image)
+        for block in content:
             kind = block.get("type")
             if kind == "text":
-                blocks.append({"type": "text", "text": block.get("text", "")})
+                text = block.get("text", "")
+                image = None
+                if text.lstrip().startswith("{") and all(key in text for key in ('"returnValue"', '"image"', '"mimeType"', '"data"')):
+                    try:
+                        payload = json.loads(text)
+                        normalized, image = _unwrap_toolset_image(payload)
+                        if normalized is not payload:
+                            text = json.dumps(normalized, ensure_ascii=False, separators=(",", ":"))
+                    except (ValueError, RecursionError):
+                        pass  # Not an image envelope; preserve the original result.
+                blocks.append({"type": "text", "text": text})
+                add_unwrapped(image)
             elif kind == "image":
                 data, mime = block.get("data", ""), block.get("mimeType", "")
-                if mime not in {"image/png", "image/jpeg", "image/webp", "image/gif"}:
+                if mime not in IMAGE_TYPES:
                     blocks.append({"type": "text", "text": "[MCP returned an unsupported image type]"})
                     continue
                 try:
@@ -809,7 +862,8 @@ class MCPHost:
                 blocks.append({"type": "text", "text": "[MCP content: " + json.dumps({k: v for k, v in block.items() if k not in {"data", "blob", "resource"}}, ensure_ascii=False)[:4000] + "]"})
         result = {"content": blocks, "isError": bool(raw.get("isError", False))}
         if "structuredContent" in raw:
-            result["structuredContent"] = raw["structuredContent"]
+            result["structuredContent"], image = _unwrap_toolset_image(raw["structuredContent"])
+            add_unwrapped(image)
         result = self._redact_result(result, config)
         if len(_json_bytes(result)) > RESULT_BYTES:
             raise MCPHostError("Redacted MCP result exceeds 16 MiB; the operation was not repeated", "result_too_large")

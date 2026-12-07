@@ -5,6 +5,7 @@ properties stay unknown; device names do not establish vendor compatibility.
 """
 import math
 import re
+import sys
 
 from . import memory
 
@@ -81,6 +82,24 @@ def _device_type(core, device_id, name):
     return 'other'
 
 
+def _memory_adapter(core, device_id):
+    """Identify a GPU for per-process OS counters without guessing from its name or index."""
+    if not _gpu(device_id) or not re.fullmatch(r'GPU(?:\.\d+)?', device_id):
+        return None
+    if sys.platform == 'win32':
+        value = str(_property(core, device_id, 'DEVICE_LUID') or '').lower()
+        return value if re.fullmatch('[0-9a-f]{16}', value) and int(value, 16) else None
+    if sys.platform.startswith('linux'):
+        pci = _property(core, device_id, 'DEVICE_PCI_INFO')
+        try:
+            if (0 <= pci.domain <= 0xffff and 0 <= pci.bus <= 0xff
+                    and 0 <= pci.device <= 31 and 0 <= pci.function <= 7):
+                return f'{pci.domain:04x}:{pci.bus:02x}:{pci.device:02x}.{pci.function:x}'
+        except (AttributeError, ValueError, TypeError):
+            return None
+    return None
+
+
 def discover_devices(core):
     """Return metadata for enumerated devices without altering saved settings.
 
@@ -106,9 +125,29 @@ def discover_devices(core):
                 total = size / 1024**3
         devices.append({'id': device_id, 'name': name, 'device_type': device_type,
                         'total_memory_gib': total, 'available_memory_gib': None,
-                        'detected': True, 'canonical_id': device_id,
+                        'detected': True, 'canonical_id': device_id, 'memory_adapter': _memory_adapter(core, device_id),
                         **support_metadata(device_id, name)})
     return devices
+
+
+def discrete_vram_tier(device):
+    """Return the nominal 16/24/32 GiB tier of one GPU, with 16 as the safe fallback."""
+    if not _gpu(device.get('id', '')) or device.get('device_type') != 'discrete':
+        return 16
+    total = _positive_number(device.get('total_memory_gib'))
+    if total is None:
+        return 16
+    # The runtime can report usable capacity rather than the physical rating.
+    # Round up only when near a tier, or for a recognized Arc Pro with a
+    # matching capacity floor. Do not use shared RAM, free VRAM, or the budget.
+    arc_pro = re.search(r'\bIntel\b.*\bArc(?:\(TM\)|™)?\s+Pro\s+(B60|B70)\b',
+                        device.get('name') or '', re.IGNORECASE)
+    name = arc_pro.group(1).upper() if arc_pro else ''
+    if total >= 31.5 or (name == 'B70' and total >= 31):
+        return 32
+    if total >= 23.5 or (name == 'B60' and total >= 23):
+        return 24
+    return 16
 
 
 def canonical_device(device_id, configured_devices):

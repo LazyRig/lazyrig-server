@@ -123,7 +123,9 @@ def check_text_selection(page, commands, region, report):
     expect(row.locator('.message-metrics')).to_contain_text('Decode 23.5 t/s')
     assert selected() == phrase, (region, 'metrics-only update', selected())
     page.keyboard.press('Control+c')
-    assert page.evaluate('navigator.clipboard.readText()') == phrase
+    # The Windows clipboard uses CRLF for a line break in selected reasoning.
+    copied = page.evaluate('navigator.clipboard.readText()')
+    assert copied.replace('\r\n', '\n') == phrase
     if region == 'reasoning':
         page.mouse.click(*middle)
         page.wait_for_function('getSelection().isCollapsed')
@@ -373,9 +375,12 @@ def main():
                 for region in ('reasoning', 'answer'):
                     check_text_selection(page, selection_commands, region, report)
                 page.locator('#chat-new').click()
+                page.locator('#chat-tools-toggle').click()
                 image_tool = page.locator('#chat-image-tool')
-                if image_tool.get_attribute('aria-pressed') == 'true':
+                if image_tool.get_attribute('aria-checked') == 'true':
                     image_tool.click()
+                expect(image_tool).to_have_attribute('aria-checked', 'false')
+                page.keyboard.press('Escape')
                 page.locator('#chat-prompt').fill('Stream ordinary JSON')
                 page.locator('#chat-send').click()
                 expect(page.locator('.message.assistant .message-body')).to_have_text('{"status":"streaming"}')

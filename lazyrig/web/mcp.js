@@ -9,6 +9,8 @@ window.MCP = (() => {
   let data = {available:null, servers:[]}, mode = 'list', loading = null, mutation = false, timer = null;
   let importType='bundle',bundle=null,bundleController=null,bundleEpoch=0,bundleFieldSequence=0;
   let selected = new Set(), selection = {servers:[],busy:false,task:'chat'}, removeId = null, expanded = false;
+  let savingSelection=false, selectionError='', pickerLoadError='';
+  const connectingFromChat=new Set(), chatConnectionErrors=new Map();
 
   function notice(id, text, warning = false) {
     const target = el(id); target.textContent = text || ''; target.hidden = !text;
@@ -40,7 +42,8 @@ window.MCP = (() => {
       try {
         const result = await api('/api/mcp');
         if (!Array.isArray(result.servers)) throw new Error('The MCP server returned an invalid connection list.');
-        const changed = JSON.stringify(result) !== JSON.stringify(data);
+        const changed = JSON.stringify(result) !== JSON.stringify(data)||Boolean(pickerLoadError);
+        pickerLoadError='';
         if (data.available === false && result.available === true && mode === 'list') notice('mcp-notice', '');
         data = result; summary();
         if (changed && manager.open && mode === 'list') renderList();
@@ -122,7 +125,7 @@ window.MCP = (() => {
       else Object.assign(body,{url:form.elements.url.value.trim(),headers:parse(form.elements.headers,'object')});
       mutation=true;el('mcp-save').disabled=true;notice('mcp-notice','');
       await api('/api/mcp/servers',body);
-      form.reset();setMode('list');await refresh();notice('mcp-notice','Connection saved. Use Connect when ready.');
+      form.reset();setMode('list');await refresh();notice('mcp-notice','Connection saved. Select it in Chat to connect.');
     } catch(error) { failure(error); }
     finally {mutation=false;el('mcp-save').disabled=false;if(mode==='list')renderList();}
   }
@@ -341,27 +344,79 @@ window.MCP = (() => {
   }
   function renderPicker() {
     const busy=Boolean(selection.busy), known=new Set(data.servers.map(s=>s.id));
-    el('mcp-chat-apply').disabled=busy||mutation;
-    if(data.available===false)notice('mcp-chat-notice',data.dependency_error || 'External Chat tools are unavailable.',true);
+    const unavailable=data.available===false, removed=[...selected].filter(id=>!known.has(id));
+    const needsSetup=Boolean(pickerLoadError)||unavailable||(data.available!==null&&(!data.servers.length||
+      data.servers.some(s=>isConnected(s)?!s.tool_count:s.status==='error'||chatConnectionErrors.has(s.id))));
+    const list=el('mcp-chat-list'), focused=document.activeElement?.dataset;
+    el('mcp-chat-apply').disabled=savingSelection;
+    el('mcp-chat-manage').hidden=!needsSetup;
+    if(unavailable)notice('mcp-chat-notice',data.dependency_error || 'External Chat tools are unavailable.',true);
+    else if(selectionError||pickerLoadError)notice('mcp-chat-notice',selectionError||pickerLoadError,true);
     else if(busy)notice('mcp-chat-notice','Finish or stop the current response before changing tools.');
     else notice('mcp-chat-notice','');
-    el('mcp-chat-list').innerHTML=data.servers.map(server=>{
-      const connected=isConnected(server),checked=selected.has(server.id);
-      const granted=server.approval!=='auto'&&chatAllows(selection.threadId,server.id);
-      const choice='<label class="field-label mcp-choice '+(checked?'selected':'')+'"><input type="checkbox" data-mcp-select="'+html(server.id)+'" '+(checked?'checked ':'')+(busy||!connected&&!checked?'disabled':'')+'><span class="mcp-choice-copy"><strong>'+html(server.name)+'</strong><span class="mcp-server-meta"><span class="mcp-state-dot" data-status="'+html(server.status)+'"></span>'+html(statusText(server,granted))+'</span></span>'+(connected?'<span class="mcp-choice-check" aria-hidden="true">'+UI.icon('check')+'</span>':'<span class="fine">Connect first</span>')+'</label>';
-      if(!granted)return choice;
-      const reset='<button type="button" class="text-button" data-mcp-revoke="'+html(server.id)+'" aria-label="Ask each time for '+html(server.name)+' in this chat">Ask each time</button>';
-      return '<div class="mcp-granted-choice">'+choice+reset+'</div>';
-    }).join('')+([...selected].filter(id=>!known.has(id)).map(id=>'<label class="field-label mcp-choice selected"><input type="checkbox" data-mcp-select="'+html(id)+'" checked '+(busy?'disabled':'')+'><span class="mcp-choice-copy"><strong>Removed connection</strong><span class="fine">Clear this selection to continue.</span></span></label>').join(''));
-    if(!data.servers.length&&!selected.size)el('mcp-chat-list').innerHTML='<div class="mcp-empty"><span class="mcp-empty-icon" aria-hidden="true">'+UI.icon('plug')+'</span><strong>No connections yet</strong><p>Add an MCP connection, then choose it here.</p></div>';
+    list.innerHTML=data.servers.map(server=>{
+      const id=server.id, checked=selected.has(id), connected=isConnected(server);
+      const pending=connectingFromChat.has(id)||['connecting','disconnecting'].includes(server.status);
+      const error=connected||pending?'':chatConnectionErrors.get(id)||server.error;
+      const granted=server.approval!=='auto'&&chatAllows(selection.threadId,id);
+      const status=connectingFromChat.has(id)?'Connecting.':error?'Connection failed':statusText(server,granted);
+      const disabled=busy||mutation||savingSelection||(!checked&&(unavailable||server.status==='disconnecting'));
+      const choice='<label class="field-label mcp-choice '+(checked?'selected':'')+'"><input type="checkbox" data-mcp-select="'+html(id)+'" '+(checked?'checked ':'')+(disabled?'disabled':'')+'><span class="mcp-choice-copy"><strong>'+html(server.name)+'</strong><span class="mcp-server-meta"><span class="mcp-state-dot" data-status="'+html(connectingFromChat.has(id)?'connecting':error?'error':server.status)+'"></span>'+html(status)+'</span>'+(error?'<span class="mcp-inline-error">'+html(error)+'</span>':'')+'</span>'+(connected?'<span class="mcp-choice-check" aria-hidden="true">'+UI.icon('check')+'</span>':!checked&&!pending&&!unavailable?'<span class="fine">Connect on selection</span>':'')+'</label>';
+      const retry=checked&&!connected&&!pending&&!unavailable?'<button type="button" class="text-button" data-mcp-retry="'+html(id)+'" aria-label="Retry connecting '+html(server.name)+'" '+(disabled?'disabled':'')+'>Retry</button>':'';
+      const reset=granted?'<button type="button" class="text-button" data-mcp-revoke="'+html(id)+'" aria-label="Ask each time for '+html(server.name)+' in this chat">Ask each time</button>':'';
+      return '<div class="mcp-choice-card '+(checked?'selected':'')+'">'+choice+(retry||reset?'<div class="mcp-choice-actions">'+retry+reset+'</div>':'')+'</div>';
+    }).join('')+removed.map(id=>'<label class="field-label mcp-choice selected"><input type="checkbox" data-mcp-select="'+html(id)+'" checked '+(busy||savingSelection?'disabled':'')+'><span class="mcp-choice-copy"><strong>Removed connection</strong><span class="fine">Clear this selection to continue.</span></span></label>').join('');
+    if(!data.servers.length&&!selected.size)list.innerHTML=data.available===null?'<p class="fine">Loading connections.</p>':'<div class="mcp-empty"><span class="mcp-empty-icon" aria-hidden="true">'+UI.icon('plug')+'</span><strong>No connections yet</strong><p>Add an MCP connection, then choose it here.</p></div>';
+    if(focused?.mcpSelect||focused?.mcpRetry||focused?.mcpRevoke)focusChoice(focused.mcpSelect||focused.mcpRetry||focused.mcpRevoke);
+  }
+  function focusChoice(id) {
+    [...picker.querySelectorAll('[data-mcp-select]')].find(input=>input.dataset.mcpSelect===id&&!input.disabled)?.focus();
+  }
+  async function connectFromChat(id) {
+    const server=data.servers.find(s=>s.id===id);
+    if(!server||!selected.has(id)||data.available===false||connectingFromChat.has(id)||
+      ['connecting','disconnecting','connected'].includes(server.status))return;
+    chatConnectionErrors.delete(id);connectingFromChat.add(id);
+    renderPicker();
+    try {
+      const updated=await api('/api/mcp/servers/'+encodeURIComponent(id)+'/connect',{});
+      // This endpoint starts the handshake asynchronously. Show the returned
+      // state immediately, then let the regular picker poll observe discovery.
+      if(updated?.id===id){
+        data={...data,servers:data.servers.map(s=>s.id===id?updated:s)};
+        summary();
+      }
+      await refresh(true).catch(()=>{});
+    }catch(error){
+      chatConnectionErrors.set(id,error?.message||'The connection could not be started.');
+    }finally{
+      connectingFromChat.delete(id);if(picker.open)renderPicker();
+    }
+  }
+  async function changeSelection(id, checked) {
+    if(selection.busy||savingSelection)return;
+    const chat=window.Chat?.mcpSelection?.();
+    if(!chat||chat.threadId!==selection.threadId||chat.task!=='chat')return;
+    const server=data.servers.find(s=>s.id===id);
+    if(checked&&(!server||data.available===false))return;
+    if(checked)selected.add(id);else {selected.delete(id);chatConnectionErrors.delete(id);}
+    savingSelection=true;selectionError='';renderPicker();
+    try {
+      // Persist per-chat access separately from the shared connection and
+      // its approval policy. Selecting never dispatches a tool call.
+      await window.Chat.setMCPServers([...selected]);
+    }catch(error) {
+      selected=new Set(window.Chat.mcpSelection().servers);
+      selectionError=error?.message||'Could not save chat tools.';
+    }finally{
+      savingSelection=false;if(picker.open){renderPicker();focusChoice(id);}
+    }
+    if(!selectionError&&checked)void connectFromChat(id);
   }
   async function openChat() {
-    updateChat(window.Chat?.mcpSelection?.()||selection);selected=new Set(selection.servers||[]);renderPicker();UI.open(picker);poll();await refresh().catch(()=>{});
-  }
-  async function applySelection() {
-    if(selection.busy||mutation)return;
-    try {await window.Chat?.setMCPServers?.([...selected]);UI.close(picker);updateChat(window.Chat?.mcpSelection?.()||{...selection,servers:[...selected]});}
-    catch(error){failure(error,'mcp-chat-notice');}
+    updateChat(window.Chat?.mcpSelection?.()||selection);selected=new Set(selection.servers||[]);selectionError='';renderPicker();UI.open(picker);poll();await refresh().catch(error=>{
+      if(picker.open){pickerLoadError=error?.message||'Could not load connections.';renderPicker();}
+    });
   }
   function poll() {
     clearTimeout(timer);if(!manager.open&&!picker.open)return;
@@ -385,8 +440,9 @@ window.MCP = (() => {
   el('mcp-advanced-toggle').onclick=()=>advanced(!expanded);form.onsubmit=save;
   form.addEventListener('invalid',event=>{if(event.target.closest('#mcp-advanced'))advanced(true);},true);
   el('mcp-import-form').onsubmit=importConfig;el('mcp-remove-confirm').onclick=remove;
-  el('mcp-chat-list').onchange=event=>{const id=event.target.dataset.mcpSelect;if(!id)return;if(event.target.checked)selected.add(id);else selected.delete(id);event.target.closest('.mcp-choice').classList.toggle('selected',event.target.checked);};
+  el('mcp-chat-list').onchange=event=>{const id=event.target.dataset.mcpSelect;if(id)void changeSelection(id,event.target.checked);};
   el('mcp-chat-list').onclick=event=>{
+    const retry=event.target.closest('[data-mcp-retry]');if(retry){void connectFromChat(retry.dataset.mcpRetry);return;}
     const button=event.target.closest('[data-mcp-revoke]');if(!button)return;
     const id=button.dataset.mcpRevoke;
     try{
@@ -398,7 +454,7 @@ window.MCP = (() => {
   window.addEventListener('storage',event=>{
     if(picker.open&&(!event.key||event.key.startsWith(grantKey(selection.threadId,''))))renderPicker();
   });
-  el('mcp-chat-apply').onclick=applySelection;
+  el('mcp-chat-apply').onclick=()=>UI.close(picker);
   el('mcp-chat-manage').onclick=async()=>{UI.close(picker);await openManager();};
   manager.addEventListener('close',()=>{form.reset();resetImport();clearTimeout(timer);poll();});
   picker.addEventListener('close',()=>{clearTimeout(timer);poll();});

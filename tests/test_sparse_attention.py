@@ -63,6 +63,22 @@ class SparseAttentionTests(unittest.TestCase):
         model['scheduler_config']['cache_interval_multiplier'] = 9
         self.assertEqual(pipeline_properties(genai, model)['scheduler_config'].cache_interval_multiplier, 9)
 
+    def test_expert_offload_uses_gpu_pages_even_when_host_memory_is_reserved(self):
+        class Scheduler:
+            cache_interval_multiplier = None
+            enable_prefix_caching = False
+
+        genai = SimpleNamespace(SchedulerConfig=Scheduler)
+        model = {'device': 'GPU.1', 'pipeline': 'vlm',
+                 'placement': {'mode': 'expert_offload', 'devices': ['GPU.1']},
+                 '_placement': {'target': 'GPU.1', 'devices': ['GPU.1', 'CPU'],
+                                'reservations': {'GPU.1': 20, 'CPU': 54}},
+                 'scheduler_config': {'checkpoint_spacing_tokens': 4112}}
+        before = copy.deepcopy(model)
+        validate_runtime(model)
+        self.assertEqual(pipeline_properties(genai, model)['scheduler_config'].cache_interval_multiplier, 257)
+        self.assertEqual(model, before)
+
     def test_fixed_checkpoints_reject_conflicts_and_nonrepresentable_spacing(self):
         model = sparse_model(XATTENTION)
         for overrides in ({'checkpoint_spacing_tokens': 4097},
@@ -165,6 +181,18 @@ class SparseAttentionTests(unittest.TestCase):
                 properties = {}
                 self.assertFalse(xattention_kv_warning(ov, model, target, properties))
                 self.assertEqual(properties, {})
+
+    def test_runtime_warning_keeps_explicit_low_key_or_value_precision_unchanged(self):
+        ov = Mock(__version__='2027.0.0-24217-f325031aba7')
+        ov.Core.return_value.get_property.return_value = 'Intel(R) Arc(TM) Pro B60 Graphics'
+        for key in ('KV_CACHE_PRECISION', 'KEY_CACHE_PRECISION', 'VALUE_CACHE_PRECISION'):
+            with self.subTest(key=key):
+                props = {'KV_CACHE_PRECISION': 'u8', key: 'u4'}
+                before = copy.deepcopy(props)
+                warning = xattention_kv_warning(ov, sparse_model(XATTENTION), 'GPU.1', props)
+                self.assertIn('may reject an INT4 KV override', warning)
+                self.assertEqual(props, before)
+                self.assertIsNone(xattention_kv_warning(ov, sparse_model(TRISHAPE), 'GPU.1', props))
 
     def test_both_modes_reach_native_scheduler_without_changing_stored_data(self):
         try:

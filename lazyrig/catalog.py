@@ -3,6 +3,31 @@ import json
 import os
 from pathlib import Path
 
+def _openvino_weight_bits(path):
+    """Read the OpenVINO language graph's weight precision, never the folder name."""
+    metadata = path / "openvino_config.json"
+    try:
+        with metadata.open("rb") as stream:
+            raw = stream.read(1_000_001)
+        if len(raw) > 1_000_000:
+            return None
+        config = json.loads(raw)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(config, dict):
+        return None
+    quant = config.get("quantization_config")
+    if not isinstance(quant, dict):
+        return None
+    components = quant.get("quantization_configs")
+    if isinstance(components, dict):
+        quant = components.get("lm_model")
+    if not isinstance(quant, dict):
+        return None
+    bits = quant.get("bits")
+    return bits if type(bits) is int and bits in (4, 8) else None
+
+
 def inspect_export(directory):
     if directory is None or (isinstance(directory, str) and not directory.strip()):
         raise ValueError("Choose a model folder first.")
@@ -47,7 +72,9 @@ def inspect_export(directory):
         text_config = cfg
     elif not isinstance(text_config, dict):
         raise ValueError("text_config in config.json must be a JSON object")
-    limit = text_config.get("max_position_embeddings", 32768)
+    qwen4 = task == "text-generation" and _qwen4_config(cfg)
+    weight_bits = _openvino_weight_bits(path) if qwen4 else None
+    limit = text_config.get("max_position_embeddings", cfg.get("max_position_embeddings", 32768))
     total = sum(p.stat().st_size for p in path.rglob("*") if p.is_file())
     runtime_profile = "qwen-image-21" if "qwenimage21" in str(architecture).lower().replace("_", "") else "default"
     mtp_available = all((path / ("openvino_mtp_model." + suffix)).is_file() for suffix in ("xml", "bin"))
@@ -59,7 +86,33 @@ def inspect_export(directory):
             "runtime_profile": runtime_profile,
             'image_editing': edit,
             "size_bytes": total, "ir_components": len(irs), "declared_context_limit": limit,
+            **({"is_qwen4": True} if qwen4 else {}),
+            **({"weight_bits": weight_bits} if weight_bits else {}),
             "validation": "Export structure checked; loading validates runtime compatibility"}
+
+def _qwen4_config(cfg):
+    text = cfg.get('text_config') if isinstance(cfg, dict) else None
+    types = (cfg.get('model_type'), (text or {}).get('model_type') if isinstance(text, dict) else None) if isinstance(cfg, dict) else ()
+    return any(isinstance(kind, str) and kind.lower() in
+               {'qwen4', 'qwen4_exp', 'qwen4_moe', 'qwen4_text', 'qwen4_moe_text'} for kind in types)
+
+
+def is_qwen4_export(model):
+    if model.get('task') != 'text-generation':
+        return False
+    if model.get('inspection', {}).get('is_qwen4'):
+        return True
+    if not model.get('path'):
+        return False
+    # Older registrations may not contain the architecture metadata.
+    try:
+        path = Path(model['path']) / 'config.json'
+        if path.stat().st_size > 1024 * 1024:
+            return False
+        return _qwen4_config(json.loads(path.read_text(encoding='utf-8-sig')))
+    except (OSError, UnicodeError, ValueError):
+        return False
+
 
 def browse(directory=None, *, lora_files=False):
     try:

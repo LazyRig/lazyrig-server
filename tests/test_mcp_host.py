@@ -218,6 +218,35 @@ while True:
                     process.kill()
                     process.wait(timeout=5)
 
+    def test_nested_toolset_screenshot_becomes_one_native_image_without_payload_text(self):
+        server = self.connect()
+        for i, mode in enumerate(('nested', 'duplicate', 'invalid'), 1):
+            with self.subTest(mode=mode):
+                request_id = str(i) * 32
+                self.call(server, 'screenshot', {'mode': mode}, request_id=request_id)
+                record = self.finished(request_id)
+                self.assertEqual(record['status'], 'completed')
+                self.assertFalse(record['result']['isError'])
+                content = record['result']['content']
+                texts = [block['text'] for block in content if block['type'] == 'text']
+                images = [block for block in content if block['type'] == 'image']
+                self.assertEqual(len(texts), 1)
+                metadata = json.loads(texts[0])['returnValue']
+                self.assertEqual(metadata['cameraLocation']['x'], 500)
+                self.assertEqual(metadata['labeledActors'], ['Trail Shelter'])
+                self.assertNotIn('iVBORw0KGgo', texts[0])
+                self.assertNotIn('SGVsbG8=', texts[0])
+                if mode == 'invalid':
+                    self.assertFalse(images)
+                    self.assertIn('invalid embedded raster', metadata['image'])
+                else:
+                    self.assertEqual(len(images), 1)
+                    self.assertTrue(base64.b64decode(images[0]['data']).startswith(b'\x89PNG'))
+                    self.assertEqual(images[0]['mimeType'], 'image/png')
+                    self.assertIn('Image attached', metadata['image'])
+                if mode == 'duplicate':
+                    self.assertEqual(record['result']['structuredContent']['returnValue'], metadata)
+
     def test_images_structured_content_and_tool_errors_are_preserved(self):
         server = self.connect()
         self.call(server, 'screenshot')

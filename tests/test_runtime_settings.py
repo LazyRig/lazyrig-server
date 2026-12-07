@@ -1,5 +1,7 @@
 """Persist runtime controls and check the exact options delivered to workers."""
 import copy
+import json
+from pathlib import Path
 import unittest
 import urllib.error
 import test_http
@@ -17,6 +19,35 @@ class RuntimeSettingsTests(unittest.TestCase):
     tearDown = test_http.HTTPTests.tearDown
     request = test_http.HTTPTests.request
     json = test_http.HTTPTests.json
+
+    def test_qwen4_add_model_and_load_keep_adaptive_scheduler_defaults(self):
+        from test_server_contract import fixture_export
+
+        seen = []
+        factory = FixtureWorkers([])
+        def worker(mode, model, *args):
+            seen.append(copy.deepcopy(model))
+            return factory(mode, model, *args)
+        self.service.scheduler.factory = worker
+        for quant, family in (('int4', 'qwen4_exp'), ('int8', 'qwen4_moe')):
+            with self.subTest(quant=quant):
+                root = Path(self.temp.name) / f'fixture-{quant}'
+                fixture_export(root)
+                for suffix in ('xml', 'bin'):
+                    (root / f'openvino_model.{suffix}').rename(root / f'openvino_language_model.{suffix}')
+                (root / 'config.json').write_text(json.dumps({'model_type': family, 'text_config': {
+                    'model_type': 'qwen4_moe_text', 'max_position_embeddings': 1048576}}), encoding='utf-8')
+                source = {'path': str(root), 'device': 'TEST.CPU'}
+                self.assertEqual(self.json('/api/models/inspect', source)['default_context_limit'], 32768)
+                alias = f'qwen4-{quant}'
+                self.json('/api/models', {**source, 'id': alias})
+                job = wait_job(self.service, self.json(f'/api/models/{alias}/load', {})['id'])
+                self.assertEqual(job['status'], 'completed', job.get('error'))
+                worker_model = seen[-1]
+                self.assertEqual(worker_model['id'], alias)
+                self.assertEqual(worker_model['scheduler_config'], {})
+                # No SchedulerConfig is needed on the native-default path.
+                self.assertNotIn('scheduler_config', pipeline_properties(SimpleNamespace(), worker_model))
 
     def test_precision_and_cache_settings_persist_and_reach_reloaded_worker(self):
         seen = []

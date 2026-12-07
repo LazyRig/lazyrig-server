@@ -355,6 +355,56 @@ def main():
                       [legacy['messages'], legacy['draft'], '0.7', 1000, 2000])
                 check('Version 1 chats use a separate empty folders store', records('folders', migration), {})
                 migration.close()
+                # Start in a clean browser context so the established migration and
+                # between-folder drag checks above don't influence manual ranks.
+                page = browser.new_page(viewport={'width': 1440, 'height': 1000})
+                page.on('pageerror', lambda error: errors.append(str(error)))
+                page.goto('http://127.0.0.1:' + str(server.server_port))
+                expect(page.locator('#connection')).to_have_text('Server online')
+                page.locator('nav [data-view="chat"]').click()
+                if not page.locator('#chat-history').is_visible():
+                    page.locator('#chat-history-toggle').click()
+
+                def folder_ids():
+                    return page.locator('[data-folder-toggle]').evaluate_all(
+                        'rows => rows.map(row => row.dataset.folderToggle)')
+
+                def chat_ids(folder):
+                    return page.locator(f'[data-folder="{folder}"] [data-thread]').evaluate_all(
+                        'rows => rows.map(row => row.dataset.thread)')
+
+                def row_drag(source, target, *, after):
+                    box = target.bounding_box()
+                    source.drag_to(target, target_position={'x': 24, 'y': box['height'] - 4 if after else 4})
+
+                old = create_folder('Older')
+                project = create_folder('GameDev')
+                for title in ['First', 'Second', 'Third']:
+                    page.locator('#chat-new').click()
+                    send(title + ' staged conversation')
+                third, second, first = chat_ids(project)
+                latest = create_folder('Newest')
+                check('Newest folder leads existing folders', folder_ids(), [latest, project, old])
+                row_drag(page.locator(f'[data-folder-toggle="{old}"]'),
+                         page.locator(f'[data-folder-toggle="{latest}"]'), after=False)
+                check('Folder dragging makes a manual order', folder_ids(), [old, latest, project])
+                row_drag(page.locator(f'[data-thread="{first}"]'),
+                         page.locator(f'[data-thread="{third}"]'), after=False)
+                check('Conversation dragging sorts within its folder', chat_ids(project), [first, third, second])
+                page.reload()
+                expect(page.locator('#connection')).to_have_text('Server online')
+                page.locator('nav [data-view="chat"]').click()
+                if not page.locator('#chat-history').is_visible():
+                    page.locator('#chat-history-toggle').click()
+                check('Manual folder and conversation order survives reload',
+                      [folder_ids(), chat_ids(project)], [[old, latest, project], [first, third, second]])
+                select(second)
+                check('Opening an old conversation preserves manual order',
+                      [folder_ids(), chat_ids(project)], [[old, latest, project], [first, third, second]])
+                send('A follow-up in the manually ordered folder')
+                check('Activity bumps only the conversation and folder, preserving other ranks',
+                      [folder_ids(), chat_ids(project)], [[project, old, latest], [second, first, third]])
+                page.close()
                 check('No uncaught browser errors', errors, [])
                 evidence['browser'] = browser.version
                 browser.close()

@@ -41,6 +41,53 @@ class PlacementTests(unittest.TestCase):
         self.model['pipeline'] = 'image'
         self.assertEqual(placement.default_placement(self.model, self.config)['devices'], ['GPU.0'])
 
+    def expert_model_fixture(self, directory):
+        from pathlib import Path
+
+        root = Path(directory)
+        (root / "config.json").write_text('{"model_type":"qwen4_moe"}', encoding="utf-8")
+        for graph in ("language_model", "ngram_embeddings_model"):
+            for extension in ("bin", "xml"):
+                (root / f"openvino_{graph}.{extension}").write_bytes(b"fixture")
+        return {**self.model, "path": str(root), "pipeline": "vlm",
+                "placement": {"mode": "expert_offload", "devices": ["GPU.1"]}}
+
+    def test_expert_offload_uses_gpu_target_and_accounts_for_host_without_fallback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            model = self.expert_model_fixture(directory)
+            plan, = placement.prepare(model, self.config)
+            self.assertEqual(placement.lease_devices(model, self.config), {"GPU.1", "CPU", "@model:qwen"})
+            self.assertEqual(plan["_placement"]["target"], "GPU.1")
+            self.assertEqual(placement.reservations(plan), {"GPU.1": 14, "CPU": 1})
+            self.assertEqual(model["placement"]["expert_offload_percent"], 70)
+            properties = pipeline_properties(None, plan)
+            values = properties["MODEL_PROPERTIES"]["language_model"]
+            self.assertEqual((values["OFFLOAD_RATIO"], values["NUM_STREAMS"]), ("70", "1"))
+            self.assertTrue(values["WEIGHTS_PATH"].endswith("openvino_language_model.bin"))
+            self.assertNotIn("MODEL_DISTRIBUTION_POLICY", properties)
+            self.assertFalse(placement.weight_budget_check(plan, self.config))
+
+    def test_expert_offload_refuses_incompatible_settings_and_runtime(self):
+        with tempfile.TemporaryDirectory() as directory:
+            model = self.expert_model_fixture(directory)
+            for device, overrides, policy in [
+                ("GPU.0", {}, {}), ("CPU", {}, {}), ("GPU.1", {"mtp": {"enabled": True}}, {}),
+                ("GPU.1", {"pipeline": "llm"}, {}),
+                ("GPU.1", {"plugin_config": {"MODEL_PROPERTIES": {"language_model": {"WEIGHTS_PATH": "elsewhere"}}}}, {}),
+                ("GPU.1", {}, {"allow_fallback": True}), ("GPU.1", {}, {"expert_offload_percent": True}),
+                ("GPU.1", {}, {"expert_offload_percent": 101}),
+            ]:
+                candidate = {**model, **overrides, "device": device,
+                             "placement": {**model["placement"], **policy, "devices": [device]}}
+                with self.subTest(candidate=candidate), self.assertRaises(ValueError):
+                    placement.prepare(candidate, self.config)
+            plan, = placement.prepare(model, self.config)
+            with self.assertRaisesRegex(ValueError, "does not support Expert offload"):
+                placement.runtime_properties(plan, SimpleNamespace(get_property=lambda *args: ["OFFLOAD_RATIO"]))
+            self.assertEqual(placement.runtime_properties(
+                plan, SimpleNamespace(get_property=lambda *args: ["OFFLOAD_RATIO", "WEIGHTS_PATH"])),
+                plan["_placement"]["properties"])
+
     def test_automatic_attempts_are_real_partition_targets(self):
         self.model['placement'] = {'mode': 'auto', 'devices': ['GPU.1', 'GPU.2', 'CPU'], 'shares': {}}
         plans = placement.prepare(self.model, self.config)

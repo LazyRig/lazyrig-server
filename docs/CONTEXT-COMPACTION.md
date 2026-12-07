@@ -20,7 +20,11 @@ Older eligible exchanges are summarized with thinking and tools disabled. An ove
 
 The resulting prompt is tokenized again. An empty, incomplete, ineffective or oversized summary is not committed. If protected input alone cannot fit, reduce the latest input, tool definitions or output allowance, or configure a larger context supported by the export and runtime. A cancelled or failed compaction does not erase the original transcript.
 
-Client requests remain stateless. A small in-memory cache reuses a summary only when the entire original prefix, model configuration, template, tools, compaction settings and output allowance match. Changed history invalidates reuse. Cache eviction or a server restart can require summarizing again. No client-side history is overwritten.
+Chat keeps the full transcript and sends the most recent checkpoint IDs with it. LazyRig chooses the longest exact saved prefix, then appends the remaining messages verbatim. Each saved summary appears once in the transcript. The server counts the recovered prompt again using the current model, context limit and output allowance.
+
+Without a checkpoint ID, API requests can reuse summaries under matching model, template, response format, tools, system-prompt mode and retention settings. Changing device placement, context limit or output allowance permits reuse of a current-format checkpoint. The optional `context_checkpoint_ids` field accepts up to 16 IDs returned by the server. An explicit ID can carry a saved summary across a model change, including one created by an earlier build. The server verifies the original prefix, the ID derived from that prefix and the stored summary, and the rows required by the current hard-retention policy. The summary enters the new prompt as historical context. Editing a covered message invalidates that checkpoint.
+
+When the recovered input crosses the compaction threshold, LazyRig can continue with the counted prompt if a further summary cannot make room and the input, requested output and safety margin already fit. A native context overflow still requires a shorter prompt before retrying.
 
 Compaction appears as **Compacting context** during generation and in the answer's context metrics afterward. `x_compaction` exposes before/after input tokens, summary calls, summary token usage, elapsed time and reuse status. Summary work is excluded from answer-pass token speeds and ordinary answer `usage`; it is included in end-to-end request time.
 
@@ -43,7 +47,15 @@ An isolated single-message quality task is never summarized: it is the latest pr
 
 ## Vision and native overflow recovery
 
-Vision preflight cannot count all expanded image tokens; its estimate remains explicitly labelled. If the native worker rejects a prompt with a recognized context-length error before producing any answer text, the server may attempt one stronger compaction and retry the text pass once. It does not retry after partial output, execute a tool twice, or hide an unrelated native error. Images and the latest tool results remain protected, so some oversized inputs must still be rejected. The configured context limit must reflect the export and runtime's supported window.
+Vision preflight counts the text and image placeholders. It reserves the requested output against the configured context window. OpenVINO expands the images internally. LazyRig's text and vision pipelines expose no reliable pre-generation count of the cache blocks available to this request. A positive cache size on a hybrid model funds both KV blocks and recurrent attention state. Prefix checkpoints use that pool too. A request can therefore pass the context check and still exceed the scheduler's cache budget.
+
+With automatic compaction enabled, each text pass can recover once from a native context overflow before it streams any response. If OpenVINO reports that the scheduler dropped the request for exceeding its available cache budget, every recovery summary input and the retried answer input must fit within half the failed prompt's rendered token count. The caller keeps the requested output allowance.
+
+A successful cache retry gives LazyRig two observed input sizes. If the same user request continues with another completed tool batch, LazyRig checks the rendered prompt after reusing any saved summary. When its size reaches the midpoint between the failed and successful inputs, it tries to make room before generation. This hint applies to the matching transcript prefix, model settings, output budget and tool definitions. A new user request, including steering, starts a new turn. Restarting the server clears these hints. Native rejection can still trigger recovery with the current input size.
+
+Under that cache pressure, the model can receive a marked JSON excerpt of a long text result from a completed tool call. It includes the original character count, how many were omitted, and the beginning and end of the result. Short receipts stay whole when possible. Call IDs, arguments, result order, images, pending calls and the user request remain intact. Chat history, tool receipts and saved checkpoints retain the original result text. No tool runs again to make an excerpt.
+
+If a native retry cannot meet the shorter input target, the job reports the failure and keeps the conversation. Once any response text or reasoning has streamed, the partial response and error remain available. A generated token may still be buffered before it produces text. A retry resumes only the failed text pass, including after a completed tool call. Other device allocation failures keep their original handling.
 
 ## Configuration
 

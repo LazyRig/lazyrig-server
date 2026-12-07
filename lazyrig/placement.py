@@ -5,11 +5,51 @@ Manual shares target Constant-weight bytes, not transformer layer counts or a
 hard VRAM limit. Explicit assignments keep state and weight consumers together.
 """
 import copy
+import json
+from functools import lru_cache
 import math
 from pathlib import Path
 
 from .device_info import canonical_device
 from .mtp import devices as mtp_devices
+
+
+EXPERT_MODE = 'expert_offload'
+EXPERT_DEFAULT = 70
+_EXPERT_CONFLICTS = {'OFFLOAD_RATIO', 'WEIGHTS_PATH', 'NUM_STREAMS', 'PERFORMANCE_HINT', 'CACHE_MODE'}
+_GIB = 1024**3
+
+
+@lru_cache(maxsize=128)
+def _qwen4_config(path, stamp, size):
+    try:
+        if size > 1_000_000:
+            return False
+        with path.open('rb') as stream:
+            value = json.loads(stream.read(1_000_001))
+        return isinstance(value, dict) and value.get('model_type') == 'qwen4_moe'
+    except (OSError, ValueError):
+        return False
+
+
+def expert_export(model):
+    if model.get('pipeline') not in {'vlm', 'vlm-text'} or not model.get('path'):
+        return False
+    root = Path(model['path'])
+    config_path = root / 'config.json'
+    try:
+        stat = config_path.stat()
+        if not _qwen4_config(config_path, stat.st_mtime_ns, stat.st_size):
+            return False
+        return all((root / ('openvino_' + graph + '.' + ext)).is_file()
+                   for graph in ('language_model', 'ngram_embeddings_model') for ext in ('bin', 'xml'))
+    except OSError:
+        return False
+
+
+def _expert_conflicting(values):
+    return isinstance(values, dict) and any(
+        key in _EXPERT_CONFLICTS or _expert_conflicting(value) for key, value in values.items())
 
 
 _MANAGED = {'MODEL_DISTRIBUTION_POLICY', 'QUERY_MODEL_RATIO', 'ATTENTION_BACKEND'}
@@ -28,8 +68,11 @@ def has_managed_properties(model):
 
 
 def devices(model):
-    return set(model.get('_placement', {}).get('devices') or
-               model.get('placement', {}).get('devices') or [model['device']])
+    selected = set(model.get('_placement', {}).get('devices') or
+                   model.get('placement', {}).get('devices') or [model['device']])
+    if model.get('placement', {}).get('mode') == EXPERT_MODE:
+        selected.add('CPU')  # host RAM and n-gram lookup, not HETERO execution
+    return selected
 
 
 def reservations(model):
@@ -61,10 +104,12 @@ def validate_placement(model, config):
     if 'placement' not in model:
         return
     p = model['placement']
-    if not isinstance(p, dict) or set(p) - {'mode', 'devices', 'shares', 'allow_fallback', 'shared_memory'}:
+    if not isinstance(p, dict) or set(p) - {'mode', 'devices', 'shares', 'allow_fallback', 'shared_memory', 'expert_offload_percent'}:
         raise ValueError('Unknown device placement setting')
-    if p.get('mode') not in {'auto', 'single', 'split', 'manual'}:
-        raise ValueError('Device mode must be auto, single or split')
+    if p.get('mode') not in {'auto', 'single', 'split', 'manual', EXPERT_MODE}:
+        raise ValueError('Device mode must be auto, single, split or expert offload')
+    if p['mode'] != EXPERT_MODE and 'expert_offload_percent' in p:
+        raise ValueError('Expert offload percentage requires Expert offload mode')
     if not isinstance(p.get('allow_fallback', False), bool):
         raise ValueError('Whole-model fallback must be true or false')
     if p.get('shared_memory', 'budget') not in {'budget', 'allow'}:
@@ -82,6 +127,24 @@ def validate_placement(model, config):
         raise ValueError('The primary device must be first in the allocation')
     if p['mode'] == 'single' and len(selected) != 1:
         raise ValueError('Single device mode requires exactly one selected device')
+    if p['mode'] == EXPERT_MODE:
+        hardware = {d['id']: d for d in config['devices']}
+        if (len(selected) != 1 or _kind(selected[0]) != 'GPU' or
+                hardware[selected[0]].get('device_type') not in {'gpu', 'discrete'} or
+                'CPU' not in hardware):
+            raise ValueError('Expert offload requires one discrete GPU and host CPU memory')
+        if not expert_export(model):
+            raise ValueError('Expert offload currently requires a complete Qwen4 MoE OpenVINO VLM export')
+        if p.get('allow_fallback') or p.get('shared_memory', 'budget') != 'budget' or p.get('shares'):
+            raise ValueError('Expert offload cannot be combined with fallback, shared-memory overrides or device shares')
+        if model.get('mtp', {}).get('enabled') or model.get('scheduler_config', {}).get('use_sparse_attention'):
+            raise ValueError('Turn off MTP and sparse prefill before enabling Expert offload')
+        if _expert_conflicting(model.get('plugin_config', {})):
+            raise ValueError('Remove custom offload, weights path, stream, performance and cache mode properties before enabling Expert offload')
+        percent = p.get('expert_offload_percent', EXPERT_DEFAULT)
+        if type(percent) is not int or not 1 <= percent <= 100:
+            raise ValueError('Expert offload percentage must be an integer from 1 to 100')
+        p['expert_offload_percent'] = percent
     if p['mode'] == 'split':
         if len(selected) < 2:
             raise ValueError('Split mode requires at least two selected devices')
@@ -137,6 +200,7 @@ def info(model, config):
     return {'default_devices': default_placement(model, config)['devices'],
             'manual_supported': manual, 'multi_device_supported': multi,
             'custom_properties': has_managed_properties(model),
+            'expert_offload_supported': expert_export(model),
             'unit': 'weight_share', 'reason': reason, 'stored_weights_gib': weights,
             'reservation_floor_gib': weights if not offloads_weights(model) else None,
             'reservation_warning': warning, 'split': split_status(model, config)}
@@ -200,7 +264,7 @@ def prepare(model, config):
     p = model['placement']
     hardware = {d['id']: d for d in config['devices']}
     selected = [d for d in p['devices'] if hardware[d].get('detected') is not False]
-    if p['mode'] in {'single', 'split'} and selected != p['devices']:
+    if p['mode'] in {'single', 'split', EXPERT_MODE} and selected != p['devices']:
         missing = ', '.join(d for d in p['devices'] if d not in selected)
         raise ValueError(f'Selected placement was not attempted: {missing} is not detected. Refresh devices or change the selection.')
     if p['mode'] == 'auto' and p['devices'][0] not in selected and not p.get('allow_fallback', False):
@@ -208,6 +272,36 @@ def prepare(model, config):
     if not selected:
         raise ValueError('None of the selected devices is currently detected. Refresh devices and choose an available device.')
     primary = selected[0]
+    if p['mode'] == EXPERT_MODE:
+        if hardware['CPU'].get('detected') is False:
+            raise ValueError('Expert offload requires detected host memory')
+        root = Path(model['path']).resolve()
+        weights = root / 'openvino_language_model.bin'
+        percent = p['expert_offload_percent']
+        language = weights.stat().st_size / _GIB
+        ngram = (root / 'openvino_ngram_embeddings_model.bin').stat().st_size / _GIB
+        # A lower bound only: the GPU keeps dense weights, metadata, an expert
+        # cache and runtime buffers in addition to the non-offloaded experts.
+        gpu_budget = min(hardware[primary]['budget_gib'],
+                         hardware[primary].get('total_memory_gib') or math.inf)
+        gpu_reservation = float(model['memory_gib'])
+        if gpu_reservation > gpu_budget:
+            raise ValueError('Expert offload GPU reservation exceeds the configured or dedicated GPU capacity')
+        if gpu_reservation < language * (100 - percent) / 100:
+            raise ValueError('Raise the GPU reservation or the expert offload percentage; leave headroom for runtime and cache')
+        # Account conservatively for the mapped language file and host n-gram
+        # table. The mapped-file size is not a measurement of resident RAM.
+        host_reservation = math.ceil(language + ngram)
+        if host_reservation > hardware['CPU']['budget_gib']:
+            raise ValueError(f'Expert offload requires a host planning budget of at least {host_reservation} GiB for these weight files')
+        props = {'MODEL_PROPERTIES': {'language_model': {
+            'OFFLOAD_RATIO': str(percent), 'WEIGHTS_PATH': str(weights), 'NUM_STREAMS': '1'}}}
+        result = _plan(model, config, [primary], f'Expert offload ({percent}%)', props,
+                       ['Experts run on the GPU; CPU is reserved for host weights and n-gram lookup.',
+                        'Reservations are planning figures, not measured GPU or RAM usage.'])
+        result['_placement']['devices'].append('CPU')
+        result['_placement']['reservations'].update({primary: gpu_reservation, 'CPU': host_reservation})
+        return [result]
     if p['mode'] == 'manual':
         active = [d for d in selected if p['shares'][d] > 0]
         properties = _ratios(active, p['shares']) if len(active) > 1 else {}
@@ -283,12 +377,14 @@ def offloads_weights(model):
         return isinstance(values, dict) and any(
             (key == 'OFFLOAD_RATIO' and value != 0) or
             (isinstance(value, dict) and contains(value)) for key, value in values.items())
-    return contains(model.get('plugin_config', {}))
+    return model.get('placement', {}).get('mode') == EXPERT_MODE or contains(model.get('plugin_config', {}))
 
 
 def split_status(model, config):
     p = model.get('placement', {})
     selected = p.get('devices', [model['device']])
+    if p.get('mode') == EXPERT_MODE:
+        return {'status': 'expert_offload', 'reason': 'OpenVINO GPU expert offload, not HETERO graph splitting.'}
     if model.get('mtp', {}).get('enabled'):
         return {'status': 'disabled_mtp', 'reason': 'Not attempted: MTP requires the main model on one device. Disable MTP explicitly to split.'}
     if p.get('mode') == 'single':
@@ -387,6 +483,14 @@ def runtime_properties(model, core):
     lacking it must reject a manual split, never silently run it on one GPU.
     """
     result = copy.deepcopy(model.get('_placement', {}).get('properties', {}))
+    if model.get('placement', {}).get('mode') == EXPERT_MODE:
+        target = model['_placement']['target']
+        try:
+            supported = {str(x) for x in core.get_property(target, 'SUPPORTED_PROPERTIES')}
+        except Exception as exc:
+            raise ValueError('Cannot verify OpenVINO expert offload support on ' + target) from exc
+        if not {'OFFLOAD_RATIO', 'WEIGHTS_PATH'} <= supported:
+            raise ValueError('This OpenVINO GPU runtime does not support Expert offload on ' + target)
     for device, values in result.get('DEVICE_PROPERTIES', {}).items():
         if 'QUERY_MODEL_RATIO' not in values:
             continue

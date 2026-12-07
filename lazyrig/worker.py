@@ -9,7 +9,8 @@ from pathlib import Path
 from .metrics import GenerationTimer, prefix_cache_hit_tokens
 from .response_format import configure_output
 from .runtime_settings import pipeline_properties, pipeline_target, attention_cache_failure, xattention_kv_warning
-from .mtp import configure_generation
+from .mtp import configure_generation, devices as mtp_devices
+from .worker_memory import gpu_allocations
 from .image_options import NATIVE_OPTIONS
 from .image_edit import qwen_reference_tokens
 from . import image_lora, klein_profile
@@ -307,7 +308,7 @@ def _text_streamer_type(genai):
     return Streamer
 
 
-def _native_text(conn, pipeline, model, request, genai, streamer_type):
+def _native_text(conn, pipeline, model, request, genai, streamer_type, memory_snapshot=lambda: {}):
     """Keep native inputs, outputs and callbacks out of the idle worker."""
     import numpy as np
     import openvino as ov
@@ -343,7 +344,7 @@ def _native_text(conn, pipeline, model, request, genai, streamer_type):
     if streamer.poll_stop():
         # CANCEL rolls back this generation in GenAI. Acknowledge
         # only after native generate() and streamer cleanup return.
-        conn.send({'kind': 'cancelled', 'worker_reusable': True})
+        conn.send({'kind': 'cancelled', 'worker_reusable': True, 'gpu_allocations': memory_snapshot()})
         return
     if timer:
         timer.finish()
@@ -360,7 +361,7 @@ def _native_text(conn, pipeline, model, request, genai, streamer_type):
         generated = perf.get_num_generated_tokens()
     cached = prefix_cache_hit_tokens(perf, runtime_input)
     conn.send({"kind": "result", "text": text, "generated_tokens": generated,
-               "input_tokens": runtime_input, "accuracy": "exact",
+               "input_tokens": runtime_input, "accuracy": "exact", "gpu_allocations": memory_snapshot(),
                **({"cached_tokens": cached} if cached is not None else {}),
                **({"timings": timer.snapshot(generated, runtime_input, perf, cached_tokens=cached)} if timer else {})})
 
@@ -377,10 +378,13 @@ def _child(conn, mode, model, job_name=None):
             join_worker_job(job_name)
         if mode != "openvino":
             raise ValueError("Only the OpenVINO backend is supported")
+        from .windows_worker_qos import configure_inference_worker_qos
+        worker_qos = configure_inference_worker_qos()
         import openvino_genai as genai
         import openvino as ov
         conn.send({'kind': 'worker_diagnostics', 'runtime': runtime_versions(ov, genai),
-                   'fault_handler_enabled': fault_stream is not None})
+                   'fault_handler_enabled': fault_stream is not None,
+                   **({'windows_worker_qos': worker_qos} if worker_qos is not None else {})})
         cls = {"llm": genai.LLMPipeline, "vlm-text": genai.VLMPipeline, "vlm": genai.VLMPipeline,
                "image": genai.Text2ImagePipeline}[model["pipeline"]]
         if model['pipeline'] == 'image' and model.get('_image_operation') == 'edit':
@@ -414,7 +418,22 @@ def _child(conn, mode, model, job_name=None):
                     ('enable_prefix_caching', 'max_num_batched_tokens', 'cache_interval_multiplier',
                      'cache_size', 'max_num_seqs', 'dynamic_split_fuse', 'use_sparse_attention')
                     if hasattr(scheduler, key)}
+        memory_devices = set(selected or [model['device']]) | set(mtp_devices(model))
+        memory_core = None
+
+        def memory_snapshot():
+            nonlocal memory_core
+            if not any(d == 'GPU' or d.startswith('GPU.') for d in memory_devices):
+                return {}
+            try:
+                if memory_core is None:
+                    memory_core = ov.Core()
+                return gpu_allocations(memory_core, memory_devices)
+            except Exception:
+                return {}
+
         conn.send({"kind": "ready", "pid": os.getpid(), 'placement_preflight': placement_report,
+                   'gpu_allocations': memory_snapshot(),
                    'scheduler_config': supplied, 'cooperative_text_stop': True})
         streamer_type = None
         while True:
@@ -422,11 +441,12 @@ def _child(conn, mode, model, job_name=None):
             if request["action"] == "text":
                 if streamer_type is None:
                     streamer_type = _text_streamer_type(genai)
-                _native_text(conn, pipeline, model, request, genai, streamer_type)
+                _native_text(conn, pipeline, model, request, genai, streamer_type, memory_snapshot)
             elif request["action"] in {"image", "image_edit"}:
                 target = Path(request["output_path"])
                 inference = _native_image(conn, pipeline, model, request)
-                conn.send({"kind": "result", "path": str(target), 'inference': inference})
+                conn.send({"kind": "result", "path": str(target), 'inference': inference,
+                           'gpu_allocations': memory_snapshot()})
             elif request['action'] == 'cancel_text':
                 # The result can win the race with Stop. Drain its subsequent
                 # control message before acknowledging an idle, reusable worker.
@@ -466,6 +486,7 @@ class ProcessWorker:
         self._closed = False
         self.load_memory = {}
         self.worker_diagnostics = {}
+        self.gpu_allocations = {}
         self._fault_log_path = None
         memory_guard = LoadMemoryGuard()
         try:
@@ -613,6 +634,8 @@ class ProcessWorker:
             except (EOFError, ConnectionError) as exc:
                 raise self._exit_error(cancelled, stage, deadline) from exc
             if available:
+                if 'gpu_allocations' in item:
+                    self.gpu_allocations = item.pop('gpu_allocations')
                 if item.get('kind') == 'worker_diagnostics':
                     if not hasattr(self, 'worker_diagnostics'):
                         self.worker_diagnostics = {}

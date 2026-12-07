@@ -1,7 +1,7 @@
-# Upgrade to LazyRig Server v0.42
+# Upgrade to LazyRig Server v0.42.1
 
 1. **Stop LazyRig.** Finish or cancel active jobs and tool calls, then stop the server. In a console, press **Ctrl+C**.
-2. **Copy the new files over the old ones.** Extract `LazyRig_Server_v0.42.zip`. Open the extracted `lazyrig-server` folder and copy everything inside it into your **existing** LazyRig installation. Choose **Replace** for matching files. Do not delete the old folder or nest one `lazyrig-server` folder inside another.
+2. **Copy the new files over the old ones.** Extract the v0.42.1 server ZIP. Open the extracted `lazyrig-server` folder and copy everything inside it into your **existing** LazyRig installation. Choose **Replace** for matching files. Do not delete the old folder or nest one `lazyrig-server` folder inside another.
 3. **Start as usual.** Run `start-server.bat` on Windows or `./start-server.sh` on Linux, using the same options as before. Refresh the dashboard at the same address. You do not need to run setup again for a working installation.
 
 Your local environment, runtime, models, settings and server data stay in place. If you use custom `--config` or `--data-dir` paths, keep those files and use the same startup options. Keep the same browser profile and dashboard address (including the protocol and port) to see your existing chats. The ZIP does not replace browser data.
@@ -23,4 +23,4 @@ separate from server backups.
 
 - For Qwen-Image-2.1 multi-image editing, [check the OpenVINO version requirements](RUNTIME-UPDATES.md#qwen-image-21-multi-image-editing). A compatible runtime already installed does not need to change.
 - The launcher checks for the MCP client automatically. To use it, [connect an MCP server](MCP.md#set-up-and-connect) in Chat. Saved connections start disconnected.
-- Saved prefix-reuse choices are kept. For paged-attention models with no explicit choice, prefix reuse is now enabled by default.
+- Existing model registrations keep their saved cache size, cache precision, prefix reuse and expert-offload settings. See [Qwen4 model settings](QWEN4.md) for the presets applied to new registrations and when resetting a setting to its default.

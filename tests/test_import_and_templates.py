@@ -112,6 +112,147 @@ class ImportTests(unittest.TestCase):
         self.assertNotIn(jid, self.service.downloads.running)
         return next(j for j in self.service.downloads.snapshot() if j['id'] == jid)
 
+    def qwen4_export(self, name, declared_limit=262144, *, nested=True):
+        source = self.root / name
+        fixture_export(source)
+        for suffix in ('xml', 'bin'):
+            (source / f'openvino_model.{suffix}').rename(source / f'openvino_language_model.{suffix}')
+        config = {'model_type': 'qwen4_moe', 'max_position_embeddings': declared_limit}
+        if nested:
+            # Match the Intel INT4 export's outer and nested identifiers.
+            config = {'model_type': 'qwen4_exp', 'text_config': {
+                'model_type': 'qwen4_moe_text', 'max_position_embeddings': declared_limit}}
+        (source / 'config.json').write_text(json.dumps(config), encoding='utf-8')
+        return source
+
+    def test_new_qwen4_int4_and_int8_imports_register_with_long_chat_defaults(self):
+        manager = self.service.downloads
+        before = copy.deepcopy(self.service.model('qwen-chat'))
+        self.service.config['devices'].extend([
+            {'id': 'GPU.0', 'name': 'Intel GPU', 'device_type': 'discrete',
+             'total_memory_gib': 16, 'budget_gib': 28, 'policy': 'budget'},
+            {'id': 'GPU.1', 'name': 'Intel(R) Arc(TM) Pro B60 Graphics (dGPU)', 'device_type': 'discrete',
+             'total_memory_gib': 23.33, 'budget_gib': 19.8, 'policy': 'budget'},
+            {'id': 'GPU.2', 'name': 'Intel(R) Arc(TM) Pro B70 Graphics (dGPU)', 'device_type': 'discrete',
+             'total_memory_gib': 31.25, 'budget_gib': 20, 'policy': 'budget'},
+        ])
+        if not any(d['id'] == 'CPU' for d in self.service.config['devices']):
+            self.service.config['devices'].append({'id': 'CPU', 'name': 'Host CPU',
+                'device_type': 'cpu', 'budget_gib': 64, 'policy': 'budget'})
+        scheduler = {'cache_size': 3, 'enable_prefix_caching': True,
+                     'max_num_batched_tokens': 2048, 'max_num_seqs': 1, 'dynamic_split_fuse': True}
+        for quant, nested in (('int4', True), ('int8', False)):
+            with self.subTest(quant=quant):
+                source = self.qwen4_export(f'fixture-qwen4-{quant}', nested=nested)
+                (source / 'openvino_config.json').write_text(json.dumps({'quantization_config': {
+                    'quantization_configs': {'lm_model': {'bits': int(quant[-1])}}}}), encoding='utf-8')
+                for ext in ('xml', 'bin'):
+                    (source / f'openvino_ngram_embeddings_model.{ext}').write_bytes(b'fixture')
+                for device, context, output, budget in (
+                        ('GPU.0', 32768, 16384, 28), ('GPU.1', 131072, 32768 if quant == 'int8' else 65536, 19.8),
+                        ('GPU.2', 262144, 131072, 20)):
+                    dest = self.root / f'export-{quant}-{device}'
+                    alias = f'qwen4-{quant}-{device}'
+                    report = self.service.inspect_model_source({'path': str(source), 'device': device})
+                    self.assertEqual(report['default_context_limit'], context)
+                    self.assertEqual(report['settings_defaults']['generation']['max_tokens'], output)
+                    self.assertEqual(report['declared_context_limit'], 262144)
+                    jid = manager.start({'url': str(source), 'destination': str(dest), 'precision': quant,
+                                         'register': True, 'id': alias, 'device': device})['id']
+                    self.assertEqual(self.wait(jid).get('model_id'), alias)
+                    model = self.service.model(alias)
+                    self.assertEqual(model['context_limit'], context)
+                    self.assertEqual(model['generation']['max_tokens'], output)
+                    self.assertEqual(model['memory_gib'], budget)
+                    tuned = device == 'GPU.1'
+                    expected_scheduler = dict(scheduler, cache_size=2) if quant == 'int8' else scheduler
+                    self.assertEqual(model['scheduler_config'], expected_scheduler if tuned else {})
+                    self.assertEqual(model['plugin_config'], {'KV_CACHE_PRECISION': 'u8' if quant == 'int8' else 'u4'} if tuned else {})
+                    if tuned:
+                        self.assertFalse(model['mtp']['enabled'])
+                    if tuned and quant == 'int8':
+                        self.assertEqual((model['placement']['mode'], model['placement']['expert_offload_percent']),
+                                         ('expert_offload', 50))
+                    else:
+                        self.assertEqual(model['placement']['mode'], 'auto')
+        self.assertEqual(self.service.model('qwen-chat'), before)
+
+    def test_qwen4_registration_preserves_overrides_and_uses_smaller_declared_window(self):
+        source = self.qwen4_export('short-qwen4-export', 16384)
+        base = {'path': str(source), 'device': 'TEST.CPU'}
+        short = self.service.register({**base, 'id': 'short-qwen4'})
+        self.assertEqual(short['context_limit'], 16384)
+        self.assertEqual(short['generation']['max_tokens'], 8192)
+        override = self.service.register({**base, 'id': 'custom-qwen4', 'context_limit': 12288,
+                                          'generation': {'max_tokens': 2048},
+                                          'scheduler_config': {'max_num_batched_tokens': 4096,
+                                                               'cache_interval_multiplier': 128}})
+        self.assertEqual(override['context_limit'], 12288)
+        self.assertEqual(override['generation']['max_tokens'], 2048)
+        self.assertEqual(override['scheduler_config'], {'max_num_batched_tokens': 4096,
+                                                        'cache_interval_multiplier': 128})
+
+    def test_qwen4_vram_tiers_do_not_use_system_ram_or_remaining_vram(self):
+        from lazyrig.device_info import discrete_vram_tier
+
+        cases = [
+            ({'id': 'GPU.0', 'device_type': 'discrete', 'total_memory_gib': 24, 'available_memory_gib': 2}, 24),
+            ({'id': 'GPU.0', 'device_type': 'discrete', 'total_memory_gib': 23.3}, 16),
+            ({'id': 'GPU.0', 'device_type': 'discrete', 'total_memory_gib': 31.25}, 24),
+            ({'id': 'GPU.0', 'device_type': 'discrete', 'total_memory_gib': 31.75}, 32),
+            ({'id': 'GPU.0', 'device_type': 'discrete', 'total_memory_gib': 48}, 32),
+            ({'id': 'GPU.0', 'device_type': 'discrete', 'name': 'Intel Arc Pro B70', 'total_memory_gib': 24}, 24),
+            ({'id': 'GPU.0', 'device_type': 'discrete', 'budget_gib': 28}, 16),
+            ({'id': 'GPU.0', 'device_type': 'integrated', 'total_memory_gib': 64}, 16),
+            ({'id': 'CPU', 'device_type': 'cpu', 'total_memory_gib': 128}, 16),
+        ]
+        for device, expected in cases:
+            with self.subTest(device=device):
+                self.assertEqual(discrete_vram_tier(device), expected)
+
+    def test_qwen4_24gb_manual_registration_does_not_infer_weight_bits_from_name_or_override_runtime(self):
+        self.service.config['devices'].append({'id': 'GPU.1', 'name': 'Arc Pro B60',
+            'device_type': 'discrete', 'total_memory_gib': 24, 'budget_gib': 19.8, 'policy': 'budget'})
+        source = self.qwen4_export('misleading-int8-name', 196608, nested=False)
+        base = {'path': str(source), 'device': 'GPU.1'}
+        unknown = self.service.register({**base, 'id': 'unknown-weights'})
+        self.assertEqual((unknown['context_limit'], unknown['generation']['max_tokens']), (131072, 65536))
+        self.assertEqual(unknown['scheduler_config'], {})
+        self.assertEqual(unknown['placement']['mode'], 'auto')
+        (source / 'openvino_config.json').write_text('{"quantization_config":{"bits":8}}', encoding='utf-8')
+        manual = self.service.register({**base, 'id': 'manual-weights', 'context_limit': 65536,
+            'generation': {'max_tokens': 1024}, 'plugin_config': {'KV_CACHE_PRECISION': 'u8'},
+            'scheduler_config': {}, 'placement': {'mode': 'single', 'devices': ['GPU.1']}})
+        self.assertEqual((manual['context_limit'], manual['generation']['max_tokens']), (65536, 1024))
+        self.assertEqual(manual['scheduler_config'], {})
+        self.assertEqual(manual['plugin_config'], {'KV_CACHE_PRECISION': 'u8'})
+        self.assertEqual(manual['placement']['mode'], 'single')
+
+    def test_qwen4_legacy_fields_restore_current_defaults_individually(self):
+        self.service.config['devices'].append({'id': 'GPU.1', 'name': 'Intel Arc Pro B60',
+            'device_type': 'discrete', 'total_memory_gib': 23.33, 'budget_gib': 19.8, 'policy': 'budget'})
+        source = self.qwen4_export('legacy-export', 262144, nested=False)
+        (source / 'openvino_config.json').write_text('{"quantization_config":{"bits":8}}', encoding='utf-8')
+        base = {'path': str(source), 'device': 'GPU.1', 'id': 'legacy-qwen4'}
+        self.service.register({**base, 'context_limit': 65536, 'generation': {'max_tokens': 1024, 'temperature': .5},
+            'plugin_config': {'KV_CACHE_PRECISION': 'u4', 'INFERENCE_PRECISION_HINT': 'f16'},
+            'scheduler_config': {'cache_size': 5, 'cache_interval_multiplier': 1024, 'max_num_batched_tokens': 4096}})
+        previous = copy.deepcopy(self.service.model('legacy-qwen4'))
+        preset = self.service.inspect_model_source(base)['settings_defaults']
+        self.assertEqual(preset['generation']['max_tokens'], 32768)
+        self.assertEqual(self.service.model('legacy-qwen4'), previous)
+        self.service.settings({'model': 'legacy-qwen4', 'reset_qwen4_defaults': [
+            'context_limit', 'generation.max_tokens', 'plugin_config.KV_CACHE_PRECISION', 'scheduler_config.cache_size']})
+        saved = self.service.model('legacy-qwen4')
+        self.assertEqual(saved['context_limit'], 131072)
+        self.assertEqual(saved['generation'], {'max_tokens': 32768, 'temperature': .5})
+        self.assertEqual(saved['plugin_config'], {'KV_CACHE_PRECISION': 'u8', 'INFERENCE_PRECISION_HINT': 'f16'})
+        self.assertEqual(saved['scheduler_config'], {'cache_size': 2, 'cache_interval_multiplier': 1024,
+                                                     'max_num_batched_tokens': 4096})
+        with self.assertRaisesRegex(ValueError, 'Unknown Qwen4 settings default'):
+            self.service.settings({'model': 'legacy-qwen4', 'reset_qwen4_defaults': ['plugin_config.invalid']})
+        self.assertEqual(self.service.model('legacy-qwen4'), saved)
+
     def test_worker_start_failure_releases_destination_and_slot(self):
         source, destination = self.root / 'source', self.root / 'published'
         fixture_export(source)

@@ -29,7 +29,7 @@ def tool_call(name, arguments):
     return '<tool_call>' + json.dumps({'name': name, 'arguments': arguments}) + '</tool_call>'
 
 
-def repair_screenshot_output(messages, tools):
+def repair_screenshot_output(messages, tools, images):
     names = [tool['function']['name'] for tool in tools]
     make = next(name for name in names if '_create_object_' in name)
     capture = next(name for name in names if '_get_screenshot_of_window_as_' in name)
@@ -39,10 +39,17 @@ def repair_screenshot_output(messages, tools):
     previous_results = [m for m in messages if m['role'] == 'tool']
     if not previous_results or 'RepairCube' not in str(previous_results[0]['content']):
         raise AssertionError('The completed object creation was missing from the continuation')
-    if len(previous_results) == 2 and 'image/png' in str(previous_results[-1]['content']):
+    if len(previous_results) == 2:
+        text_parts = previous_results[-1]['content']
+        # The production tokenizer flattens multipart messages into placeholders
+        # and gives GenAI the image file separately at this exact worker boundary.
+        assert '<ov_genai_image_0>' in text_parts and 'cameraLocation' in text_parts
+        assert 'iVBORw0KGgo' not in text_parts
+        assert len(images) == 1 and (images[0]['width'], images[0]['height']) == (1, 1)
+        assert Path(images[0]['path']).read_bytes().startswith(bytes.fromhex('89504e470d0a1a0a'))
         return 'MCP result received. RepairCube was created and its screenshot returned.'
     if last['role'] == 'user' and capture in str(last['content']):
-        return tool_call(capture, {})
+        return tool_call(capture, {'mode': 'nested'})
     # Simulate the model emitting the old 30-character slug despite a longer
     # name in the current request. The server must reject the entire response.
     return tool_call(capture.replace(SCREENSHOT_TOOL, SCREENSHOT_TOOL[:30]), {})
@@ -65,7 +72,7 @@ class ToolWorker(FixtureWorker):
                 create = next(t['function']['name'] for t in tools if '_create_object_' in t['function']['name'])
                 output = tool_call(create, {'name': f'CottagePart-{completed + 1}'})
         elif any(m['role'] == 'user' and m['content'] == REPAIR_PROMPT for m in messages):
-            output = repair_screenshot_output(messages, tools)
+            output = repair_screenshot_output(messages, tools, request['prepared']['images'])
         elif last['role'] == 'tool' or isinstance(last.get('content'), list):
             output = 'MCP result received. The requested tool workflow is complete.'
         else:
@@ -94,7 +101,9 @@ def scenario(browser, width, height, output):
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         scene = root / 'scene.json'
-        service = BrowserService(fixture_config(root))
+        config = fixture_config(root)
+        config['models'].append({**config['models'][0], 'id': 'vision-chat', 'name': 'Vision fixture', 'pipeline': 'vlm'})
+        service = BrowserService(config)
         http = ThreadingHTTPServer(('127.0.0.1', 0), handler(service))
         thread = threading.Thread(target=http.serve_forever, daemon=True)
         thread.start()
@@ -108,6 +117,19 @@ def scenario(browser, width, height, output):
         def shot(name):
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), 'Page overflows horizontally'
             page.screenshot(path=str(output / f'{name}-{width}.png'))
+
+        def compact_action(selector):
+            action = page.locator(selector)
+            expect(action).to_be_visible()
+            assert action.evaluate("""button => {
+                const card = button.closest('.mcp-choice-card');
+                const action = button.getBoundingClientRect();
+                const bounds = card?.getBoundingClientRect();
+                return !!bounds && !!card.querySelector('[data-mcp-select]') && !button.closest('label') &&
+                    parseFloat(getComputedStyle(button).fontSize) <= 11 &&
+                    action.left >= bounds.left && action.right <= bounds.right &&
+                    action.top >= bounds.top && action.bottom <= bounds.bottom;
+            }""")
 
         def effects():
             return json.loads(scene.read_text())['effect_count'] if scene.exists() else 0
@@ -158,13 +180,34 @@ def scenario(browser, width, height, output):
             page.locator('#mcp-save').click()
             expect(page.locator('[data-mcp-action="connect"]')).to_be_visible()
             assert not scene.exists(), 'Saving a connection must not execute it'
-            page.locator('[data-mcp-action="connect"]').click()
-            expect(page.locator('#mcp-server-list')).to_contain_text('6 tools', timeout=30000)
             shot('mcp-connections')
             page.locator('#mcp-done').click()
             page.locator('nav [data-view="chat"]').click()
+            connect_attempts = []
+            def fail_first_connect(route):
+                connect_attempts.append(route.request.url)
+                if len(connect_attempts) == 1:
+                    route.fulfill(status=503, json={'error': {'message': 'Controlled connection error'}})
+                else:
+                    route.continue_()
+            page.route('**/api/mcp/servers/*/connect', fail_first_connect)
             page.locator('#chat-mcp-open').click()
+            expect(page.locator('#mcp-chat-manage')).to_be_hidden()
+            expect(page.locator('#mcp-chat-list')).to_contain_text('Disconnected')
+            assert not connect_attempts, 'Opening the picker must not connect any server'
             page.locator('[data-mcp-select]').check()
+            expect(page.locator('#mcp-chat-list')).to_contain_text('Controlled connection error')
+            expect(page.locator('#mcp-chat-manage')).to_be_visible()
+            expect(page.locator('[data-mcp-select]')).to_be_checked()
+            expect(page.locator('#chat-mcp-open')).to_have_attribute('aria-pressed', 'true')
+            compact_action('[data-mcp-retry]')
+            checks.append('Retry fits inside the same rounded disconnected connection card')
+            page.get_by_role('button', name='Retry connecting Scene tools').click()
+            expect(page.locator('#mcp-chat-list')).to_contain_text('6 tools', timeout=30000)
+            expect(page.locator('#mcp-chat-manage')).to_be_hidden()
+            assert len(connect_attempts) == 2, 'Selection and manual Retry must make one request each'
+            assert not scene.exists(), 'Connecting and selecting must not dispatch any MCP tools'
+            checks.append('Selecting directly in Chat connects a saved server, and failures offer Retry without running tools')
             shot('mcp-chat-picker')
             page.locator('#mcp-chat-apply').click()
             send('Create StudioCube')
@@ -255,6 +298,10 @@ def scenario(browser, width, height, output):
             assert effects() == 5
             assert page.evaluate("fetch('/api/mcp').then(r=>r.json()).then(s=>s.servers[0].approval)") == 'ask'
             checks.append('Chat approval persists on reload and leaves the saved connection in ask mode')
+            page.locator('#chat-mcp-open').click()
+            compact_action('[data-mcp-revoke]')
+            checks.append('Ask each time fits inside the same rounded connected connection card')
+            page.locator('#mcp-chat-apply').click()
 
             page.locator('#chat-new').click()
             page.locator('#chat-mcp-open').click()
@@ -316,6 +363,7 @@ def scenario(browser, width, height, output):
             page.on('request', record_dispatch)
             prior = json.loads(scene.read_text())
             previous_jobs = {job['id'] for job in service.store.jobs()}
+            page.locator('#chat-model').select_option('vision-chat')
             send(REPAIR_PROMPT)
             turn = page.locator('.message.assistant').last
             approve = turn.locator('[data-mcp-decision="approve"]')
@@ -336,8 +384,9 @@ def scenario(browser, width, height, output):
             after = json.loads(scene.read_text())
             assert after['effect_count'] == prior['effect_count'] + 1
             assert after['events'][len(prior['events']):] == ['create_object', 'screenshot']
-            checks.append('Rejected screenshot alias is corrected with the declared name, accepted after approval, and returns a PNG without repeating creation')
+            checks.append('Rejected screenshot alias is corrected without repeating creation; nested PNG renders and the VLM receives pixels plus small camera metadata')
             page.locator('#chat-new').click()
+            page.locator('#chat-model').select_option('qwen-chat')
             page.locator('#chat-mcp-open').click()
             page.locator('[data-mcp-select]').check()
             page.locator('#mcp-chat-apply').click()

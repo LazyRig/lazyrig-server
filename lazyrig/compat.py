@@ -5,7 +5,7 @@ import re
 import ssl
 import time
 from .context import output_token_budget
-from .compaction import enabled as compaction_enabled, preflight as compaction_preflight
+from .compaction import checkpoint_ids, enabled as compaction_enabled, preflight as compaction_preflight
 from .service import TERMINAL
 from .admission import keyed
 from .deadlines import DeadlineEvent
@@ -41,11 +41,19 @@ def check_messages(messages, model=None):
     if messages[-1].get("content") is None:
         raise ValueError("The final message needs text content")
 
+def _prepare_chat(service, body, model, messages, budget, auto, tools):
+    prepared = service.tokens.prepare(model, messages, budget, auto, tools=tools, add_system=False)
+    plan = (service.compactor.cache_recovery_target(model, messages, budget, tools, False)
+            if compaction_enabled(service.config, body) else None)
+    return compaction_preflight(service.config, body, prepared, messages, cache_plan=plan)
+
+
 def validate_chat(service, body, preflight=True, origin=''):
     allowed = {"model", "messages", "stream", "stream_options", "max_tokens", "max_completion_tokens", "temperature",
                *SAMPLING_FIELDS, "seed", "stop", "tools", "tool_choice", "n", "user",
                "auto_image", "image_model", "image_sources", "enhance_prompt", "width", "height", "steps", "image_seed",
-               "chat_template_kwargs", "reasoning_effort", "timings_per_token", "response_format", "num_assistant_tokens", "auto_compact"}
+               "chat_template_kwargs", "reasoning_effort", "timings_per_token", "response_format", "num_assistant_tokens",
+               "auto_compact", "context_checkpoint_ids"}
     extra = set(body) - allowed
     if extra:
         raise ValueError("Unsupported request fields: " + ", ".join(sorted(extra)))
@@ -58,6 +66,7 @@ def validate_chat(service, body, preflight=True, origin=''):
     if body.get("tool_choice", "auto") not in ("auto", "none"):
         raise ValueError("tool_choice supports auto or none")
     compaction_enabled(service.config, body)  # Validate the optional per-request override.
+    checkpoint_ids(body)
     messages = body.get("messages")
     model = service.model(body["model"], "text-generation")
     check_messages(messages, model)
@@ -103,9 +112,7 @@ def validate_chat(service, body, preflight=True, origin=''):
     prepared = None
     if preflight:
         captured, sources, prepared_tools = chat_inputs(service, body, model, auto, image_model, tools, origin)
-        prepared = service.tokens.prepare(prompt_model, captured, budget, auto, tools=prepared_tools, add_system=False)
-    if prepared:
-        compaction_preflight(service.config, body, prepared, captured)
+        prepared = _prepare_chat(service, body, prompt_model, captured, budget, auto, prepared_tools)
     return model, tools, auto, image_model, generation, budget, prepared
 
 def chat_inputs(service, body, model, auto, image_model, tools=None, origin=''):
@@ -133,12 +140,12 @@ def _start_chat(service, body, preflight, background, origin, retry_identity=Non
     model, tools, auto, image_model, generation, budget, prepared = validate_chat(service, body, False)
     messages, sources, tools = chat_inputs(service, body, model, auto, image_model, tools, origin)
     if preflight:
-        prepared = service.tokens.prepare(template_model(model, body), messages, budget, auto, tools=tools, add_system=False)
-        compaction_preflight(service.config, body, prepared, messages)
+        prepared = _prepare_chat(service, body, template_model(model, body), messages, budget, auto, tools)
     image_defaults = service.model(image_model).get("generation", {}) if auto else {}
     return service.submit({**generation, "model": model["id"], "prompt": text_content(messages[-1]["content"]) or "[Image input]",
         **{k: body[k] for k in ("chat_template_kwargs", "reasoning_effort", "timings_per_token", "response_format") if k in body},
-        "input_message": messages[-1], "external": True, "auto_compact": body.get("auto_compact", True), "tools": tools, "tools_enabled": auto, "image_model": image_model,
+        "input_message": messages[-1], "external": True, "auto_compact": body.get("auto_compact", True),
+        "context_checkpoint_ids": body.get("context_checkpoint_ids", []), "tools": tools, "tools_enabled": auto, "image_model": image_model,
         "image_sources": sources, "enhance_prompt": enhancement_enabled(body),
         "image_size_explicit": 'width' in body or 'height' in body,
         "max_tokens": budget, "width": body.get("width", image_defaults.get("width", 512)), "height": body.get("height", image_defaults.get("height", 512)),
@@ -308,7 +315,12 @@ def serve_chat(handler, service, body, asynchronous=False):
         last_state = None
         while True:
             handler.check_disconnect()
-            for event in service.store.events(jid, after):
+            # A terminal snapshot is written after the worker's text events.
+            # Read it first, then drain every remaining page before the final
+            # result or error so a late delta cannot be skipped.
+            job = service.job(jid)
+            events = service.store.events(jid, after)
+            for event in events:
                 after = event["seq"]
                 if event["kind"] == "text" and (not server_tools or event.get("stage") == "continuation"):
                     parts = event if "content" in event else split_reasoning(event["text"], event.get("thinking_open", job.get("thinking_open", False)), event.get("final", False))
@@ -316,8 +328,9 @@ def serve_chat(handler, service, body, asynchronous=False):
                         parts = tool_stream_parts(parts)
                     send_parts(parts, x_context=event["context"],
                                **({"timings": event.get("timings")} if job.get("timings_per_token") else {}))
-            job = service.job(jid)
             if job["status"] in TERMINAL:
+                if events:
+                    continue
                 break
             current_state = (job.get("phase"), len(job.get("artifacts", [])))
             if current_state != last_state or time.monotonic() - heartbeat > 5:

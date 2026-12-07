@@ -106,6 +106,10 @@ class Store:
               CREATE INDEX IF NOT EXISTS events_job_seq ON events(job,seq);
               CREATE TABLE IF NOT EXISTS image_request_keys(key_hash TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, job TEXT NOT NULL);
               CREATE TABLE IF NOT EXISTS store_metadata(key TEXT PRIMARY KEY, value TEXT);
+              CREATE TABLE IF NOT EXISTS context_checkpoints(
+                  scope TEXT NOT NULL, prefix_hash TEXT NOT NULL, prefix_count INTEGER NOT NULL,
+                  summary_index INTEGER NOT NULL, payload TEXT NOT NULL, created REAL NOT NULL,
+                  PRIMARY KEY(scope,prefix_hash));
             ''')
             self._migrate()
             LOGGER.info('Startup: recovering unfinished jobs...')
@@ -187,6 +191,41 @@ class Store:
             ok = self._storage_error is None
             return {'ok': ok, 'writable': ok, 'error': self._storage_error,
                     'checked_at': self._health_checked, 'free_disk_bytes': free_disk_bytes}
+
+    @storage_operation
+    def context_candidates(self, scope, count):
+        with self.lock:
+            return self.db.execute('''SELECT prefix_hash,prefix_count FROM context_checkpoints
+                WHERE scope=? AND prefix_count<=? ORDER BY prefix_count DESC,created DESC''',
+                (scope, count)).fetchall()
+
+    @storage_operation
+    def saved_context_candidates(self, count):
+        with self.lock:
+            return self.db.execute('''SELECT scope,prefix_hash,prefix_count FROM context_checkpoints
+                WHERE prefix_count<=? ORDER BY prefix_count DESC,created DESC LIMIT 128''',
+                (count,)).fetchall()
+
+    def context_checkpoint(self, scope, prefix_hash):
+        with self.lock:
+            row = self.db.execute('''SELECT payload,summary_index FROM context_checkpoints
+                WHERE scope=? AND prefix_hash=?''', (scope, prefix_hash)).fetchone()
+        return (json.loads(row[0]), row[1]) if row else None
+
+    @storage_operation
+    def save_context_checkpoint(self, scope, prefix_hash, count, rows, summary_index):
+        payload = json.dumps(rows, ensure_ascii=False, separators=(',', ':'))
+        if len(payload.encode()) > 2 * 1024 * 1024:
+            return False
+        with self.lock, self.db:
+            self.db.execute('INSERT OR REPLACE INTO context_checkpoints VALUES(?,?,?,?,?,?)',
+                            (scope, prefix_hash, count, summary_index, payload, time.time()))
+            self.db.execute('''DELETE FROM context_checkpoints WHERE rowid IN
+                (SELECT rowid FROM (SELECT rowid,
+                    ROW_NUMBER() OVER(ORDER BY created DESC,rowid DESC) AS position,
+                    SUM(length(CAST(payload AS BLOB))) OVER(ORDER BY created DESC,rowid DESC) AS total_bytes
+                    FROM context_checkpoints) WHERE position>128 OR total_bytes>33554432)''')
+        return True
 
     @storage_operation
     def session(self, title='New conversation'):

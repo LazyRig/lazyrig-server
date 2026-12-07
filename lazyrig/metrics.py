@@ -1,6 +1,10 @@
 """Optional per-pass timings measured inside the model worker."""
 import math
 import time
+from collections import deque
+
+
+LIVE_DECODE_WINDOW = 100
 
 
 def prefix_cache_hit_tokens(perf, prompt_tokens):
@@ -23,10 +27,35 @@ class GenerationTimer:
         self.first_count = 0
         self.prompt_tokens = prompt_tokens
         self.source = source
+        self.decode_samples = deque()
 
     def observe(self, generated):
-        if generated and self.first is None:
-            self.first, self.first_count = self.clock(), generated
+        samples = self.decode_samples
+        if not generated or (samples and generated <= samples[-1][0]):
+            return
+        now = self.clock()
+        if self.first is None:
+            self.first, self.first_count = now, generated
+        samples.append((generated, now))
+        # Retain exactly one sample on or before the window boundary.
+        cutoff = generated - LIVE_DECODE_WINDOW
+        while len(samples) > 1 and samples[1][0] <= cutoff:
+            samples.popleft()
+
+    def live_decode_rate(self):
+        samples = self.decode_samples
+        if len(samples) < 2:
+            return None
+        first_count, first_time = samples[0]
+        last_count, last_time = samples[-1]
+        cutoff = max(first_count, last_count - LIVE_DECODE_WINDOW)
+        if cutoff > first_count:
+            # GenAI can deliver multiple tokens in one callback; interpolate
+            # the boundary within that batch, not between browser chunks.
+            next_count, next_time = samples[1]
+            first_time += (next_time - first_time) * (cutoff - first_count) / (next_count - first_count)
+        elapsed = last_time - first_time
+        return (last_count - cutoff) / elapsed if elapsed > 0 else None
 
     def finish(self):
         self.end = self.clock()
@@ -52,6 +81,8 @@ class GenerationTimer:
             "x_prompt_rate_basis": "total_prompt_tokens" if cached_tokens is None else "uncached_prompt_tokens",
             "x_scope": "current_text_pass",
         }
+        if self.end is None:
+            result["x_live_decode_tps"] = self.live_decode_rate()
         # Native metrics are kept separate from the live wall-clock estimates.
         # Missing metrics in older runtimes must not fail a successful generation.
         if perf is not None:

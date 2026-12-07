@@ -6,6 +6,7 @@ import threading
 import time
 import traceback
 import unittest
+import urllib.error
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import Mock, patch
 
@@ -13,6 +14,7 @@ from lazyrig.admission import AdmissionError
 from lazyrig.compat import start_chat, start_image, wait_job, job_error_status, job_receipt
 from lazyrig.deadlines import DeadlineEvent, RequestDeadline
 from lazyrig.worker import Cancelled
+import test_http
 from support import DEFAULT, Service
 
 CHAT = {'model': 'qwen-chat', 'messages': [{'role': 'user', 'content': 'Hello'}], 'max_tokens': 32}
@@ -444,49 +446,85 @@ class AdmissionTests(unittest.TestCase):
         self.assertTrue(retry['durable'])
         self.assertEqual(len(self.service.store.jobs()), 1)
 
-    def test_unknown_visual_tokens_do_not_hide_known_streamed_text_overflow(self):
-        self.check_unknown_visual_tokens_stream()
-
-    def test_unknown_visual_tokens_keep_overflow_after_slow_worker_start(self):
-        factory = self.service.scheduler.factory
-
-        def slow_factory(*args):
-            worker = factory(*args)
-            run = worker.run
-
-            def slow_run(*args):
-                # A valid job may outlast the former three-second fixture wait.
-                # Keep the real streaming, storage and finalization paths.
-                time.sleep(3.2)
-                yield from run(*args)
-
-            worker.run = slow_run
-            return worker
-
-        self.service.scheduler.factory = slow_factory
-        self.check_unknown_visual_tokens_stream()
-
-    def check_unknown_visual_tokens_stream(self):
-        # Exercise a stale/third-party preflight with unknown fit: streaming must
-        # preserve what the subsequently computed text lower bound already proves.
+    def test_stale_visual_estimate_with_proven_text_overflow_rejects_before_output(self):
         model = self.service.model('qwen-chat')
         prepared = self.service.tokens.prepare(model, CHAT['messages'], 32, False, add_system=False)
         prepared['context'].update(input_tokens=model['context_limit'], fits=None)
         prepared['images'] = [{'sha256': 'fixture-source'}]
-        sid = self.service.store.session('VLM reconciliation')
+        self.service.scheduler.factory = Mock(side_effect=AssertionError('unexpected worker load'))
+        sid = self.service.store.session('Stale VLM estimate')
         job = self.service.submit({'session_id': sid, 'model': model['id'], 'prompt': 'Hello',
                                    'max_tokens': 32, 'tools_enabled': False, 'prepared': prepared}, captured=True)
+        terminal = self.wait_terminal(job['id'])
+        self.assertEqual(terminal['status'], 'failed')
+        self.assertEqual(terminal['error_code'], 'context_length_exceeded')
+        self.service.scheduler.factory.assert_not_called()
+        self.assertFalse(any(event['kind'] == 'text' for event in self.service.store.events(job['id'])))
+
+    def test_unknown_visual_tokens_reconcile_to_measured_streamed_overflow(self):
+        self.check_unknown_visual_tokens_stream()
+
+    def test_unknown_visual_tokens_reconcile_after_slow_worker_start(self):
+        self.check_unknown_visual_tokens_stream(start_delay=3.2)
+
+    def check_unknown_visual_tokens_stream(self, start_delay=0):
+        from test_vision_mtp import image_url, parts
+        model = self.service.config['models'][0]
+        model['pipeline'] = 'vlm'
+        measured = model['context_limit'] - 16
+        factory = self.service.scheduler.factory
+
+        def reporting_factory(*args):
+            worker = factory(*args)
+            run = worker.run
+
+            def report(request, timeout, cancelled):
+                if start_delay:
+                    time.sleep(start_delay)
+                for item in run(request, timeout, cancelled):
+                    # The first partial text has no native visual-token count.
+                    # At completion the worker reports a measured total that
+                    # would leave only 16 of the requested 32 output tokens.
+                    if item['kind'] == 'result':
+                        item = {**item, 'input_tokens': measured, 'accuracy': 'native-fixture'}
+                    yield item
+
+            worker.run = report
+            return worker
+
+        self.service.scheduler.factory = reporting_factory
+        messages = [{'role': 'user', 'content': parts(image_url())}]
+        job = start_chat(self.service, {**CHAT, 'messages': messages})
         terminal = self.wait_terminal(job['id'])
         self.assertEqual(terminal['status'], 'completed', terminal.get('error'))
         self.assertTrue(terminal['text'])
         self.assertGreater(terminal['context']['generated_tokens'], 0)
-        self.assertFalse(terminal['context']['fits'])
-        self.assertFalse(terminal['context']['visual_tokens_included'])
-        streamed = [event for event in self.service.store.events(job['id']) if event['kind'] == 'text']
-        self.assertTrue(streamed)
-        for event in streamed:
-            self.assertFalse(event['context']['fits'])
-            self.assertFalse(event['context']['visual_tokens_included'])
+        events = [event for event in self.service.store.events(job['id']) if event['kind'] == 'text']
+        self.assertGreaterEqual(len(events), 2)
+        first = events[0]['context']
+        self.assertIsNone(first['fits'])
+        self.assertFalse(first['visual_tokens_included'])
+        self.assertLess(first['input_tokens'] + 32, model['context_limit'])
+        for context in (events[-1]['context'], terminal['context']):
+            self.assertEqual(context['input_tokens'], measured)
+            self.assertIs(context['fits'], False)
+            self.assertTrue(context['visual_tokens_included'])
+
+
+class NativeAdmissionHTTPTests(unittest.TestCase):
+    setUp = test_http.HTTPTests.setUp
+    tearDown = test_http.HTTPTests.tearDown
+    request = test_http.HTTPTests.request
+    json = test_http.HTTPTests.json
+
+    def test_native_job_rejects_client_prepared_input_before_saving_work(self):
+        session_id = self.json('/api/sessions', {})['id']
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self.json('/api/jobs', {'model': 'qwen-chat', 'session_id': session_id,
+                                    'tools_enabled': False, 'prompt': 'Hello', 'prepared': {}})
+        self.assertEqual(caught.exception.code, 400)
+        self.assertEqual(self.service.store.jobs(), [])
+        self.assertEqual(self.json('/api/sessions/' + session_id)['messages'], [])
 
 
 if __name__ == '__main__':

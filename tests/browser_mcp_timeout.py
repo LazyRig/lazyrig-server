@@ -155,6 +155,10 @@ def scenario(browser, width, height, output):
             expect(page.locator('.message.assistant .job-error')).to_have_count(0)
             call = page.locator('.mcp-call')
             expect(call.locator('.mcp-call-diagnostic')).to_have_text('No response within 1 second.')
+            expect(call.locator('.mcp-call-uncertainty')).to_be_hidden()
+            history = page.locator('details.mcp-completed > summary')
+            expect(history).to_have_text('Tool calls (1)')
+            history.click()
             expect(call.locator('.mcp-call-uncertainty')).to_be_visible()
             for text in CONTROL_TEXT:
                 assert text not in call.inner_text(), text
@@ -171,6 +175,8 @@ def scenario(browser, width, height, output):
             page.locator('nav [data-view="chat"]').click()
             expect(page.locator('.mcp-call-status')).to_have_text('Timed out')
             expect(page.locator('#chat-stop')).to_be_hidden()
+            expect(page.locator('.mcp-call-uncertainty')).to_be_hidden()
+            page.locator('details.mcp-completed > summary').click()
             expect(page.locator('.mcp-call-uncertainty')).to_be_visible()
             assert len(model_requests) == len(tool_requests) == 1
             assert json.loads(scene.read_text())['events'].count('long_tool_started') == 1
@@ -180,6 +186,7 @@ def scenario(browser, width, height, output):
                       'status': 'failed', 'arguments': {'code': CODE, 'settings': STRUCTURED, 'label': 'Studio shape'},
                       'resultText': LEGACY_TEXT, 'isError': True, 'execution_unknown': True}
             seed_thread(page, saved_thread('legacy-timeout', 'Saved timeout', [legacy]))
+            page.locator('details.mcp-completed > summary').click()
             call = page.locator('.mcp-call')
             expect(call.locator('.mcp-call-status')).to_have_text('Timed out')
             call.locator('summary').click()
@@ -213,6 +220,7 @@ def scenario(browser, width, height, output):
                       'resultText': LEGACY_TEXT, 'execution_unknown': True, 'timeoutSeconds': 1,
                       'timeoutSource': 'host_deadline', 'elapsedSeconds': 1.04}
             seed_thread(page, saved_thread('modern-timeout', 'Current timeout', [modern]))
+            page.locator('details.mcp-completed > summary').click()
             call = page.locator('.mcp-call')
             expect(call.locator('.mcp-call-status')).to_have_text('Timed out')
             call.locator('summary').click()
@@ -229,6 +237,7 @@ def scenario(browser, width, height, output):
                 upstream = {**modern, 'id': 'upstream-'+source, 'timeoutSource': source,
                             'timeoutSeconds': 60, 'elapsedSeconds': .25}
                 seed_thread(page, saved_thread('upstream-'+source, 'Early timeout', [upstream]))
+                page.locator('details.mcp-completed > summary').click()
                 call = page.locator('.mcp-call')
                 expect(call.locator('.mcp-call-status')).to_have_text('Timed out')
                 expect(call.locator('.mcp-call-diagnostic')).to_have_text(expected)
@@ -241,6 +250,7 @@ def scenario(browser, width, height, output):
                          'errorCode': 'mcp_call_cancelled', 'timeoutSource': None,
                          'diagnostic': 'MCP call cancelled or disconnected. Remote effects may already exist; cancellation does not undo them. Do not automatically retry.'}
             seed_thread(page, saved_thread('cancelled-call', 'Stopped tool', [cancelled]))
+            page.locator('details.mcp-completed > summary').click()
             call = page.locator('.mcp-call')
             expect(call.locator('.mcp-call-status')).to_have_text('Cancelled')
             expect(call.locator('.mcp-call-diagnostic')).to_have_text('MCP call cancelled or disconnected.')

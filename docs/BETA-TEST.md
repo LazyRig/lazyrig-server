@@ -6,7 +6,7 @@ The checks below can be run against a separate copy of your data.
 
 ## Current limits
 
-- **Image editing.** Qwen-Image-2.1 supports up to ten ordered references on a compatible GenAI runtime. FLUX.2 [klein] and classic diffusion edits accept one. [Image settings](IMAGE-SETTINGS.md)
+- **Image editing.** Qwen-Image-2.1 supports up to ten ordered references on a compatible GenAI runtime. Compatible FLUX.2 [klein] distilled 4B and 9B exports support an opt-in preview with one base image and up to three ordered references. Classic diffusion edits accept one image. [Image settings](IMAGE-SETTINGS.md)
 - **Devices.** Intel GPUs are the supported graphics target. CPU support follows the installed OpenVINO CPU plugin. Multi-device splitting is experimental and the effective memory and speed depend on the model and driver. Start with one device. [Device allocation](MODEL-SETTINGS.md#device-allocation-and-offload)
 - **Concurrent requests.** Requests sharing a device are served serially. Independent devices can run concurrently. A restart interrupts unfinished inference. Completed jobs and saved artifacts remain available.
 - **Storage.** Retention of completed artifacts and inputs is manual. Optional compaction of older text events and the free-space admission limit are described in the [API reference](API.md).

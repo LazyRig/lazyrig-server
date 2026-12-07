@@ -446,6 +446,21 @@ def _runtime_command(command, server_type, *, members=None, root=None):
     return command, False
 
 
+def _bundle_fs_path(path):
+    """Use Win32 extended paths for internal bundle filesystem operations."""
+    if os.name != "nt":
+        return path
+    value = os.path.abspath(path)
+    slash = chr(92)
+    unc = slash * 2
+    prefix = unc + "?" + slash
+    if value.startswith(prefix):
+        return Path(value)
+    if value.startswith(unc):
+        return Path(prefix + "UNC" + slash + value[2:])
+    return Path(prefix + value)
+
+
 class BundleManager:
     def __init__(self, data_dir):
         self.data_dir = Path(data_dir).resolve()
@@ -589,15 +604,16 @@ class BundleManager:
         metadata = {"id": bundle_id, "name": manifest["name"], "version": manifest["version"],
                     "type": manifest["server"]["type"], "sha256": record["sha256"], "inputs_digest": inputs_digest}
         self.installed.mkdir(parents=True, exist_ok=True, mode=0o700)
-        temporary = self.installed / ("." + bundle_id + "." + uuid.uuid4().hex + ".tmp")
+        temporary = _bundle_fs_path(self.installed / (".install-" + uuid.uuid4().hex))
+        destination_fs = _bundle_fs_path(destination)
         temporary.mkdir(mode=0o700)
         try:
             _archive(payload, temporary)
-            if destination.exists():
+            if destination_fs.exists():
                 # Caller checks registered bundle ownership first. This is an
                 # uncommitted install left by a prior interrupted attempt.
                 self.remove_files(bundle_id, discard_stage=False)
-            os.replace(temporary, destination)
+            os.replace(temporary, destination_fs)
         except BaseException:
             shutil.rmtree(temporary, ignore_errors=True)
             raise
@@ -617,7 +633,7 @@ class BundleManager:
     def remove_files(self, bundle_id, *, discard_stage=True):
         _id(bundle_id)
         self._check_roots()
-        destination = self.installed / bundle_id
+        destination = _bundle_fs_path(self.installed / bundle_id)
         if destination.is_symlink():
             # Unlink the owned link itself, never traverse its target.
             destination.unlink()

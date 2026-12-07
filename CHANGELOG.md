@@ -1,5 +1,42 @@
 # Changelog
 
+## v0.42.1
+
+- Build `20261207.20` fits the DASHBOARD subtitle without changing the original LazyRig wordmark or logo layout.
+
+- Build `20261207.17` uses a successful OpenVINO cache retry to plan later MCP rounds in the same user turn. Under cache pressure, a complete tool result can be excerpted for the model while its full receipt stays in Chat history.
+
+- Build `20261207.15` handles OpenVINO's scheduler cache-budget rejection during text generation. Before any response text streams, Chat can try a materially shorter prompt once. Partial replies and completed tool results are preserved.
+- Build `20261207.14` recovers the longest matching saved Chat summary even when the browser sends an older receipt. A conversation that still fits after reducing its context limit can continue with its protected messages and tool results intact.
+
+Build `20261207.10`, compared with the released v0.42.
+
+- Steer an active chat with a follow-up or annotated image at the next safe point, without interrupting an active tool call. Withdraw queued guidance to edit it before it is sent.
+- Keep the label, count and disclosure arrow inside the Earlier tool images button, even at narrow widths.
+- Keep completed assistant text visible above tool activity when Chat starts another generation pass.
+
+- Use the upstream Qwen4 sampling defaults for the active thinking mode unless overridden; keep greedy MTP unchanged.
+- Reuse saved Chat context checkpoints after server restarts when the original history and settings still match. An expandable divider shows each saved summary without changing the transcript.
+- Keep user prompts and attachments in Chat after a failed reply, without replaying unfinished output.
+
+- On Windows, inference workers request performance scheduling automatically. No Windows power plan or process priority change is required.
+
+- Run compatible Qwen4 chat and vision exports using the normal server launcher and a compatible published OpenVINO nightly. See [Qwen4 setup and tested B60 profiles](docs/QWEN4.md).
+- Stream expert weights from host memory on supported Qwen4 MoE exports with a discrete Intel GPU. The GPU executes the experts. Dense and unsupported models do not offer Expert offload. Apply device selection in the model table, or stage the selection and then save it in model settings.
+- See measured worker memory separately from scheduling reservations on Devices, including OpenVINO GPU allocations and separate host/shared figures where available.
+- Keep scrollbars within their frames. In Chat, the latest tool image and generated images come before the assistant reply. Earlier captures can be expanded. A collapsed Tool calls group holds finished calls, including errors and uncertain outcomes; pending approvals and active calls stay visible. The image tool is available from the Tools menu.
+- Connect an installed MCP server by selecting it in Chat. Retry or open connection settings if it cannot connect. Per-chat selection and tool approvals remain separate.
+- Choose defaults for new Qwen4 imports from the selected GPU's VRAM tier: 16 GB gets 16K output / 32K context, 24 GB gets 64K / 128K for INT4 and 32K / 128K for INT8, and 32 GB gets 128K / 256K, subject to model limits. Existing settings and explicit overrides are unchanged.
+- New 24 GB Qwen4 INT4/INT8 vision imports use a 2,048-token batch cap and quant-specific cache defaults: INT4 uses 3 GiB U4 with adaptive prefix reuse; INT8 uses 2 GiB U8 with adaptive prefix reuse enabled. Eligible INT8 MoE exports default to 50% expert offload. Other tiers keep their native scheduler defaults. Optional sparse prefill remains off; Qwen4's native attention is unchanged.
+- Reset individual model settings from the model editor. For Qwen4, clearing a supported setting or choosing LazyRig default restores the current preset on Save. Upgrading does not reset saved models.
+- Keep connection status and actions inside each Chat tools card without changing permissions.
+- Reorder conversation folders and chats by dragging. New items and new conversation activity move to the top without reshuffling the rest or bumping a chat just for opening it.
+- Display Unreal MCP viewport captures as images without sending the base64 data as model text.
+- Give the chat model one bounded chance to correct an explicitly rejected MCP call using discovery and schema details. Do not retry calls with uncertain effects.
+- Show a rolling 100-token live decode rate without changing the final whole-pass rate, and give the completed tool call disclosure room for the label and count.
+- Inspect a local folder or model URL in Add model, and continue in Imports for sources that need preparation.
+- Install deep-path Blender MCP bundles on Windows and use the simplified [MCP setup guide](docs/MCP.md).
+
 ## v0.42
 
 Build `20261203.7`, compared with the published v0.41 release.

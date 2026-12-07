@@ -1,9 +1,15 @@
 """Text sampling overrides and explicit model-card presets."""
 import math
 
+from .catalog import is_qwen4_export
+
 FIELDS = ('temperature', 'top_p', 'top_k', 'min_p', 'presence_penalty',
           'frequency_penalty', 'repetition_penalty')
 WORKER_FIELDS = tuple(key for key in FIELDS if key != 'temperature') + ('rng_seed', 'stop_strings')
+
+QWEN4_THINKING = {'temperature': 1.0, 'top_p': .95, 'top_k': 20, 'min_p': 0.0,
+                  'presence_penalty': 0.0, 'repetition_penalty': 1.0}
+QWEN4_NON_THINKING = {**QWEN4_THINKING, 'temperature': .7, 'top_p': .80, 'presence_penalty': 1.5}
 
 QWEN_PRESETS = [
     {'id': 'qwen3.8-thinking', 'label': 'Qwen3.8 · Thinking',
@@ -14,7 +20,19 @@ QWEN_PRESETS = [
      'template_context': {'enable_thinking': False},
      'generation': {'temperature': .7, 'top_p': .80, 'top_k': 20, 'min_p': 0.0,
                     'presence_penalty': 1.5, 'repetition_penalty': 1.0}},
+    {'id': 'qwen4-thinking', 'label': 'Qwen4 · Thinking',
+     'template_context': {'enable_thinking': True}, 'generation': QWEN4_THINKING},
+    {'id': 'qwen4-instruct', 'label': 'Qwen4 · Non-thinking',
+     'template_context': {'enable_thinking': False}, 'generation': QWEN4_NON_THINKING},
 ]
+
+
+def qwen4_defaults(model, mtp_active=False):
+    if mtp_active or not is_qwen4_export(model):
+        return {}
+    context = model.get('template_context', {})
+    non_thinking = context.get('enable_thinking') is False or context.get('reasoning_effort') in ('none', 'off')
+    return dict(QWEN4_NON_THINKING if non_thinking else QWEN4_THINKING)
 
 
 def validate(values):

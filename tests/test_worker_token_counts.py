@@ -48,11 +48,36 @@ class WorkerTokenCountTests(unittest.TestCase):
         self.assertEqual([e['generated_tokens'] for e in updates], [0, 2, 3, 5, 8])
         self.assertIsNone(updates[0]['timings']['prompt_ms'])
         self.assertIsNone(updates[1]['timings']['predicted_per_second'])
+        self.assertIsNone(updates[0]['timings']['x_live_decode_tps'])
+        self.assertIsNone(updates[1]['timings']['x_live_decode_tps'])
+        self.assertEqual(updates[-1]['timings']['x_live_decode_tps'], 2.0)
         result = next(event for event in events if event['kind'] == 'result')
+        self.assertNotIn('x_live_decode_tps', result['timings'])
         for event in (updates[-1], result):
             self.assertEqual(event['generated_tokens'], 8)
             self.assertEqual(event['timings']['x_decode_tokens'], 6)
             self.assertEqual(event['timings']['predicted_per_second'], 2.0)
+
+    def test_live_window_uses_token_counts_and_interpolates_batched_cutoff(self):
+        now = [0.0]
+        timer = GenerationTimer(30, clock=lambda: now[0])
+        self.assertIsNone(timer.snapshot(0)['x_live_decode_tps'])
+        for count, timestamp in [(5, 1.0), (25, 5.0), (50, 7.5), (125, 9.0), (150, 9.5)]:
+            now[0] = timestamp
+            timer.observe(count)
+        self.assertAlmostEqual(timer.snapshot(150)['x_live_decode_tps'], 50.0)
+        self.assertEqual(len(timer.decode_samples), 3)
+        now[0] = 9.8
+        timer.observe(175)  # 100-token cutoff at 75, inside the 50-to-125 batch.
+        self.assertAlmostEqual(timer.snapshot(175)['x_live_decode_tps'], 100 / 1.8)
+        now[0] = 10.0
+        timer.observe(175)  # An empty callback must not change the rate.
+        self.assertAlmostEqual(timer.snapshot(175)['x_live_decode_tps'], 100 / 1.8)
+        timer.finish()
+        final = timer.snapshot(176)
+        self.assertNotIn('x_live_decode_tps', final)
+        self.assertEqual(final['predicted_ms'], 9000)
+        self.assertAlmostEqual(final['predicted_per_second'], 171 / 9)
 
     def test_idle_vision_worker_releases_prompt_image_tensors_and_result(self):
         from PIL import Image

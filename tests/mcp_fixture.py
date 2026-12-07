@@ -99,9 +99,18 @@ def build_server(state, page_size=2, repeat_cursor=False, blocking_long_tool=Fal
         return result(scene.snapshot())
 
     @server.tool(name=screenshot_name, annotations=read)
-    def screenshot() -> CallToolResult:
+    def screenshot(mode: Literal['native', 'nested', 'duplicate', 'invalid'] = 'native') -> CallToolResult:
         """Return a deterministic PNG screenshot and structured scene metadata."""
         scene.event('screenshot')
+        data = base64.b64encode(PNG).decode()
+        if mode != 'native':
+            payload = {'returnValue': {'image': {'mimeType': 'image/png',
+                       'data': data if mode != 'invalid' else 'SGVsbG8='},
+                       'cameraLocation': {'x': 500, 'y': -900, 'z': 420}, 'labeledActors': ['Trail Shelter']}}
+            blocks = [TextContent(text=json.dumps(payload))]
+            if mode == 'duplicate':
+                blocks.append(ImageContent(data=data, mime_type='image/png'))
+            return CallToolResult(content=blocks, structured_content=payload if mode == 'duplicate' else None)
         return result({'mime_type': 'image/png', 'width': 1, 'height': 1, **scene.snapshot()}, image=True)
 
     @server.tool(annotations=write)

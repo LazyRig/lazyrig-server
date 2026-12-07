@@ -16,8 +16,8 @@ PRECISIONS = [("u8", "INT8 · u8"), ("u4", "INT4 · u4"), ("f16", "FP16"),
               ("bf16", "BF16"), ("f32", "FP32"), ("undefined", "Automatic precision")]
 
 SPARSE_SCHEDULER_KEYS = {"use_sparse_attention", "sparse_attention_config"}
-# Continuous-batching KV pages in GenAI's CacheManager (openvino.genai,
-# 1030cba8). xattention_block_size controls prefill scoring independently.
+# Continuous-batching KV pages in GenAI's KVCacheManager (openvino.genai,
+# 9d797f7550a). xattention_block_size controls prefill scoring independently.
 CHECKPOINT_BLOCK_TOKENS = {"GPU": {"default": 16, "XATTENTION": 256},
                            "CPU": {"default": 32, "XATTENTION": 32}}
 MAX_MULTIPLIER = 2147483647
@@ -40,7 +40,7 @@ def _field(scope, key, label, kind="integer", **extra):
 CONTROLS = [
     _field("plugin_config", "KV_CACHE_PRECISION", "KV-cache precision", "select", section="kv", options=PRECISIONS),
     _field("scheduler_config", "cache_size", "Initial attention cache (GiB)", section="kv", minimum=0,
-           help="Initial allocation in whole GiB for KV and linear-attention state. Blank or 0 grows on demand. A sized cache can retain hybrid checkpoints across requests with short scheduler steps."),
+           help="A positive value sets the cache pool size in whole GiB. Hybrid models share it between KV and linear-attention state. Set 0 for on-demand allocation when no KV block count is set. Clearing the field restores the model default."),
     _field("scheduler_config", "enable_prefix_caching", "Reuse cached prompt prefixes", "boolean", section="kv",
            help="LazyRig enables prefix reuse on paged-attention workers. Older GenAI builds pause reuse during MTP. An explicit Disabled choice is saved for this model."),
     _field("scheduler_config", "max_num_batched_tokens", "Tokens per scheduler step", section="kv", minimum=1,
@@ -137,7 +137,11 @@ def checkpoint_multiplier(model, scheduler):
         raise ValueError("Choose either checkpoint_spacing_tokens or cache_interval_multiplier")
     plan = model.get("_placement", {})
     target = plan.get("target") or model.get("device", "")
-    devices = plan.get("devices") or target.removeprefix("HETERO:").split(",")
+    # A resolved single-device target is authoritative. Expert offload also
+    # lists CPU for host-memory accounting, but its KV pages are GPU pages.
+    # A HETERO target, on the other hand, describes a real execution split.
+    devices = (plan.get("devices", []) if target == "HETERO" else
+               target.removeprefix("HETERO:").split(","))
     kinds = {device.split(".")[0] for device in devices}
     if not kinds or not kinds <= CHECKPOINT_BLOCK_TOKENS.keys():
         raise ValueError("Fixed checkpoint spacing needs a paged-attention CPU or GPU placement")
@@ -273,7 +277,7 @@ def xattention_kv_warning(ov, model, target, properties):
     if (not scheduler.get('use_sparse_attention') or
             scheduler.get('sparse_attention_config', {}).get('mode') != 'XATTENTION' or
             model.get('pipeline') not in {'llm', 'vlm', 'vlm-text'} or
-            not re.fullmatch(r'GPU(?:\.\d+)*', target) or not xattention_int4_limited(ov)):
+            not re.fullmatch(r'GPU(?:\.\d+)*', target)):
         return None
     effective = language_model_properties(properties, target)
     if effective is None:
@@ -286,11 +290,13 @@ def xattention_kv_warning(ov, model, target, properties):
         scopes.extend((nested.get(device, {}), effective.get('DEVICE_PROPERTIES_' + device, {})))
     if any(not isinstance(scope, dict) for scope in scopes):
         return None
+    packed4 = {'u4', 'i4'}
     precisions = {str(s['KV_CACHE_PRECISION']) for s in scopes if 'KV_CACHE_PRECISION' in s}
-    if precisions - {'undefined', 'u4', 'i4'} or len(precisions) > 1:
-        return None
-    explicit_int4 = bool(precisions & {'u4', 'i4'})
-    if not explicit_int4 and any(s.get('KEY_CACHE_QUANT_MODE') == 'BY_TOKEN' for s in scopes):
+    explicit_int4 = any(str(s.get(key)) in packed4 for s in scopes
+                        for key in ('KV_CACHE_PRECISION', 'KEY_CACHE_PRECISION', 'VALUE_CACHE_PRECISION'))
+    limited_build = xattention_int4_limited(ov)
+    if not explicit_int4 and (not limited_build or precisions - {'undefined'} or
+                              any(s.get('KEY_CACHE_QUANT_MODE') == 'BY_TOKEN' for s in scopes)):
         return None
     try:
         device_name = ov.Core().get_property(target, 'FULL_DEVICE_NAME')
@@ -298,6 +304,9 @@ def xattention_kv_warning(ov, model, target, properties):
         return None
     if not re.search(r'\bIntel\b', str(device_name), re.IGNORECASE):
         return None
+    if explicit_int4 and not limited_build:
+        return (f'XAttention on {target} may reject an INT4 KV override on this runtime. '
+                'If it fails to load, choose INT8 · u8 or FP16, or turn sparse prefill off.')
     reason = ('INT4 KV is unsupported.' if explicit_int4 else
               'Automatic KV precision can select unsupported INT4 on an INT4 model.')
     return f'XAttention on {target} requires an INT8 or FP16 KV cache. {reason} Choose INT8 · u8 or FP16.'
@@ -401,7 +410,10 @@ def pipeline_properties(genai, model):
     properties = copy.deepcopy(model.get("plugin_config", {}))
     overrides = copy.deepcopy(model.get('_placement', {}).get('properties', {}))
     device_overrides = overrides.pop('DEVICE_PROPERTIES', {})
+    role_overrides = overrides.pop('MODEL_PROPERTIES', {})
     properties.update(overrides)
+    for role, values in role_overrides.items():
+        properties.setdefault('MODEL_PROPERTIES', {}).setdefault(role, {}).update(values)
     if device_overrides:
         per_device = properties.setdefault('DEVICE_PROPERTIES', {})
         for device, values in device_overrides.items():

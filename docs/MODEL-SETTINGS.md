@@ -462,7 +462,7 @@ These objects replace previous values, so include other settings you want to kee
 | Key / value precision override | `KEY_CACHE_PRECISION`, `VALUE_CACHE_PRECISION` | Same values; override the shared setting for each cache |
 | Key / value group size | `KEY_CACHE_GROUP_SIZE`, `VALUE_CACHE_GROUP_SIZE` | Nonnegative integers; layout and head-dimension compatibility are checked by OpenVINO |
 | Key quantization mode | `KEY_CACHE_QUANT_MODE` | `BY_CHANNEL` or `BY_TOKEN` |
-| Initial attention cache | `scheduler_config.cache_size` | Whole GiB, including KV and linear-attention state; 0 or omitted allocates on demand. Not a hard RAM/VRAM cap |
+| Initial attention cache | `scheduler_config.cache_size` | A positive value sets the cache pool size in whole GiB. Hybrid models share it between KV blocks and linear-attention state. Explicit 0 selects on-demand allocation when no KV block count is set. Clearing the field restores the model default. |
 | Reuse prompt prefixes | `enable_prefix_caching` | Enabled by default on paged-attention workers. Explicit `false` opts out for this model |
 | Tokens per scheduler step | `max_num_batched_tokens` | Positive integer |
 | Sequence limit | `max_num_seqs` | Positive integer; blank defaults to **1**, matching the one active request per model worker. Higher values do not enable concurrent requests in LazyRig |
