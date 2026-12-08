@@ -167,6 +167,16 @@ or change physical memory. It books the whole primary planning budget to avoid
 co-residency while allowing the explicit over-budget attempt. The ring still
 reports a scheduling reservation, not the actual memory consumed.
 
+**Expert offload** is an explicit single-GPU execution mode for compatible
+OpenVINO MoE language graphs, including those in vision models. It is not a
+publisher or model-family allowlist. The export must contain compatible packed
+expert weights and the accompanying files used by the language graph. Select a
+discrete Intel GPU with an
+OpenVINO runtime that supports expert offload and leave sufficient host memory.
+The GPU still runs the experts. Not every MoE export can be offloaded, and
+there is no automatic CPU fallback. Turn off MTP and sparse prefill before
+selecting this mode.
+
 A full-GPU reservation below the known language-weight size is flagged and
 raised to that floor for admission, without rewriting the saved setting. Weights
 are only a lower bound: cache, buffers and compilation need headroom. The model's
@@ -462,13 +472,15 @@ These objects replace previous values, so include other settings you want to kee
 | Key / value precision override | `KEY_CACHE_PRECISION`, `VALUE_CACHE_PRECISION` | Same values; override the shared setting for each cache |
 | Key / value group size | `KEY_CACHE_GROUP_SIZE`, `VALUE_CACHE_GROUP_SIZE` | Nonnegative integers; layout and head-dimension compatibility are checked by OpenVINO |
 | Key quantization mode | `KEY_CACHE_QUANT_MODE` | `BY_CHANNEL` or `BY_TOKEN` |
-| Initial attention cache | `scheduler_config.cache_size` | A positive value sets the cache pool size in whole GiB. Hybrid models share it between KV blocks and linear-attention state. Explicit 0 selects on-demand allocation when no KV block count is set. Clearing the field restores the model default. |
+| Initial attention cache | `scheduler_config.cache_size` | Dynamic is the default. Blank or 0 uses on-demand allocation unless you set an explicit block count. A positive value fixes the cache pool size in whole GiB. Hybrid models share it between KV blocks and linear-attention state. |
 | Reuse prompt prefixes | `enable_prefix_caching` | Enabled by default on paged-attention workers. Explicit `false` opts out for this model |
 | Tokens per scheduler step | `max_num_batched_tokens` | Positive integer |
 | Sequence limit | `max_num_seqs` | Positive integer; blank defaults to **1**, matching the one active request per model worker. Higher values do not enable concurrent requests in LazyRig |
 | Hybrid checkpoint multiplier | `cache_interval_multiplier` | KV cache blocks per checkpoint. Editable with sparse prefill Off or Tri-shape. |
 | Checkpoint spacing (tokens) | `checkpoint_spacing_tokens` (LazyRig) | Editable with XAttention. The worker converts the token count to a native multiplier for its placement. |
 | Dynamic split / fuse | `dynamic_split_fuse` | Boolean |
+
+**Dynamic cache is not a memory cap.** It avoids reserving a fixed pool at load and can grow into a memory-pressure slowdown or allocation error as context increases. Explicit fixed cache and block-count overrides are preserved.
 
 **Device support:** these are real runtime properties, not guarantees that every device/model supports every value. Intel documents GPU INT4 KV compression with `u4` from OpenVINO 2026.2; support and precision defaults change with runtime, device and attention backend. The settings catalog leaves final device/model validation to OpenVINO during Load instead of silently replacing your choice. Separate key/value overrides can supersede the shared precision, so clear them when you want one precision for both. INT4 can affect output quality; compare it with INT8 for your model.
 

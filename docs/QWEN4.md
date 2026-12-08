@@ -15,7 +15,7 @@
 | OpenVINO model | [OpenVINO/Qwen4-35B-A3B-int4-ov](https://huggingface.co/OpenVINO/Qwen4-35B-A3B-int4-ov) | [LazyRig/Qwen4-35B-A3B-int8-ov](https://huggingface.co/LazyRig/Qwen4-35B-A3B-int8-ov) |
 | Execution mode | Single device, select the B60 by name | Expert offload, select the B60 by name |
 | Context / max output | 128K / 64K | 128K / 32K |
-| KV cache | U4, fixed 3 GiB | U8, fixed 2 GiB |
+| KV cache | U4, Dynamic | U8, Dynamic |
 | Prefix reuse / checkpoints | On / Adaptive (Auto interval) | On / Adaptive (Auto interval) |
 | Max batched tokens / sequences | 2,048 / 1 | 2,048 / 1 |
 | Expert offload | Off | 50% |
@@ -23,7 +23,14 @@
 
 These are starting settings for new 24 GB-tier imports with recognized OpenVINO INT4 or INT8 weights. The 16 GB tier retains 32K context / 16K output, and the 32 GB tier starts at 256K context / 128K output. Both keep native scheduler defaults. The 32 GB tier is a starting point, not a measured B70 capacity guarantee. Upgrading preserves saved models and explicit overrides. On an existing expert-offload model, clear **Expert offload (%)** in the device picker, choose **Use selection**, and save. Clear Context limit, Output token budget, or a supported numeric Runtime field and save to inherit its current default. For menus choose **LazyRig default** where offered. The limit restored for output also respects the selected context. The context cap is shared by the prompt and generated tokens; it is not an upfront reservation for that many tokens.
 
-**INT4 direct is the recommended B60 profile for interactive chat.** At near 128K, it reached the first token in 39.6 s cold and 4.1 s with prefix reuse (40.2 tok/s decode on the follow-up). The earlier INT8 U8 KV profile at 50% offload completed two independent near-128K runs at 21.5 and 21.7 tok/s decode, with 218.4 s and 212.7 s to first token respectively. Previous U8 tests with prefix reuse enabled ran out of scheduler cache near 128K on the configurations tested. The new reuse-on preset is an interactive starting point, not validation of a full 128K multimodal workload. If the scheduler reports cache exhaustion, try disabling prefix reuse before increasing the cache reservation on a VRAM-constrained card.
+**INT4 direct is the recommended B60 profile for interactive chat.** In an earlier fixed-cache test near 128K, it reached the first token in 39.6 s cold and 4.1 s with prefix reuse (40.2 tok/s decode on the follow-up). The earlier INT8 U8 KV profile at 50% offload completed two independent near-128K runs at 21.5 and 21.7 tok/s decode, with 218.4 s and 212.7 s to first token respectively. Previous U8 tests with prefix reuse enabled ran out of scheduler cache near 128K on the configurations tested. The new reuse-on preset is an interactive starting point, not validation of a full 128K multimodal workload. If the scheduler reports cache exhaustion, try disabling prefix reuse before increasing the cache reservation on a VRAM-constrained card.
+
+**Dynamic cache is a starting point, not a long-context guarantee.** On the B60,
+LazyRig INT4M with Dynamic U4 KV and prefix reuse completed two near-128K text runs
+with follow-ups, peaking at 22.32 GiB. Fixed 3 GiB could not load; fixed 1 and 2 GiB
+loaded but could not serve the same prompt. Dynamic grows with the request, can
+slow down under memory pressure and is not a VRAM limit. Shorten the context or
+set a fixed size if you need to tune for a specific machine.
 
 ## Optional profiles
 
@@ -35,7 +42,7 @@ These are starting settings for new 24 GB-tier imports with recognized OpenVINO 
 
 ## What Expert offload does
 
-In **Models → Settings → Devices**, choose **Expert offload** under **Execution mode**, set the percentage, click **Use selection**, then **Save model settings**. The mode is offered only for compatible Qwen4 MoE exports. It requires a discrete Intel GPU with runtime support and enough host memory. It is not available for dense models or guaranteed for every MoE. The GPU runs the experts; the runtime stages their weights from host memory as needed. This is not a CPU/GPU compute split and does not fall back to CPU. Do not combine it with MTP, sparse prefill, a shared-memory override or whole-model fallback. If LazyRig reports that a planning budget is too small, use the number in its message; a reservation is not measured memory usage.
+In **Models → Settings → Devices**, choose **Expert offload** under **Execution mode**, set the percentage, click **Use selection**, then **Save model settings**. The mode is also available for compatible OpenVINO MoE exports outside Qwen4. LazyRig checks that the language graph contains compatible packed experts and that the required model files are present. The GPU runtime still decides whether it can load the export. It requires a discrete Intel GPU with runtime support and enough host memory. It is not available for dense models or guaranteed for every MoE. The GPU runs the experts; the runtime stages their weights from host memory as needed. This is not a CPU/GPU compute split and does not fall back to CPU. Do not combine it with MTP, sparse prefill, a shared-memory override or whole-model fallback. If LazyRig reports that a planning budget is too small, use the number in its message; a reservation is not measured memory usage.
 
 ## Sampling
 

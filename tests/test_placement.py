@@ -4,6 +4,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from support import ngram_expert_fixture, packed_expert_graph
 from lazyrig import placement
 from lazyrig.runtime_settings import effective_cpu_thread_default, pipeline_properties
 from lazyrig.worker import NativeWorkerError, Cancelled
@@ -45,10 +46,11 @@ class PlacementTests(unittest.TestCase):
         from pathlib import Path
 
         root = Path(directory)
-        (root / "config.json").write_text('{"model_type":"qwen4_moe"}', encoding="utf-8")
-        for graph in ("language_model", "ngram_embeddings_model"):
-            for extension in ("bin", "xml"):
-                (root / f"openvino_{graph}.{extension}").write_bytes(b"fixture")
+        (root / "config.json").write_text(
+            '{"model_type":"qwen4_exp","text_config":{"model_type":"qwen4_moe_text","num_experts":256}}',
+            encoding="utf-8")
+        packed_expert_graph(root, 'openvino_language_model', experts=256, ngram=True)
+        ngram_expert_fixture(root)
         return {**self.model, "path": str(root), "pipeline": "vlm",
                 "placement": {"mode": "expert_offload", "devices": ["GPU.1"]}}
 
@@ -66,6 +68,114 @@ class PlacementTests(unittest.TestCase):
             self.assertTrue(values["WEIGHTS_PATH"].endswith("openvino_language_model.bin"))
             self.assertNotIn("MODEL_DISTRIBUTION_POLICY", properties)
             self.assertFalse(placement.weight_budget_check(plan, self.config))
+
+    def test_family_independent_offload_for_vlm_without_ngram_and_text_only(self):
+        from pathlib import Path
+
+        for pipeline, stem, config, experts in [
+            ('vlm', 'openvino_language_model', '{"text_config":{"num_experts": 256}}', 256),
+            ('vlm-text', 'openvino_language_model', '{"text_config":{"num_local_experts": 8}}', 8),
+            ('llm', 'openvino_model', '{"model_type":"another_family","n_routed_experts": 24}', 24),
+        ]:
+            with self.subTest(pipeline=pipeline), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / 'config.json').write_text(config, encoding='utf-8')
+                packed_expert_graph(root, stem, experts=experts)
+                model = {**self.model, 'path': str(root), 'pipeline': pipeline,
+                         'placement': {'mode': 'expert_offload', 'devices': ['GPU.1']}}
+                self.assertTrue(placement.info(model, self.config)['expert_offload_supported'])
+                plan, = placement.prepare(model, self.config)
+                props = pipeline_properties(None, plan)
+                scoped = props if pipeline == 'llm' else props['MODEL_PROPERTIES']['language_model']
+                self.assertEqual(scoped['OFFLOAD_RATIO'], '70')
+                self.assertEqual(scoped['NUM_STREAMS'], '1')
+                self.assertEqual(scoped['WEIGHTS_PATH'], str((root / (stem + '.bin')).resolve()))
+                self.assertEqual(placement.reservations(plan), {'GPU.1': 14, 'CPU': 1})
+                self.assertEqual('MODEL_PROPERTIES' in props, pipeline != 'llm')
+
+    def test_ir_only_moe_requires_a_complete_language_graph_and_excludes_dense_models(self):
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            model = {**self.model, 'id': 'publisher-moe-int8', 'path': str(root)}
+            xml, weights = root / 'openvino_model.xml', root / 'openvino_model.bin'
+            xml.write_text('<net><layers><layer type="MatMul"/></layers></net>', encoding='utf-8')
+            weights.write_bytes(b'fixture')
+            (root / 'config.json').write_text('{"vision_config":{"num_experts":8}}', encoding='utf-8')
+            self.assertFalse(placement.expert_export(model))
+            # Expert metadata and a single weight bank are not evidence of
+            # three offloadable projections, even if a model accepts the knob.
+            (root / 'config.json').write_text('{"num_local_experts": 8}', encoding='utf-8')
+            xml.write_text('<net><layers><layer id="0" type="Const" name="experts.up_proj"><data element_type="i8" shape="8,4,4" size="128" offset="0"/></layer></layers></net>', encoding='utf-8')
+            weights.write_bytes(bytes(128))
+            self.assertFalse(placement.expert_export(model))
+            (root / 'config.json').unlink()
+            packed_expert_graph(root)
+            self.assertTrue(placement.expert_export(model))
+            self.assertFalse(placement.expert_export({**model, 'pipeline': 'image'}))
+            weights.unlink()
+            self.assertFalse(placement.expert_export(model))
+
+    def test_missing_required_ngram_companion_is_not_eligible(self):
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as directory:
+            model = self.expert_model_fixture(directory)
+            for extension in ('bin', 'xml'):
+                (Path(directory) / f'openvino_ngram_embeddings_model.{extension}').unlink()
+                self.assertFalse(placement.expert_export(model))
+
+    def test_offload_rejects_truncated_ngram_weights(self):
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as directory:
+            model = self.expert_model_fixture(directory)
+            self.assertTrue(placement.expert_export(model))
+            (Path(directory) / 'openvino_ngram_embeddings_model.bin').write_bytes(b'0')
+            self.assertFalse(placement.expert_export(model))
+
+    def test_tiled_expert_requires_native_router_topology(self):
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            model = {**self.model, 'path': str(root)}
+            packed_expert_graph(root)
+            self.assertTrue(placement.expert_export(model))
+            graph = root / 'openvino_model.xml'
+            graph.write_text(graph.read_text(encoding='utf-8').replace('type="ScatterElementsUpdate"', 'type="Tanh"'),
+                             encoding='utf-8')
+            self.assertFalse(placement.expert_export(model))
+
+    def test_symmetric_fused_experts_can_only_feed_supported_expert_slots(self):
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            model = {**self.model, 'path': str(root)}
+            for shape, expected in ((True, True), ('numeric-symmetric-zeros', False),
+                                    ('shared-pair', True), ('shared-with-dense', False),
+                                    ('shared-pair-with-dense', False)):
+                with self.subTest(shape=shape):
+                    packed_expert_graph(root, fused=shape)
+                    self.assertEqual(placement.expert_export(model), expected)
+
+    def test_offload_requires_in_bounds_file_backed_weights_and_scales(self):
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            model = {**self.model, 'path': str(root)}
+            packed_expert_graph(root)
+            self.assertTrue(placement.expert_export(model))
+            # A late dense weight can be truncated even though all routed
+            # experts and their scales fit. Validate the whole file mapping.
+            graph = root / 'openvino_model.xml'
+            size = (root / 'openvino_model.bin').stat().st_size
+            tail = f'<layer id="tail" type="Const"><data shape="1" element_type="u8" offset="{size}" size="1"/></layer>'
+            graph.write_text(graph.read_text(encoding='utf-8').replace('</layers>', tail + '</layers>'), encoding='utf-8')
+            self.assertFalse(placement.expert_export(model))
 
     def test_expert_offload_refuses_incompatible_settings_and_runtime(self):
         with tempfile.TemporaryDirectory() as directory:

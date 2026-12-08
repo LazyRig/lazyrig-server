@@ -63,7 +63,7 @@ function placementCaption(value){return value.devices.length?({auto:'Auto',singl
 function placementProblem(m,value,mtp=m.mtp?.enabled){
   if(!value.devices.length)return 'Select at least one device.';
   if(value.mode==='expert_offload'){
-    if(!m.placement_info?.expert_offload_supported)return 'This mode requires a complete Qwen4 MoE export.';
+    if(!m.placement_info?.expert_offload_supported)return 'This mode requires a compatible OpenVINO MoE graph and its weight files.';
     if(mtp)return 'Turn off MTP before using Expert offload.';
     const gpu=placementDevices().find(d=>d.id===value.devices[0]);
     if(value.devices.length!==1||!gpu?.id.startsWith('GPU')||!['discrete','gpu'].includes(gpu.device_type)||gpu.detected===false)return 'Select one detected discrete GPU.';
@@ -958,7 +958,8 @@ function editModel(id,initialTab='general'){
         const value=modelDefaults[scope]?.[key];
         const control=state.runtime_controls.find(c=>c.key===key);
         const label=control?.options?.find(([v])=>String(v)===String(value))?.[1]??(typeof value==='boolean'?(value?'Enabled':'Disabled'):value);
-        const hint=value===undefined?'':('LazyRig default · '+label);
+        const hint=key==='cache_size'&&value===0?(control?.default_label||'Dynamic (runtime default)')
+          :value===undefined?'':('LazyRig default · '+label);
         if(input.tagName==='SELECT')input.options[0].text=hint||input.dataset.unpresetDefaultLabel;
         else {input.dataset.qwenDefault=hint;input.placeholder=hint||input.dataset.unpresetPlaceholder;}
       }

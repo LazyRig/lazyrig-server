@@ -12,6 +12,7 @@ import urllib.error
 import zipfile
 from pathlib import Path
 from unittest.mock import patch
+from support import ngram_expert_fixture, packed_expert_graph
 from support import DEFAULT
 from lazyrig.context import TokenizerService
 from lazyrig.conversion import conversion_task, select_profile, run_logged
@@ -116,12 +117,13 @@ class ImportTests(unittest.TestCase):
         source = self.root / name
         fixture_export(source)
         for suffix in ('xml', 'bin'):
-            (source / f'openvino_model.{suffix}').rename(source / f'openvino_language_model.{suffix}')
-        config = {'model_type': 'qwen4_moe', 'max_position_embeddings': declared_limit}
+            (source / f'openvino_model.{suffix}').unlink()
+        packed_expert_graph(source, 'openvino_language_model', experts=256)
+        config = {'model_type': 'qwen4_moe', 'num_experts': 256, 'max_position_embeddings': declared_limit}
         if nested:
             # Match the Intel INT4 export's outer and nested identifiers.
             config = {'model_type': 'qwen4_exp', 'text_config': {
-                'model_type': 'qwen4_moe_text', 'max_position_embeddings': declared_limit}}
+                'model_type': 'qwen4_moe_text', 'num_experts': 256, 'max_position_embeddings': declared_limit}}
         (source / 'config.json').write_text(json.dumps(config), encoding='utf-8')
         return source
 
@@ -139,15 +141,14 @@ class ImportTests(unittest.TestCase):
         if not any(d['id'] == 'CPU' for d in self.service.config['devices']):
             self.service.config['devices'].append({'id': 'CPU', 'name': 'Host CPU',
                 'device_type': 'cpu', 'budget_gib': 64, 'policy': 'budget'})
-        scheduler = {'cache_size': 3, 'enable_prefix_caching': True,
+        scheduler = {'cache_size': 0, 'enable_prefix_caching': True,
                      'max_num_batched_tokens': 2048, 'max_num_seqs': 1, 'dynamic_split_fuse': True}
         for quant, nested in (('int4', True), ('int8', False)):
             with self.subTest(quant=quant):
                 source = self.qwen4_export(f'fixture-qwen4-{quant}', nested=nested)
                 (source / 'openvino_config.json').write_text(json.dumps({'quantization_config': {
                     'quantization_configs': {'lm_model': {'bits': int(quant[-1])}}}}), encoding='utf-8')
-                for ext in ('xml', 'bin'):
-                    (source / f'openvino_ngram_embeddings_model.{ext}').write_bytes(b'fixture')
+                ngram_expert_fixture(source)
                 for device, context, output, budget in (
                         ('GPU.0', 32768, 16384, 28), ('GPU.1', 131072, 32768 if quant == 'int8' else 65536, 19.8),
                         ('GPU.2', 262144, 131072, 20)):
@@ -165,8 +166,7 @@ class ImportTests(unittest.TestCase):
                     self.assertEqual(model['generation']['max_tokens'], output)
                     self.assertEqual(model['memory_gib'], budget)
                     tuned = device == 'GPU.1'
-                    expected_scheduler = dict(scheduler, cache_size=2) if quant == 'int8' else scheduler
-                    self.assertEqual(model['scheduler_config'], expected_scheduler if tuned else {})
+                    self.assertEqual(model['scheduler_config'], scheduler if tuned else {})
                     self.assertEqual(model['plugin_config'], {'KV_CACHE_PRECISION': 'u8' if quant == 'int8' else 'u4'} if tuned else {})
                     if tuned:
                         self.assertFalse(model['mtp']['enabled'])
@@ -247,7 +247,7 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(saved['context_limit'], 131072)
         self.assertEqual(saved['generation'], {'max_tokens': 32768, 'temperature': .5})
         self.assertEqual(saved['plugin_config'], {'KV_CACHE_PRECISION': 'u8', 'INFERENCE_PRECISION_HINT': 'f16'})
-        self.assertEqual(saved['scheduler_config'], {'cache_size': 2, 'cache_interval_multiplier': 1024,
+        self.assertEqual(saved['scheduler_config'], {'cache_size': 0, 'cache_interval_multiplier': 1024,
                                                      'max_num_batched_tokens': 4096})
         with self.assertRaisesRegex(ValueError, 'Unknown Qwen4 settings default'):
             self.service.settings({'model': 'legacy-qwen4', 'reset_qwen4_defaults': ['plugin_config.invalid']})

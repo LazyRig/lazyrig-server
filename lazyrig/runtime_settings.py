@@ -40,7 +40,8 @@ def _field(scope, key, label, kind="integer", **extra):
 CONTROLS = [
     _field("plugin_config", "KV_CACHE_PRECISION", "KV-cache precision", "select", section="kv", options=PRECISIONS),
     _field("scheduler_config", "cache_size", "Initial attention cache (GiB)", section="kv", minimum=0,
-           help="A positive value sets the cache pool size in whole GiB. Hybrid models share it between KV and linear-attention state. Set 0 for on-demand allocation when no KV block count is set. Clearing the field restores the model default."),
+           default_label="Dynamic (runtime default)",
+           help="Dynamic is the default: the runtime grows the cache as needed. Use 0 for Dynamic or enter a fixed size in whole GiB. Hybrid models share this cache between KV and linear-attention state. Dynamic does not cap VRAM use."),
     _field("scheduler_config", "enable_prefix_caching", "Reuse cached prompt prefixes", "boolean", section="kv",
            help="LazyRig enables prefix reuse on paged-attention workers. Older GenAI builds pause reuse during MTP. An explicit Disabled choice is saved for this model."),
     _field("scheduler_config", "max_num_batched_tokens", "Tokens per scheduler step", section="kv", minimum=1,

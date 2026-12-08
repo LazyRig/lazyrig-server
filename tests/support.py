@@ -1,11 +1,13 @@
 """Deterministic workers for contract tests; never installed as a server mode."""
 from contextlib import ExitStack, contextmanager
 import json
+import math
 import os
 import re
 import subprocess
 import sys
 import time
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from lazyrig.context import TokenizerService as NativeTokenizer
 from lazyrig.service import Service as NativeService
@@ -216,3 +218,74 @@ class Service(NativeService):
     def discover(self, config=None):
         config = self.config if config is None else config
         return {'devices':config['devices'], 'available':True, 'note':'Contract test fixtures', 'openvino_version':'test'}
+
+
+def packed_expert_graph(root, stem='openvino_model', *, experts=8, ngram=False, fused=False):
+    net = ET.Element('net')
+    layers, edges = ET.SubElement(net, 'layers'), ET.SubElement(net, 'edges')
+    offset = 0
+
+    def layer(op, *parents, name=None, **data):
+        key = str(len(layers))
+        node = ET.SubElement(layers, 'layer', id=key, type=op, name=name or key)
+        if data:
+            ET.SubElement(node, 'data', {k: str(v) for k, v in data.items()})
+        for i, parent in enumerate(parents):
+            ET.SubElement(edges, 'edge', {'from-layer': parent, 'to-layer': key, 'to-port': str(i)})
+        return key
+
+    def const(shape, dtype, bits):
+        nonlocal offset
+        length = math.prod(shape) * bits // 8
+        key = layer('Const', element_type=dtype, shape=','.join(map(str, shape)), offset=offset, size=length)
+        offset += length
+        return key
+
+    def project(activation, channels, width):
+        weights = const((experts, channels, width), 'i8', 8)
+        scales = const((experts, channels, 1), 'f16', 16)
+        compressed = layer('Multiply', layer('Convert', weights), scales)
+        return layer('MatMul', activation, compressed, transpose_a='false', transpose_b='true')
+
+    source = layer('Parameter', name='input')
+    if ngram:
+        layer('Parameter', name='ngram_embeddings')
+    if fused:
+        empty = layer('Const', element_type='dynamic', shape='', offset=offset, size=0)
+        weights = []
+        gate_weight = None
+        for channels, width in ((4, 8), (4, 8), (8, 4)):
+            w = const((experts, channels, width), 'i8', 8)
+            scale = const((experts, channels, 1), 'f16', 16)
+            zero = const((1,), 'i8', 8) if fused == 'numeric-symmetric-zeros' else empty
+            weights.extend((w, scale, zero))
+            gate_weight = gate_weight or w
+        layer('MOECompressed', source, source, source, *weights,
+              expert_type='gemm3_swiglu', num_expert=experts, has_zp='false')
+        if fused == 'shared-with-dense':
+            layer('Result', gate_weight)
+        if fused in {'shared-pair', 'shared-pair-with-dense'}:
+            extra_up = const((experts, 4, 8), 'i8', 8)
+            second = [*weights]
+            second[3] = extra_up
+            layer('MOECompressed', source, source, source, *second,
+                  expert_type='gemm3_swiglu', num_expert=experts, has_zp='false')
+            if fused == 'shared-pair-with-dense':
+                layer('Result', extra_up)
+    else:
+        tiled = layer('Reshape', layer('Tile', source))
+        gate = layer('Swish', project(tiled, 4, 8))
+        up = project(tiled, 4, 8)
+        down = project(layer('Multiply', gate, up), 8, 4)
+        route = layer('Unsqueeze', layer('Reshape', layer('Transpose', layer('ScatterElementsUpdate', source))))
+        layer('ReduceSum', layer('Multiply', layer('Reshape', down), route))
+    (root / f'{stem}.xml').write_bytes(ET.tostring(net))
+    (root / f'{stem}.bin').write_bytes(bytes(offset))
+
+
+def ngram_expert_fixture(root):
+    stem = 'openvino_ngram_embeddings_model'
+    (root / f'{stem}.xml').write_text(
+        '<net><layers><layer id="0" type="Const"><data element_type="u8" shape="4" offset="0" size="4"/></layer></layers></net>',
+        encoding='utf-8')
+    (root / f'{stem}.bin').write_bytes(bytes(4))

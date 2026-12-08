@@ -495,7 +495,7 @@ class Service:
         int8_weights = report['weight_bits'] == 8
         model['plugin_config'] = {'KV_CACHE_PRECISION': 'u8' if int8_weights else 'u4'}
         model['scheduler_config'] = {
-            'cache_size': 2 if int8_weights else 3, 'enable_prefix_caching': True,
+            'cache_size': 0, 'enable_prefix_caching': True,
             'max_num_batched_tokens': 2048, 'max_num_seqs': 1, 'dynamic_split_fuse': True,
         }
         model['mtp'] = {'enabled': False}

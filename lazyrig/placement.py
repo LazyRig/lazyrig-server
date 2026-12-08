@@ -6,9 +6,10 @@ hard VRAM limit. Explicit assignments keep state and weight consumers together.
 """
 import copy
 import json
-from functools import lru_cache
 import math
 from pathlib import Path
+import xml.etree.ElementTree as ET
+from functools import lru_cache
 
 from .device_info import canonical_device
 from .mtp import devices as mtp_devices
@@ -20,29 +21,292 @@ _EXPERT_CONFLICTS = {'OFFLOAD_RATIO', 'WEIGHTS_PATH', 'NUM_STREAMS', 'PERFORMANC
 _GIB = 1024**3
 
 
+_ROUTED_EXPERT_COUNTS = {
+    'num_experts', 'num_local_experts', 'n_routed_experts',
+    'num_routed_experts', 'moe_num_experts', 'n_experts', 'expert_count',
+}
+_LANGUAGE_CONFIGS = ('text_config', 'language_config', 'language_model_config', 'llm_config', 'decoder_config')
+_WEIGHT_BITS = {'i4': 4, 'u4': 4, 'i8': 8, 'u8': 8, 'u3': 3}
+_TENSOR_BITS = {**_WEIGHT_BITS, 'f16': 16, 'bf16': 16, 'f32': 32}
+
+
+def _expert_counts(value):
+    values = value if isinstance(value, list) else [value]
+    return {n for n in values if type(n) is int and n > 1}
+
+
 @lru_cache(maxsize=128)
-def _qwen4_config(path, stamp, size):
+def _moe_config(path, stamp, size):
     try:
         if size > 1_000_000:
-            return False
+            return frozenset()
         with path.open('rb') as stream:
-            value = json.loads(stream.read(1_000_001))
-        return isinstance(value, dict) and value.get('model_type') == 'qwen4_moe'
+            stack = [json.loads(stream.read(1_000_001))]
+        counts = set()
+        while stack:
+            config = stack.pop()
+            if isinstance(config, dict):
+                for key in _ROUTED_EXPERT_COUNTS:
+                    counts.update(_expert_counts(config.get(key)))
+                stack.extend(config[key] for key in _LANGUAGE_CONFIGS if key in config)
+        return frozenset(counts)
     except (OSError, ValueError):
+        return frozenset()
+
+
+def _constant_ranges_fit(root, weights_size):
+    """Check all serialized constants without reading a model's weights."""
+    ranges = 0
+    for layer in root.iter('layer'):
+        if layer.get('type', '').lower() != 'const':
+            continue
+        data = layer.find('data')
+        if data is None or 'size' not in data.attrib or 'offset' not in data.attrib:
+            return False
+        start, length = int(data.attrib['offset']), int(data.attrib['size'])
+        if start < 0 or length < 0 or start + length > weights_size:
+            return False
+        ranges += length > 0
+    return ranges > 0
+
+
+@lru_cache(maxsize=128)
+def _companion_ir(path, stamp, size, weights_size):
+    if not 0 < size <= 64 * 1024**2:
         return False
+    try:
+        return _constant_ranges_fit(ET.parse(path).getroot(), weights_size)
+    except (OSError, ValueError, ET.ParseError):
+        return False
+
+
+@lru_cache(maxsize=128)
+def _moe_ir(path, stamp, size, weights_size, expert_counts):
+    """Recognize file-backed 3-GEMM expert graphs, not just expert metadata.
+
+    Match the routed gate/up/activation/down shape supported by the GPU plugin's
+    tiled or gathered expert fusion. This is eligibility, not a byte guarantee.
+    """
+    if size <= 0 or size > 64 * 1024**2:
+        return False, False
+    try:
+        root = ET.parse(path).getroot()
+        if not _constant_ranges_fit(root, weights_size):
+            return False, False
+        layers = {node.attrib['id']: node for node in root.findall('./layers/layer')}
+        ops = {key: node.get('type', '').lower() for key, node in layers.items()}
+        ngram = any(ops[key] == 'parameter' and (
+            node.get('name') == 'ngram_embeddings' or
+            any('ngram_embeddings' in port.get('names', '').split(',')
+                for port in node.findall('./output/port')))
+            for key, node in layers.items())
+        parents, children = {}, {}
+        for edge in root.findall('./edges/edge'):
+            a, b = edge.attrib['from-layer'], edge.attrib['to-layer']
+            parents.setdefault(b, {})[int(edge.attrib['to-port'])] = a
+            children.setdefault(a, []).append(b)
+
+        def args(key):
+            ports = parents.get(key, {})
+            return tuple(ports[p] for p in sorted(ports))
+
+        def first(key):
+            return next(iter(args(key)), None)
+
+        def unwrap(key, allowed):
+            for _ in range(5):
+                if ops.get(key) not in allowed:
+                    break
+                key = first(key)
+            return key
+
+        def tensor(key):
+            if ops.get(key) != 'const':
+                return None
+            data = layers[key].find('data')
+            if data is None or data.get('element_type') not in _TENSOR_BITS:
+                return None
+            start, length = int(data.attrib['offset']), int(data.attrib['size'])
+            shape = tuple(int(d) for d in data.get('shape', '').split(',') if d.strip())
+            dtype = data.attrib['element_type']
+            if (start < 0 or length <= 0 or start + length > weights_size or
+                    any(d <= 0 for d in shape) or (math.prod(shape) * _TENSOR_BITS[dtype] + 7) // 8 != length):
+                return None
+            return dtype, shape
+
+        def axes(weight, scale, zero=None):
+            blob = tensor(weight)
+            if not blob or blob[0] not in _WEIGHT_BITS or len(blob[1]) not in {3, 4}:
+                return None
+            e, out, *tail = blob[1]
+            if e <= 1 or (expert_counts and e not in expert_counts):
+                return None
+            if (out * math.prod(tail) * _WEIGHT_BITS[blob[0]]) % 8:
+                return None
+            for key in (scale,) if zero is None else (scale, zero):
+                value = tensor(unwrap(key, {'convert'}))
+                if not value or (math.prod(value[1]) != 1 and value[1][0] != e):
+                    return None
+            return e, out, math.prod(tail)
+
+        def fits(g, u, d):
+            return g and g == u and d == (g[0], g[2], g[1])
+
+        def projection(key):
+            ins = args(key)
+            if ops.get(key) not in {'matmul', 'gathermatmul'} or len(ins) < 2:
+                return None
+            if ops[key] == 'matmul':
+                data = layers[key].find('data')
+                if data is None or data.get('transpose_a') != 'false' or data.get('transpose_b') != 'true':
+                    return None
+            branch = unwrap(ins[1], {'convert', 'reshape'})
+            if ops.get(branch) != 'multiply' or len(args(branch)) != 2:
+                return None
+            value, scale = args(branch)
+            zp = None
+            if ops.get(value) == 'subtract' and len(args(value)) == 2:
+                value, zp = args(value)
+            return axes(unwrap(value, {'convert'}), scale, zp)
+
+        def fused_three_gemm(key):
+            if ops.get(key) != 'moecompressed':
+                return False
+            data = layers[key].find('data')
+            return data is not None and data.get('expert_type', '').lower() == 'gemm3_swiglu'
+
+        def empty_zero_point(key):
+            if ops.get(key) != 'const':
+                return False
+            data = layers[key].find('data')
+            return (data is not None and data.get('element_type') in {'dynamic', 'undefined'} and
+                    int(data.get('size', -1)) == 0)
+
+        def fused_group(start):
+            # One unsuitable layer can keep all layers sharing its routed
+            # weights resident. Check the whole connected group, once.
+            active, visited = [start], set()
+            while active:
+                key = active.pop()
+                if key in visited:
+                    continue
+                visited.add(key)
+                if not fused_three_gemm(key):
+                    return False
+                data, ins = layers[key].find('data'), args(key)
+                has_zp = data.get('has_zp', '').lower()
+                asymmetric = has_zp in {'true', '1'}
+                if (len(ins) < 12 or has_zp not in {'true', '1', 'false', '0'} or
+                        (not asymmetric and not all(empty_zero_point(ins[i]) for i in (5, 8, 11)))):
+                    return False
+                g, u, d = (axes(ins[i], ins[i + 1], ins[i + 2] if asymmetric else None)
+                           for i in (3, 6, 9))
+                if not fits(g, u, d) or g[0] != int(data.get('num_expert', 0)):
+                    return False
+                for weight in (ins[i] for i in (3, 6, 9)):
+                    for consumer in children.get(weight, ()):
+                        ports = args(consumer)
+                        if (not fused_three_gemm(consumer) or
+                                any(i not in (3, 6, 9) for i, parent in enumerate(ports) if parent == weight)):
+                            return False
+                        if consumer not in visited:
+                            active.append(consumer)
+            return True
+
+        def router_branch(key):
+            key = first(key) if ops.get(key) == 'unsqueeze' else key
+            if ops.get(key) != 'reshape':
+                return False
+            transposed = first(key)
+            return ops.get(transposed) == 'transpose' and ops.get(first(transposed)) == 'scatterelementsupdate'
+
+        # A known three-matmul routed SwiGLU (or GEGLU) pattern. The paths from
+        # the two up projections must meet at the gate and feed the down GEMM.
+        for key, op in ops.items():
+            if fused_three_gemm(key) and fused_group(key):
+                return True, ngram
+            if op not in {'swish', 'gelu'}:
+                continue
+            gate = first(key)
+            g = projection(gate)
+            if not g:
+                continue
+            for join in children.get(key, ()):
+                if ops.get(join) != 'multiply' or len(args(join)) != 2:
+                    continue
+                up = next((p for p in args(join) if p != key), None)
+                if first(up) != first(gate):
+                    continue
+                u = projection(up)
+                if g != u or ops[up] != ops[gate]:
+                    continue
+                for down in children.get(join, ()):
+                    if ops.get(down) != ops[gate] or first(down) != join:
+                        continue
+                    if not fits(g, u, projection(down)):
+                        continue
+                    if ops[gate] == 'gathermatmul':
+                        if len(args(gate)) == 3 and args(gate)[2:] == args(up)[2:] == args(down)[2:]:
+                            return True, ngram
+                    else:
+                        x = first(gate)
+                        # Tiled experts replicate the same activation across
+                        # the expert axis and reduce the weighted outputs.
+                        tile = first(x)
+                        if (ops.get(x) != 'reshape' or ops.get(tile) != 'tile' or
+                                len(children.get(x, ())) != 2 or
+                                any(len(children.get(part, ())) != 1 for part in (tile, gate, key, up, join, down))):
+                            continue
+                        for reshape in children.get(down, ()):
+                            if ops.get(reshape) != 'reshape' or len(children.get(reshape, ())) != 1:
+                                continue
+                            for route in children.get(reshape, ()):
+                                if ops.get(route) != 'multiply' or len(args(route)) != 2:
+                                    continue
+                                routing = next((p for p in args(route) if p != reshape), None)
+                                if (router_branch(routing) and
+                                        any(ops.get(y) == 'reducesum' for y in children.get(route, ()))):
+                                    return True, ngram
+        return False, ngram
+    except (OSError, ValueError, KeyError, ET.ParseError):
+        return False, False
+
+
+def _expert_files(model):
+    """Return the usable language IR, weights and any host n-gram companion."""
+    pipeline = model.get('pipeline')
+    if pipeline not in {'llm', 'vlm', 'vlm-text'} or not model.get('path'):
+        return None
+    root = Path(model['path'])
+    stem = 'openvino_model' if pipeline == 'llm' else 'openvino_language_model'
+    graph, weights = root / (stem + '.xml'), root / (stem + '.bin')
+    ngram_graph = root / 'openvino_ngram_embeddings_model.xml'
+    ngram = root / 'openvino_ngram_embeddings_model.bin'
+    if not graph.is_file() or not weights.is_file():
+        return None
+    config_path = root / 'config.json'
+    counts = frozenset()
+    if config_path.is_file():
+        stat = config_path.stat()
+        counts = _moe_config(config_path, stat.st_mtime_ns, stat.st_size)
+    stat = graph.stat()
+    feasible, needs_ngram = _moe_ir(graph, stat.st_mtime_ns, stat.st_size, weights.stat().st_size, counts)
+    if not feasible:
+        return None
+    if needs_ngram or (pipeline != 'llm' and (ngram_graph.exists() or ngram.exists())):
+        if not all(p.is_file() and p.stat().st_size > 0 for p in (ngram_graph, ngram)):
+            return None
+        stat = ngram_graph.stat()
+        if not _companion_ir(ngram_graph, stat.st_mtime_ns, stat.st_size, ngram.stat().st_size):
+            return None
+        return graph, weights, ngram
+    return graph, weights, None
 
 
 def expert_export(model):
-    if model.get('pipeline') not in {'vlm', 'vlm-text'} or not model.get('path'):
-        return False
-    root = Path(model['path'])
-    config_path = root / 'config.json'
+    """Screen offload candidates by graph capabilities, independent of publisher."""
     try:
-        stat = config_path.stat()
-        if not _qwen4_config(config_path, stat.st_mtime_ns, stat.st_size):
-            return False
-        return all((root / ('openvino_' + graph + '.' + ext)).is_file()
-                   for graph in ('language_model', 'ngram_embeddings_model') for ext in ('bin', 'xml'))
+        return _expert_files(model) is not None
     except OSError:
         return False
 
@@ -71,7 +335,7 @@ def devices(model):
     selected = set(model.get('_placement', {}).get('devices') or
                    model.get('placement', {}).get('devices') or [model['device']])
     if model.get('placement', {}).get('mode') == EXPERT_MODE:
-        selected.add('CPU')  # host RAM and n-gram lookup, not HETERO execution
+        selected.add('CPU')  # mapped host weights; not HETERO execution
     return selected
 
 
@@ -134,7 +398,7 @@ def validate_placement(model, config):
                 'CPU' not in hardware):
             raise ValueError('Expert offload requires one discrete GPU and host CPU memory')
         if not expert_export(model):
-            raise ValueError('Expert offload currently requires a complete Qwen4 MoE OpenVINO VLM export')
+            raise ValueError('Expert offload requires compatible packed MoE experts and all OpenVINO language weight files')
         if p.get('allow_fallback') or p.get('shared_memory', 'budget') != 'budget' or p.get('shares'):
             raise ValueError('Expert offload cannot be combined with fallback, shared-memory overrides or device shares')
         if model.get('mtp', {}).get('enabled') or model.get('scheduler_config', {}).get('use_sparse_attention'):
@@ -275,11 +539,13 @@ def prepare(model, config):
     if p['mode'] == EXPERT_MODE:
         if hardware['CPU'].get('detected') is False:
             raise ValueError('Expert offload requires detected host memory')
-        root = Path(model['path']).resolve()
-        weights = root / 'openvino_language_model.bin'
+        files = _expert_files(model)
+        if not files:
+            raise ValueError('The expert offload model files are no longer available')
+        _, weights, ngram_weights = files
         percent = p['expert_offload_percent']
         language = weights.stat().st_size / _GIB
-        ngram = (root / 'openvino_ngram_embeddings_model.bin').stat().st_size / _GIB
+        ngram = ngram_weights.stat().st_size / _GIB if ngram_weights else 0
         # A lower bound only: the GPU keeps dense weights, metadata, an expert
         # cache and runtime buffers in addition to the non-offloaded experts.
         gpu_budget = min(hardware[primary]['budget_gib'],
@@ -294,10 +560,14 @@ def prepare(model, config):
         host_reservation = math.ceil(language + ngram)
         if host_reservation > hardware['CPU']['budget_gib']:
             raise ValueError(f'Expert offload requires a host planning budget of at least {host_reservation} GiB for these weight files')
-        props = {'MODEL_PROPERTIES': {'language_model': {
-            'OFFLOAD_RATIO': str(percent), 'WEIGHTS_PATH': str(weights), 'NUM_STREAMS': '1'}}}
+        values = {'OFFLOAD_RATIO': str(percent), 'WEIGHTS_PATH': str(weights.resolve()), 'NUM_STREAMS': '1'}
+        # LLMPipeline passes plugin properties directly. VLMPipeline has
+        # several components; only its language model owns the routed experts.
+        props = values if model['pipeline'] == 'llm' else {'MODEL_PROPERTIES': {'language_model': values}}
+        host_note = ('Host memory is reserved for mapped weights and n-gram lookup.' if ngram_weights else
+                     'Host memory is reserved for mapped weights.')
         result = _plan(model, config, [primary], f'Expert offload ({percent}%)', props,
-                       ['Experts run on the GPU; CPU is reserved for host weights and n-gram lookup.',
+                       ['Experts run on the GPU. ' + host_note,
                         'Reservations are planning figures, not measured GPU or RAM usage.'])
         result['_placement']['devices'].append('CPU')
         result['_placement']['reservations'].update({primary: gpu_reservation, 'CPU': host_reservation})

@@ -2,6 +2,9 @@
 
 ## v0.42.1
 
+- Build 20261208.23 makes Expert offload selectable for compatible OpenVINO MoE exports regardless of publisher or model family, including text-only exports. OpenVINO still checks GPU runtime support on load.
+- Use OpenVINO’s Dynamic cache allocation by default on paged text and vision models. Existing fixed cache overrides are preserved; Qwen4 KV precision and prefix reuse are unchanged.
+
 - Build `20261207.20` fits the DASHBOARD subtitle without changing the original LazyRig wordmark or logo layout.
 
 - Build `20261207.17` uses a successful OpenVINO cache retry to plan later MCP rounds in the same user turn. Under cache pressure, a complete tool result can be excerpted for the model while its full receipt stays in Chat history.

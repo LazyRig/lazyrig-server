@@ -10,7 +10,7 @@ import threading
 
 from playwright.sync_api import expect, sync_playwright
 from lazyrig.server import handler
-from support import DEFAULT, Service
+from support import DEFAULT, Service, ngram_expert_fixture, packed_expert_graph
 from test_server_contract import fixture_export
 
 
@@ -20,8 +20,9 @@ def main():
         export = root / 'legacy-export'
         fixture_export(export)
         for ext in ('xml', 'bin'):
-            (export / f'openvino_model.{ext}').rename(export / f'openvino_language_model.{ext}')
-            (export / f'openvino_ngram_embeddings_model.{ext}').write_bytes(b'fixture')
+            (export / f'openvino_model.{ext}').unlink()
+        packed_expert_graph(export, 'openvino_language_model', ngram=True)
+        ngram_expert_fixture(export)
         (export / 'config.json').write_text(json.dumps({'model_type': 'qwen4_moe',
             'text_config': {'model_type': 'qwen4_moe_text', 'max_position_embeddings': 1048576}}), encoding='utf-8')
         (export / 'openvino_config.json').write_text('{"quantization_config":{"bits":8}}', encoding='utf-8')
@@ -68,7 +69,10 @@ def main():
                         expect(batch).to_have_attribute('placeholder','LazyRig default · 2048')
                         form.locator('[data-reset-field="runtime_KV_CACHE_PRECISION"]').click()
                         expect(form.locator('[data-reset-field="runtime_cache_size"]')).to_have_count(0)
-                        form.locator('[name="runtime_cache_size"]').fill('')
+                        cache = form.locator('[name="runtime_cache_size"]')
+                        expect(cache).to_have_value('5')
+                        expect(cache).to_have_attribute('placeholder','Dynamic (runtime default)')
+                        cache.fill('')
                         with page.expect_response(lambda r:r.url.endswith('/api/settings') and r.request.method=='POST') as save:
                             form.locator('[type="submit"]').click()
                         assert save.value.ok,save.value.text()
@@ -77,7 +81,7 @@ def main():
                         assert model['generation']['temperature']==.5
                         assert model['idle_timeout_seconds']==0
                         assert model['plugin_config']=={'KV_CACHE_PRECISION':'u8','INFERENCE_PRECISION_HINT':'f16'}
-                        assert model['scheduler_config']=={'cache_size':2,'cache_interval_multiplier':1024,'max_num_batched_tokens':4096,'enable_prefix_caching':False}
+                        assert model['scheduler_config']=={'cache_size':0,'cache_interval_multiplier':1024,'max_num_batched_tokens':4096,'enable_prefix_caching':False}
                     else:
                         expect(context).to_have_value('131072')
                         page.locator('[data-settings-tab="runtime"]').click()
@@ -91,7 +95,7 @@ def main():
                             form.locator('[type="submit"]').click()
                         assert save.value.ok,save.value.text()
                         model = service.model('older-custom-alias')
-                        assert model['scheduler_config']=={'cache_size':2,'max_num_batched_tokens':2048,
+                        assert model['scheduler_config']=={'cache_size':0,'max_num_batched_tokens':2048,
                             'max_num_seqs':1,'dynamic_split_fuse':True,'enable_prefix_caching':True}
                         assert model['placement']['expert_offload_percent']==60
                         page.locator('[data-edit="older-custom-alias"]').first.click()
