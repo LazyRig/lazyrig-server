@@ -58,6 +58,14 @@ def fixture_worker(mode, model, timeout, cancel):
         return worker.ProcessWorker('fixture', model, timeout, cancel)
 
 
+def assert_cache_advice(case, text):
+    for part in ('524,288', 'moving more K/V banks to RAM', 'if the machine has enough memory',
+                 '18 recurrent rows', 'No settings were changed'):
+        case.assertIn(part, text)
+    for outdated in ('4 of 10', 'instead of 3', 'Native error:'):
+        case.assertNotIn(outdated, text)
+
+
 class DiagnosticHTTPTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -100,12 +108,7 @@ class DiagnosticHTTPTests(unittest.TestCase):
 
     def assert_friendly(self, row):
         self.assertEqual(row['error_code'], CACHE_CODE)
-        for part in ('524,288', 'moving more K/V banks to RAM', 'if the machine has enough memory',
-                     '18 recurrent rows', 'No settings were changed'):
-            self.assertIn(part, row['error'])
-        self.assertNotIn('4 of 10', row['error'])
-        self.assertNotIn('instead of 3', row['error'])
-        self.assertNotIn('Native error:', row['error'])
+        assert_cache_advice(self, row['error'])
         self.assertEqual(row['cache_settings']['kv_ram_offload_banks'], 3)
         self.assertEqual(row['placement_attempts'][0]['reason_code'], CACHE_CODE)
 

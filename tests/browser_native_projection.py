@@ -6,7 +6,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from playwright.sync_api import expect, sync_playwright
-from test_native_projection import BUILD_ROOT, CACHE_CODE, DiagnosticHTTPTests
+from test_native_projection import BUILD_ROOT, CACHE_CODE, DiagnosticHTTPTests, assert_cache_advice
 from browser_mcp_timeout import saved_thread, seed_thread
 
 
@@ -38,7 +38,7 @@ def main():
                 assert report['error_code'] == CACHE_CODE
                 assert report['attempts'][0]['reason_code'] == CACHE_CODE
                 assert report['cache_settings']['kv_ram_offload_banks'] == 3
-                assert '4 of 10' in report['error'] and 'No settings were changed' in report['error']
+                assert_cache_advice(case, report['error'])
                 assert BUILD_ROOT not in json.dumps(report).replace('\\\\', '\\')
                 assert 'worker_diagnostics' not in json.dumps(report) and 'prompt' not in report
                 print(json.dumps({'historical': historical, 'dashboard': 'passed', 'clipboard': 'passed',
@@ -68,7 +68,8 @@ def main():
             with page.expect_download() as download:
                 page.locator('[data-result="' + jid + '"]').click()
             result = json.loads(download.value.path().read_text())
-            assert result['error_code'] == CACHE_CODE and '4 of 10' in result['error']
+            assert result['error_code'] == CACHE_CODE
+            assert_cache_advice(case, result['error'])
             assert BUILD_ROOT not in result['error'] and BUILD_ROOT not in result['steps'][0]['error']
             assert 'K/V offload restore' in result['steps'][1]['error']
             assert '6 GiB' in result['steps'][2]['error']
