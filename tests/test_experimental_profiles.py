@@ -2,6 +2,7 @@
 import copy
 import json
 import math
+import os
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -258,21 +259,31 @@ class DenseVisionTests(unittest.TestCase):
 
     def test_missing_or_changed_interface_is_not_a_fallback(self):
         m = self.model
+
+        def write_revision(path, contents):
+            # Rapid same-size rewrites can share a Windows file timestamp.
+            # Give each intentional revision a distinct observed identity.
+            previous = path.stat()
+            changed_ns = previous.st_mtime_ns - 2_000_000_000
+            path.write_text(contents, encoding='utf-8')
+            os.utime(path, ns=(previous.st_atime_ns, changed_ns))
+            self.assertNotEqual(path.stat().st_mtime_ns, previous.st_mtime_ns)
+
         for stem, old, new in (('language', '<dim>4</dim>', '<dim>3</dim>'),
                                ('vision_embeddings_merger', '<dim>512</dim>', '<dim>256</dim>'),
                                ('vision_embeddings_pos', 'I64', 'I32')):
             xml = self.path / f'openvino_{stem}_model.xml'
             saved = xml.read_text()
             self.assertIn(old, saved)
-            xml.write_text(saved.replace(old, new))
+            write_revision(xml, saved.replace(old, new))
             hint = kv._observe_layout(self.path)
             self.assertFalse(kv.dense_vision(self.path, hint))
             self.assertFalse(kv.supports_images(m))
-            xml.write_text(saved)
+            write_revision(xml, saved)
         meta = self.path / 'processor_config.json'
-        meta.write_text(json.dumps({'image_processor': {**self.spec, 'merge_size': 1}}))
+        write_revision(meta, json.dumps({'image_processor': {**self.spec, 'merge_size': 1}}))
         self.assertFalse(kv.dense_vision(self.path, self.hint))
-        meta.write_text(json.dumps({'image_processor': self.spec}))
+        write_revision(meta, json.dumps({'image_processor': self.spec}))
         self.assertFalse(kv.supports_images(m))  # Authentication must be renewed after a change.
         kv._check_generic_model(self.path, self.hint, verify_hashes=True)
         self.assertTrue(kv.supports_images(m))
