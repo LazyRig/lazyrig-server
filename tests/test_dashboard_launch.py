@@ -14,14 +14,14 @@ from support import fixture_python
 # A browser launch must be able to fetch the dashboard immediately. Making
 # that request synchronously also catches openers that block the serving loop.
 RECORD_BROWSER = '''
-import json, os, sys, urllib.request, webbrowser
+import json, os, re, sys, urllib.request, webbrowser
 from pathlib import Path
 record = Path(sys.argv.pop(1))
 record.with_suffix('.pid').write_text(str(os.getpid()))
 def open_browser(url, *args, **kwargs):
     record.with_suffix('.attempt').touch()
     with urllib.request.urlopen(url, timeout=5) as response:
-        is_dashboard = b'<title>LazyRig Server</title>' in response.read()
+        is_dashboard = re.search(rb'<title>LazyRig Server(?: v[0-9]+(?:[.][0-9]+)*)?</title>', response.read()) is not None
     with record.open('a', encoding='utf-8') as output:
         output.write(json.dumps([url, is_dashboard]) + '\\n')
     return True

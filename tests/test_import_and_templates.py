@@ -174,7 +174,7 @@ class ImportTests(unittest.TestCase):
                     for display in ('INT4', 'INT4M', 'INT4XL', 'My model'):
                         preset = self.service._stock_context_preset({**model, 'name': display})
                         if tuned and quant == 'int4':
-                            self.assertEqual(preset['label'], '128K (default)')
+                            self.assertEqual(preset['label'], '128K context (default)')
                             self.assertEqual(preset['settings'], report['settings_defaults'])
                             self.assertEqual(preset['settings']['generation'], {'max_tokens': 65536})
                             self.assertNotIn('template_context', preset['settings'])

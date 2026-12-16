@@ -8,7 +8,7 @@ from lazyrig import model_presets as presets, long_context_dev as kv, placement,
 from lazyrig.model_activity import model_inventory
 from lazyrig.worker import ProcessWorker, Cancelled
 from support import Service
-from browser_model_presets import config
+from model_presets_fixture import config
 from contextlib import ExitStack
 
 
