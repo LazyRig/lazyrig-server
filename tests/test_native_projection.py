@@ -100,8 +100,11 @@ class DiagnosticHTTPTests(unittest.TestCase):
 
     def assert_friendly(self, row):
         self.assertEqual(row['error_code'], CACHE_CODE)
-        for part in ('524,288', '4 of 10', 'instead of 3', '18 recurrent rows', 'No settings were changed'):
+        for part in ('524,288', 'moving more K/V banks to RAM', 'if the machine has enough memory',
+                     '18 recurrent rows', 'No settings were changed'):
             self.assertIn(part, row['error'])
+        self.assertNotIn('4 of 10', row['error'])
+        self.assertNotIn('instead of 3', row['error'])
         self.assertNotIn('Native error:', row['error'])
         self.assertEqual(row['cache_settings']['kv_ram_offload_banks'], 3)
         self.assertEqual(row['placement_attempts'][0]['reason_code'], CACHE_CODE)
