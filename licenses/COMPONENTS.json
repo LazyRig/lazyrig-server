@@ -1,6 +1,5 @@
 {
-  "build": "20261215.9",
-  "native_build": "20261215.1",
+  "build": "20261216.1",
   "components": {
     "app": {
       "origin": "LazyRig contributors, v0.43, build 20261215.9",
@@ -238,6 +237,7 @@
     }
   },
   "coverage": "Server = shared. Source = shared + source_only. Every file is assigned by exact path, including the generated digest manifest. A native component list includes linked, incorporated and associated build inputs conservatively. It does not imply every optional upstream routine executes.",
+  "native_build": "20261216.1",
   "review": "Source references for dependency snapshots follow the respective pinned CMake files. Retained source hashes are in NATIVE-SOURCES.json. No independent publisher signature is claimed. Separately installed packages require a new inventory if redistributed.",
   "schema": 1,
   "shared": {

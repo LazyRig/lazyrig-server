@@ -19,7 +19,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 STORE = ROOT / '.runtime' / 'paired'
 SEED = ROOT / 'runtime-packs' / 'seed'
-SEED_ID = 'b8255af99ffeb388c1f8227c277371591878bcbd84585c29911ee737af0f5da6'
+SEED_ID = '97b84ceef6c8f4344410ae43a6535d06526ffed38f312eb21bb8dc280aa6b2cd'
 PROFILE = '512k'
 ABI = 'lazyrig-d11-win-cp313-v1'
 REPLACE = ('openvino_genai.dll', 'openvino_intel_gpu_plugin.dll')

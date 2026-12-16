@@ -47,9 +47,9 @@ PINNED_ASSETS = {
     'NOTICE':
         '07a6b6acbc14818bb38c27d6ac69f16d2b70b52cb7d6983608952c471ab2401c',
     'licenses/COMPONENTS.json':
-        '6797a2414fffb0419f80b3eddbede1c9fda3e20df5416e5b06fd17ab96a80c17',
+        '87ddd640aa08b99b3a6bfff46be63a3eabd80f5bcc2381921c94f33b48d4ee37',
     'licenses/NATIVE-SOURCES.json':
-        'a14e5852d5c22bad53aefde5981cd9d07e5db060d0499348965cbed81e8db147',
+        'fa876a076b23cc9de1eb0ab9807546409ae79a5def11bed19152137c300b6a07',
     'licenses/native/OpenCL/cl_headers/LICENSE':
         '3ddf9be5c28fe27dad143a5dc76eea25222ad1dd68934a047064e56ed2fa40c5',
     'licenses/native/OpenVINO/cm-sort-MIT.txt':
@@ -109,9 +109,9 @@ PINNED_ASSETS = {
     'licenses/vendors/openvino_tokenizers-2027.0.0.0.dev20261211.dist-info/third-party-programs.txt':
         '2ff6b0591db27bd4fe22dc00312309f1eaae7fc79a8c3a84fbc2c1522cf9f8a4',
     'runtime-packs/seed/manifest.json':
-        'b8255af99ffeb388c1f8227c277371591878bcbd84585c29911ee737af0f5da6',
+        '97b84ceef6c8f4344410ae43a6535d06526ffed38f312eb21bb8dc280aa6b2cd',
     'runtime-packs/seed/openvino_genai.dll':
-        '1bd8134c380e842e2ad1e47fbac210cc97f18c11cd4c76d857ee75fa89c9fd2e',
+        'fc5bf689bd192dfa556f5f529863b7eb5a217c54726a007c25f51820154e52ae',
     'runtime-packs/seed/openvino_intel_gpu_plugin.dll':
         '384a109c3b85f4d16b9f1e87f48ee279af956890af9ff6c4cf25d5b5bf5e64ea',
 }

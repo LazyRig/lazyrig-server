@@ -1,5 +1,7 @@
 ## v0.43
 
+- Corrected the experimental K/V offload path: the 512K preset is unchanged, but is no longer a hard prompt cap. The model context and runtime memory checks still apply.
+
 - Added the [distribution inventory](docs/DISTRIBUTION.md), complete source-matched dependency notices and explicit attribution in the two rebuilt Windows components. The optional worker uses a separate library identity. Stock installations and saved model settings stay unchanged.
 
 - Save, replace and delete named server-side presets for text and image models. A preset is scoped to a registration. Selecting it fills the form. Saving the model applies the changes.

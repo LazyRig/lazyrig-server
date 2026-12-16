@@ -1012,8 +1012,7 @@ function bindExperimental(form,id,lc,on) {
   const contextHelp=document.createElement('p');
   contextHelp.className='fine d10-context-note';
   contextHelp.id='d10-context-note';
-  contextHelp.textContent='Model context limit: '+max.toLocaleString()+' tokens.'+(dense?'':' With K/V offload, the prompt is limited to '+
-    lc.max_expanded_prompt.toLocaleString()+' tokens including vision.')+' Saving does not reserve memory.';
+  contextHelp.textContent='Model context limit: '+max.toLocaleString()+' tokens. Input (including images) and output share your configured context. Saving does not reserve memory. Larger configurations may not fit.';
   fields.context_limit.closest('label').after(contextHelp);
   fields.context_limit.setAttribute('aria-describedby',contextHelp.id);
   fields.context_limit.closest('label').dataset.help=contextHelp.textContent;

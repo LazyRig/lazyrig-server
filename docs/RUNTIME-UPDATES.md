@@ -45,7 +45,7 @@ After initial setup, an offline first switch can use `.runtime/pair-wheelhouse`.
 | openvino_genai-2027.0.0.0.dev20261211-3015-cp313-cp313-win_amd64.whl | f5db9a3c52f3108a16d55c2876670093673c73ffa30829fe3cc834312470566e |
 | openvino_tokenizers-2027.0.0.0.dev20261211-py3-none-win_amd64.whl | 5f06e3780b2268bf35879fe9d86b8d4aec282ebd15c269e397b9f14fdd92416f |
 
-The bundled manifest SHA-256 is `b8255af99ffeb388c1f8227c277371591878bcbd84585c29911ee737af0f5da6`. Compare the ZIP digest with the release receipt before first use. No test keys, online publisher or automatic background updates are enabled.
+The bundled manifest SHA-256 is `97b84ceef6c8f4344410ae43a6535d06526ffed38f312eb21bb8dc280aa6b2cd`. Compare the ZIP digest with the release receipt before first use. No test keys, online publisher or automatic background updates are enabled.
 
 ## Console equivalents
 

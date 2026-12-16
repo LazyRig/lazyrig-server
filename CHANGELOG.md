@@ -2,6 +2,8 @@
 
 ## v0.43
 
+- Corrected the experimental K/V offload path: the 512K preset is unchanged, but is no longer a hard prompt cap. The model context and runtime memory checks still apply.
+
 ### Added
 - Experimental K/V offload for compatible model layouts and physical Intel GPUs. The worker checks the compiled cache layout and selected device before allocating banks in RAM. The official runtime can be updated independently; an unverified build is not automatically blocked, and an incompatible load does not silently fall back to stock.
 - Per-model presets that save settings across General through Advanced. Users can delete their own presets; built-ins are protected. Changing an individual setting does not apply another preset.

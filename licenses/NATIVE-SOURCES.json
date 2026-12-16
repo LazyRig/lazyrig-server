@@ -1,5 +1,5 @@
 {
-  "app_build": "20261215.1",
+  "app_build": "20261216.1",
   "dependencies": {
     "genai_modules_off": [
       "GGUF",
@@ -110,7 +110,28 @@
       ],
       "additional_local_inputs": 6,
       "amd64": true,
-      "build_source_inventory_sha256": "cc0a863287fbb00555ea299f2adfe80d92cb1eb8fe1367bfe06f3a83cda14bb2",
+      "build_source_inventory_sha256": "ab00c39d0888e8e980e531d6f7ad38e3b619729673bad5dd23c0593edeb95579",
+      "correction": {
+        "base_kit_sha256": "4bc1e38604c050eef1d62a3a6f83ee15f784ea7d526fd125067bb75bb351be6c",
+        "genai_inventory_sha256": "ab00c39d0888e8e980e531d6f7ad38e3b619729673bad5dd23c0593edeb95579",
+        "overlay": {
+          "genai/src/cpp/src/continuous_batching/cache/cache_orchestrator.hpp": {
+            "after": "8b944c13a36acaf60982871081b6a1ada432c50233a68675abb012e70dae0ad5",
+            "before": "9de78f9035e7d4025baeda6214e15bdd763c4edbe2bfbd4b38d7a9cbecccc66f"
+          },
+          "genai/src/cpp/src/continuous_batching/cache/lr_adaptive_placement.hpp": {
+            "after": "461b306295a7920c1b6447185a90d037c26818611f879460dd85a36085b54557",
+            "before": "3fe82b333f1f77de0fba6af36f01b683305af383809cd64949fe9837bb34984d"
+          },
+          "genai/src/cpp/src/visual_language/qwen4_exp/classes.cpp": {
+            "after": "2f8af03b35f82ffb67da8381cff2063dc7ff18baa4b55a78f8eb91f4231386da",
+            "before": "d4ba22aa996e81d31aac5040ccd95984d6a92fdad3dfed737f071ac013307e40"
+          }
+        },
+        "qualification": "The identical three native changes passed a full 1M recall run in the test build. The release binary was rebuilt from a neutral path and its PE import/export surface matches the tested binary.",
+        "release_dll_sha256": "fc5bf689bd192dfa556f5f529863b7eb5a217c54726a007c25f51820154e52ae",
+        "tested_dll_sha256": "4450c5dc5f923bfbd0e1ede50e101fc1ffccd0c1e21f758e32acad7db37e6bec"
+      },
       "delay_imports": {},
       "dependency_inventory_sha256": {
         "minja": "20c66c63a3bdc5bd6e2793b9ffbb95ec7b6d94709edebdaa0e0e8cbe2f08f76d",
@@ -129,7 +150,7 @@
         "api-ms-win-crt-stdio-l1-1-0.dll": 16,
         "api-ms-win-crt-string-l1-1-0.dll": 10,
         "api-ms-win-crt-time-l1-1-0.dll": 3,
-        "kernel32.dll": 42,
+        "kernel32.dll": 43,
         "msvcp140.dll": 169,
         "openvino.dll": 1053,
         "vcruntime140.dll": 18,
@@ -149,11 +170,18 @@
         "comdlg32.lib",
         "advapi32.lib"
       ],
+      "local_correction_files": {
+        "src/cpp/src/continuous_batching/cache/lr_adaptive_placement.hpp": {
+          "after": "461b306295a7920c1b6447185a90d037c26818611f879460dd85a36085b54557",
+          "before": "3fe82b333f1f77de0fba6af36f01b683305af383809cd64949fe9837bb34984d"
+        }
+      },
       "modifications": "Modified by LazyRig. See NOTICE and the file version resource.",
-      "pe_surface_sha256": "ab62d985bf40cb808a51ebf77d3a4ed3c22343b396a95a6a10e423a43f8dca3f",
+      "pe_surface_hash_convention": "SHA-256 of sorted JSON export name-to-ordinal, import symbol lists and PE delay import directory size",
+      "pe_surface_sha256": "f1cb48dc045776f9dbfdf0f2d903d1de93f99d0d44a2d4c91cec4c478a6ccb2f",
       "project": "OpenVINO GenAI",
       "runtime_link": "MultiThreadedDLL",
-      "sha256": "1bd8134c380e842e2ad1e47fbac210cc97f18c11cd4c76d857ee75fa89c9fd2e",
+      "sha256": "fc5bf689bd192dfa556f5f529863b7eb5a217c54726a007c25f51820154e52ae",
       "upstream": "https://github.com/openvinotoolkit/openvino.genai/tree/b5dd304ac5b08c43e2ee59cad53e23b1712c4181",
       "upstream_archive_sha256": "6a4ac8117cadc9f992f603fb31ea9cf1e57d59cf699a4792aa4705af22300923",
       "upstream_changes": {
@@ -167,7 +195,7 @@
         },
         "src/cpp/src/continuous_batching/cache/cache_orchestrator.hpp": {
           "base_file_sha256": "b04943c2c701a03cbda4784aae2e957286c91725a162c7ccd2926efd675a8e13",
-          "build_input_sha256": "9de78f9035e7d4025baeda6214e15bdd763c4edbe2bfbd4b38d7a9cbecccc66f"
+          "build_input_sha256": "8b944c13a36acaf60982871081b6a1ada432c50233a68675abb012e70dae0ad5"
         },
         "src/cpp/src/continuous_batching/cache/kv_cache_manager.hpp": {
           "base_file_sha256": "477cee67b1e927a7d048a924287db09395cf8865fc0167526ad3e2e549569894",
@@ -223,7 +251,7 @@
         },
         "src/cpp/src/visual_language/qwen4_exp/classes.cpp": {
           "base_file_sha256": "7ceced6df18477b99183276f920b95482d54726268b36c8af2baf0011063a186",
-          "build_input_sha256": "d4ba22aa996e81d31aac5040ccd95984d6a92fdad3dfed737f071ac013307e40"
+          "build_input_sha256": "2f8af03b35f82ffb67da8381cff2063dc7ff18baa4b55a78f8eb91f4231386da"
         }
       }
     },

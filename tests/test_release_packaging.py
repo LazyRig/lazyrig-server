@@ -152,7 +152,7 @@ class SplitArchiveTests(unittest.TestCase):
                     self.assertNotRegex(payload.decode(), r'!\[[^\]]*\]\([^)]+\)|(?i:<img)\b', name)
             for guide in ('README.md', 'docs/DISTRIBUTION.md', 'THIRD_PARTY_NOTICES.md'):
                 self.assertIn(b'LazyRig_Native_Source_v0.43.zip', archive[guide], guide)
-            self.assertIn(b'4bc1e38604c050eef1d62a3a6f83ee15f784ea7d526fd125067bb75bb351be6c', archive['docs/DISTRIBUTION.md'])
+            self.assertIn(b'43c8a220359e777b3bf2888a7478da81eee69c38cf01017019d4fe39921bdeda', archive['docs/DISTRIBUTION.md'])
         self.assertFalse(any(name.startswith(('maintainer/', 'tests/', '.github/')) for name in files))
         for name in ('CONTRIBUTING.md', 'CREATOR-START-HERE.md', 'requirements-dev.txt',
                      'tools/build_release.py', 'docs/VALIDATION.md', 'docs/PUBLISHING.md'):
@@ -251,7 +251,7 @@ class SplitArchiveTests(unittest.TestCase):
             groups = json.loads(files['licenses/COMPONENTS.json'])
             source = json.loads(files['licenses/NATIVE-SOURCES.json'])
             self.assertEqual(groups['build'], __build__)
-            self.assertEqual(groups['native_build'], '20261215.1')
+            self.assertEqual(groups['native_build'], __build__)
             self.assertEqual(source['app_build'], groups['native_build'])
             self.assertFalse(groups['shared'].keys() & groups['source_only'].keys())
             names = set(groups['shared'])

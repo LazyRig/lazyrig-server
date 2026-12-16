@@ -26,7 +26,7 @@ The native input record is part of the runtime identity. Its source-scope
 statement describes the original application ZIPs when the libraries were
 qualified. The companion kit distributes the native changes separately.
 For this distribution the kit's SHA-256 is
-`4bc1e38604c050eef1d62a3a6f83ee15f784ea7d526fd125067bb75bb351be6c`.
+`43c8a220359e777b3bf2888a7478da81eee69c38cf01017019d4fe39921bdeda`.
 
 The [native input record](../licenses/NATIVE-SOURCES.json) identifies the
 upstream revisions, changed upstream paths, build inputs, compiler and

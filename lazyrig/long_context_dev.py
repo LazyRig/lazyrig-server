@@ -167,10 +167,7 @@ VALUE_LOCKS = {
 MTP_TESTED_DRAFT_MAX = 3
 PAGE_TOKENS = 16
 RESERVE_PAGES = 64
-NGRAM_INPUT_TOKEN_LIMIT = 524288
-LA_ROW_LIMIT = 18
 QSA_HOST_BYTES_PER_PAGE = 51200
-HOST_CACHE_LIMIT_BYTES = 6 * GIB
 PACKED_PAIR_BYTES_PER_PAGE = {"u4": 10496, "u8": 18944, "f16": 32768}
 # Stable identity for the 28 files and packed-layer inventory, not an updater generation.
 MODEL_CONTRACT = "eeb3337bbb0e2c6478aa1f3c7a1f42a8000d7b036d703eeb4501b9a6e7e2f565"
@@ -529,10 +526,6 @@ def _recurrent_rows(context, scheduler, draft):
     spacing = scheduler["cache_interval_multiplier"] * PAGE_TOKENS
     # One row per complete/partial interval, plus two for restore and writes.
     needed = (context + spacing - 1) // spacing + 2
-    if needed > LA_ROW_LIMIT:
-        raise ValueError(f"{context:,} tokens at {spacing:,}-token checkpoint spacing needs {needed} "
-                         f"recurrent rows; this profile reserves at most {LA_ROW_LIMIT}. "
-                         "Increase checkpoint spacing, lower context, or turn prompt reuse off.")
     return max(3, needed)
 
 
@@ -561,16 +554,7 @@ def _cache_bytes(context, precision, banks, family="trusted_indexed", hint=None)
     return pages, per_pair, host_index_bytes, requested
 
 
-def _validate_host_cache(context, precision, banks, family="trusted_indexed", hint=None):
-    pages, per_pair, host_index_bytes, requested = _cache_bytes(context, precision, banks, family, hint)
-    if requested > HOST_CACHE_LIMIT_BYTES:
-        available = max(0, (HOST_CACHE_LIMIT_BYTES // pages - host_index_bytes) // per_pair)
-        raise ValueError(f"{context:,} tokens at {precision.upper()} with {banks} K/V banks in RAM "
-                         f"exceeds the experimental 6 GiB host cache cap. "
-                         f"Offload at most {available} banks, lower context, or choose a smaller cache precision.")
-
-
-def _guard_generic_cache(plan, *, shared_ram=False, read_ram=None, read_commit=None):
+def _guard_generic_cache(plan, *, shared_ram=False, read_ram=None, read_commit=None, additional_host_bytes=0):
     """Check explicit K/V bytes, not a guessed whole-model memory floor."""
     requested = plan["kv_host_bytes_estimate"]
     if shared_ram:
@@ -595,18 +579,18 @@ def _guard_generic_cache(plan, *, shared_ram=False, read_ram=None, read_commit=N
     # a limited 12.5% allocation margin for alignment and native scratch.
     os_reserve = int(max(1.0, min(8.0, snapshot["total_gib"] * .10)) * GIB)
     overhead = max(128 * 1024**2, min(GIB, (requested + 7) // 8))
-    threshold = requested + os_reserve + overhead
+    threshold = requested + os_reserve + overhead + additional_host_bytes
     available = int(snapshot["available_gib"] * GIB)
     if available < threshold:
         label = "combined K/V in shared system RAM" if shared_ram else "K/V assigned to system RAM"
         remedy = "Lower the context limit or choose a smaller KV precision." if shared_ram else "Offload fewer banks, lower context, or choose a smaller KV precision."
         raise ValueError(f"{requested / GIB:.2f} GiB estimated {label}; "
-                         f"{threshold / GIB:.2f} GiB needed with reserve, {available / GIB:.2f} GiB available. {remedy}")
+                         f"{threshold / GIB:.2f} GiB needed with workspace and reserve, {available / GIB:.2f} GiB available. {remedy}")
     if read_commit is not None:
         commit = read_commit()
         if commit is not None and commit < threshold:
             raise ValueError(f"Only {commit / GIB:.2f} GiB system commit is available; "
-                             f"the K/V cache with reserve needs {threshold / GIB:.2f} GiB. "
+                             f"the K/V cache with workspace and reserve needs {threshold / GIB:.2f} GiB. "
                              "Lower the context or close memory-heavy apps.")
 
 
@@ -681,8 +665,6 @@ def _validate_tuning(value, native_context_limit, banks=None, family="trusted_in
     if draft and scheduler["max_num_batched_tokens"] < draft + 1:
         raise ValueError("Tokens per scheduler step must be at least the draft count plus one.")
     _recurrent_rows(limit, scheduler, draft)
-    if banks is not None:
-        _validate_host_cache(limit, p["KV_CACHE_PRECISION"], banks, family, hint)
     draft_device = mtp.get("device", "")
     if not isinstance(draft_device, str) or (draft_device and not re.fullmatch(r"CPU|GPU(?:\.\d+)*", draft_device)):
         raise ValueError("Choose Same as model, CPU, or an available Intel GPU for MTP.")
@@ -813,7 +795,7 @@ def profile_ui(model, config):
             "device": device["id"], "shares_system_memory": device.get("device_type") == "integrated",
             "banks": bank_value, "bank_total": hint.bank_count, "context_limit": hint.max_context,
             "budget": device.get("budget_gib", 0), "context_presets": [] if dense else CONTEXT_PRESETS,
-            "max_expanded_prompt": hint.max_context if dense else NGRAM_INPUT_TOKEN_LIMIT,
+            "max_expanded_prompt": hint.max_context,
             "runtime_locks": {**VALUE_LOCKS, **(DENSE_LAYOUT_LOCKS if dense else {})},
             "runtime_defaults": defaults, "mtp_draft_max": MAX_DRAFT_TOKENS,
             "kv_cache_precisions": _allowed_precisions(family),
@@ -1068,6 +1050,10 @@ def pipeline_setup(profile, genai, ov, model):
             raise ValueError("The tuned indexed profile is not available on the selected GPU. Disable it, then select generic placement.")
         if core.get_property(target, "LR_QSA_VERIFY_TRANSPORT_V1") != 1:
             raise RuntimeError("The selected GPU plugin lacks the tuned indexed capabilities.")
+        # Check current resources at load, not a validation-only limit at save.
+        # Indexed N-gram prefill may hold one FP32 vector of width 2048 per token.
+        workspace = expected["context_limit"] * 2048 * 4
+        _guard_generic_cache(expected, additional_host_bytes=workspace)
     else:
         _guard_generic_cache(expected, shared_ram=_device_type(core,target,"") != "discrete")
     plugin, scheduler = _runtime_tuning(model, expected["kv_family"])
@@ -1087,8 +1073,6 @@ def pipeline_setup(profile, genai, ov, model):
     if experts.enabled(model):
         if not expected.get("expert_plan_sha256") or expected["expert_plan_sha256"] != model.get("_d11_expert_plan"):
             raise ValueError("The combined Expert and K/V plan changed before compilation.")
-        if indexed:
-            _guard_generic_cache(expected)
         language.update(experts.language_options(model, core))
         if gpu.get("CACHE_DIR"):
             gpu["CACHE_DIR"] = str(Path(gpu["CACHE_DIR"]) / ("expert-" + expected["expert_plan_sha256"]))
@@ -1160,19 +1144,8 @@ def cache_admission_failure(error, model, properties):
     message = [f"OpenVINO could not reserve cache for the configured {model['context_limit']:,}-token capacity, "
                "even for a short prompt. Raising the planning budget does not add GPU memory."]
     if _saved_trusted(model) and language.get("LR_PRIVATE_QSA_TRANSPORT_V1") and not model.get("mtp", {}).get("enabled"):
-        precision = properties.get("KV_CACHE_PRECISION")
-        banks = model[SPLIT]
-        if precision in PACKED_PAIR_BYTES_PER_PAGE:
-            pages, pair_bytes, index_bytes, _ = _cache_bytes(model["context_limit"], precision, banks)
-            # This hint is limited to the verified ten-bank Qwen4 layout.
-            allowed = min(10, (HOST_CACHE_LIMIT_BYTES // pages - index_bytes) // pair_bytes)
-            # The validated 512K U4 preset uses four banks with reuse.
-            step = 1 if model["context_limit"] == 524288 and precision == 'u4' and banks == 3 else 2
-            more = min(banks + step, allowed)
-            if more > banks:
-                moved = (more - banks) * pair_bytes * pages / (1024**2)
-                message.append(f"If RAM permits, try {more} of 10 K/V banks in RAM instead of {banks} "
-                               f"(about {moved:.0f} MiB more host K/V, within the 6 GiB cache cap).")
+        if model[SPLIT] < 10:
+            message.append("You can try moving more K/V banks to RAM if the machine has enough memory.")
         scheduler = properties.get("scheduler_config")
         if getattr(scheduler, "enable_prefix_caching", False):
             rows = getattr(scheduler, "num_linear_attention_blocks", 0)
@@ -1264,11 +1237,7 @@ def check_media_room(model, prepared, cap):
     if prepared.get("images") and not supports_images(model):
         raise ValueError(NO_VISION)
     # Repeat the conservative expansion check in the child before generate().
-    # Only the tuned indexed worker has an additional N-gram input limit.
     reserve = image_reserve(model, prepared["images"]) if prepared.get("images") else 0
-    if not _cold_preview(model) and count + reserve > NGRAM_INPUT_TOKEN_LIMIT:
-        raise ValueError(f"K/V offload (Experimental) supports at most {NGRAM_INPUT_TOKEN_LIMIT:,} prompt tokens, including vision. "
-                         "Shorten the prompt or remove an image.")
     if count + cap + reserve > model["context_limit"]:
         if reserve:
             raise ValueError(f"Leave room for up to {reserve:,} visual tokens or shorten this conversation.")
