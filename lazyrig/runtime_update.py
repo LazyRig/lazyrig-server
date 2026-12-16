@@ -24,7 +24,7 @@ from types import SimpleNamespace
 from urllib.parse import urlsplit, unquote
 from urllib.request import Request, urlopen
 
-from . import __build__
+from . import __build__, pair_update
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGES = ('openvino', 'openvino-genai', 'openvino-tokenizers')
@@ -253,25 +253,26 @@ def nightly_preference(root):
         return False
 
 
-def check_update(root=ROOT, allow_nightly=False):
+def check_update(root=ROOT, allow_nightly=False, *, offline=False):
     Version = _packaging_api().Version
     current = installed_versions()
     specifier = runtime_requirement(root)
     latest, stable, nightlies, warnings = None, [], [], []
     # The two indexes can fail independently. A saved local runtime can be
     # restored even when neither index is reachable.
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        stable_index = pool.submit(fetch_releases)
-        nightly_index = pool.submit(compatible_nightlies, specifier) if allow_nightly else None
-        try:
-            latest, stable = compatible_releases(stable_index.result(), specifier)
-        except Exception as exc:
-            warnings.append(f'Could not check stable builds: {exc}')
-        if nightly_index is not None:
+    if not offline:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            stable_index = pool.submit(fetch_releases)
+            nightly_index = pool.submit(compatible_nightlies, specifier) if allow_nightly else None
             try:
-                nightlies = nightly_index.result()
+                latest, stable = compatible_releases(stable_index.result(), specifier)
             except Exception as exc:
-                warnings.append(f'Could not check nightly builds: {exc}')
+                warnings.append(f'Could not check stable builds: {exc}')
+            if nightly_index is not None:
+                try:
+                    nightlies = nightly_index.result()
+                except Exception as exc:
+                    warnings.append(f'Could not check nightly builds: {exc}')
 
     installed = {name: Version(v) for name, v in current.items() if v}
     genai = installed.get('openvino-genai')
@@ -326,7 +327,7 @@ def check_update(root=ROOT, allow_nightly=False):
         message = 'The saved previous runtime is available to restore.'
     else:
         message = 'No compatible runtime builds were found.'
-    return {'installed': current, 'latest_release': latest, 'target': target, 'choices': choices,
+    result = {'installed': current, 'latest_release': latest, 'target': target, 'choices': choices,
             'requirement': str(specifier), 'available': available, 'allow_nightly': allow_nightly,
             'compatible_nightly': nightlies[0] if nightlies else None, 'target_channel': channel,
             'previous_version': previous_genai, 'previous_requires_nightly': previous_nightly,
@@ -334,6 +335,9 @@ def check_update(root=ROOT, allow_nightly=False):
             'previous_versions': previous, 'can_revert': can_revert, 'can_select': can_select,
             'can_update': automatic, 'message': message, 'catalog_warning': ' '.join(warnings),
             'checked_at': time.time(), 'source': 'PyPI and Intel nightly wheels' if allow_nightly else 'PyPI · stable releases'}
+
+
+    return pair_update.decorate(result, root, blocked, offline=offline)
 
 
 def selected_runtime_target(result, target=None, *, revert=False):
@@ -519,7 +523,7 @@ def _wheel_hash(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def _cached_runtime(root, slot, *, verify=False):
+def _cached_runtime(root, slot, *, verify=False, identity=False):
     """Read only the last committed checkpoint. Only switch operations hash the actual bytes."""
     cache = Path(root) / '.runtime' / 'runtime-wheels'
     try:
@@ -540,6 +544,12 @@ def _cached_runtime(root, slot, *, verify=False):
                 return None
             if verify and _wheel_hash(path) != entry['hashes'][name]:
                 return None
+        if identity:
+            # Same GenAI version can have different core, tokenizers or build tags.
+            # Bind a pending selection to the exact hashes. Rehash files on apply.
+            return pair_update.pr.stable_id({
+                name: {'filename': path.name, 'sha256': entry['hashes'][name]}
+                for name, (_, path) in wheels.items()})
         return entry['versions'], wheels
     except (OSError, TypeError, ValueError, KeyError, AttributeError):
         return None
@@ -584,31 +594,34 @@ def _save_checkpoint(root, before, old_wheels, after, new_wheels):
             shutil.rmtree(other, ignore_errors=True)
 
 
-def install_runtime(target, log, root=ROOT, *, allow_nightly=False, explicit_target=False, revert=False):
+def install_runtime(target, log, root=ROOT, *, allow_nightly=False, explicit_target=False, revert=False, pair_plan=None):
     """Stage exact wheels, install under the environment lock, and retain one offline undo."""
     Version = _packaging_api().Version
     version = Version(target)
+    if pair_update.PENDING.exists():
+        raise RuntimeError('Recovery required before a new runtime change.')
+    if pair_plan is None:
+        pair_plan = {'generation':pair_update.summary()['generation'],'offline':revert}
+        if revert:
+            saved_versions = previous_runtime(root)
+            if not allow_nightly and saved_versions and any(Version(v).is_prerelease for v in saved_versions.values()):
+                raise ValueError('Explicitly allow the previously saved nightly for this restore.')
+            pair_plan.update(previous=True, versions=saved_versions)
+    if pair_plan.get('restore') or pair_plan.get('previous'):
+        allow_nightly = True
     nightly = version.is_devrelease
     if (version.local or (version.is_prerelease and not (allow_nightly and nightly)) or
             not runtime_requirement(root).contains(version, prereleases=allow_nightly)):
         raise ValueError('The selected release is outside the supported runtime range or update channel.')
     before = installed_versions()
-    deliberate = explicit_target or revert
+    deliberate = explicit_target or revert or bool(pair_plan.get('restore'))
     if any(not v for v in before.values()) or (not deliberate and not allow_nightly
                                                and any(Version(v).is_prerelease for v in before.values())):
         raise RuntimeError('Repair the installation or enable nightly builds for this runtime.')
     if custom_runtime():
         raise RuntimeError('Custom runtime detected. Use its original installation workflow.')
-    saved = None
-    if revert:
-        saved = _cached_runtime(root, 'previous', verify=True)
-        if not saved or Version(saved[0]['openvino-genai']) != version:
-            raise ValueError('The saved previous runtime is unavailable or changed. Check the runtime versions again.')
-        if not allow_nightly and any(Version(v).is_prerelease for v in saved[0].values()):
-            raise ValueError('Enable Allow nightly builds to restore this saved nightly runtime.')
-        if all(Version(before[n]) == Version(v) for n, v in saved[0].items()):
-            return 'unchanged', 'The saved runtime is already installed.'
-    else:
+    saved = pair_update.prepare(pair_plan, target, allow_nightly)
+    if not saved:
         current = [Version(v) for v in before.values()] if nightly else [Version(before['openvino-genai'])]
         if (not deliberate and any(v > version for v in current)) or all(v == version for v in current):
             return 'unchanged', 'The selected runtime is already installed or newer. No packages were changed.'
@@ -616,7 +629,6 @@ def install_runtime(target, log, root=ROOT, *, allow_nightly=False, explicit_tar
     if PathFinder.find_spec('pip') is None:
         run_command([sys.executable, '-m', 'ensurepip', '--upgrade'], log, 180)
     pip = [sys.executable, '-m', 'pip', '--disable-pip-version-check', '--no-input']
-    probe = [sys.executable, '-m', 'lazyrig.probe']
     with tempfile.TemporaryDirectory(prefix='lazyrig-runtime-') as temporary:
         folder = Path(temporary)
         constraints = folder / 'constraints.txt'
@@ -643,13 +655,19 @@ def install_runtime(target, log, root=ROOT, *, allow_nightly=False, explicit_tar
                     or (not nightly and any(v.is_prerelease for v in selected_versions))):
                 raise RuntimeError('The resolver selected a runtime outside the approved version or channel.')
 
-        cached = _cached_runtime(root, 'current', verify=True)
+        cached = pair_update.offline_previous(before) or _cached_runtime(root, 'current', verify=True)
+        if not cached and saved and saved[0] == before:
+            cached = saved
+        if not cached:
+            cached = pair_update.local_recovery(before)
         builds = _installed_wheel_builds()
         if (cached and all(Version(cached[0][name]) == Version(before[name]) for name in PACKAGES)
                 and all(_wheel_build(cached[1][n][1]) == b for n, b in builds.items())):
             for _, wheel in cached[1].values():
                 _copy_wheel(wheel, previous / wheel.name)
         else:
+            if pair_plan.get('offline'):
+                raise ValueError('Put the exact installed recovery wheels in .runtime/pair-wheelhouse first.')
             for dev, index in ((False, INDEX), (True, NIGHTLY_INDEX)):
                 pins = [f'{name}=={v}' for name, v in before.items() if Version(v).is_devrelease == dev]
                 if pins:
@@ -659,36 +677,8 @@ def install_runtime(target, log, root=ROOT, *, allow_nightly=False, explicit_tar
         old_wheels = _runtime_wheels(previous)
         if any(old_wheels[n][0] != Version(before[n]) for n in PACKAGES):
             raise RuntimeError('The staged recovery wheels do not match the installed runtime.')
-        new_pins = [f'{name}=={v}' for name, v in after.items()]
-        try:
-            run_command(pip + ['install', '--no-index', '--find-links', str(fresh), '--only-binary=:all:',
-                               '--upgrade', '-c', str(constraints), *new_pins], log)
-            # pip treats a second wheel build as already installed when the
-            # package version matches, even if its build tag differs.
-            different_builds = [f'{n}=={after[n]}' for n, b in _installed_wheel_builds().items()
-                                if _wheel_build(new_wheels[n][1]) != b]
-            if different_builds:
-                run_command(pip + ['install', '--no-index', '--find-links', str(fresh), '--no-deps',
-                                   '--force-reinstall', *different_builds], log)
-            run_command(pip + ['check'], log, 120)
-            run_command(probe, log, 120)
-            actual = installed_versions()
-            if any(not actual[n] or Version(actual[n]) != new_wheels[n][0] for n in PACKAGES):
-                raise RuntimeError('Installed runtime versions differ from the staged wheels.')
-            _save_checkpoint(root, before, old_wheels, actual, new_wheels)
-        except Exception as exc:
-            log.write('\nRuntime switch failed; restoring previous runtime wheels.\n'); log.flush()
-            try:
-                old_pins = [f'{name}=={v}' for name, v in before.items()]
-                run_command(pip + ['install', '--no-index', '--find-links', str(previous), '--no-deps',
-                                   '--force-reinstall', *old_pins], log)
-                run_command(probe, log, 120)
-                run_command(pip + ['check'], log, 120)
-            except Exception as rollback:
-                raise RuntimeError('Update and recovery failed. Run setup-windows.bat (or setup.sh) before restarting.') from rollback
-            return 'rolled_back', f'Runtime switch failed; previous runtime restored. See logs/runtime-update.log ({type(exc).__name__}).'
-    label = 'Previous' if revert else ('Nightly' if nightly else 'Stable')
-    return 'succeeded', f'{label} runtime installed and verified. Models will load on their next request.'
+        return pair_update.activate(pair_plan, old_wheels, new_wheels, log, constraints=constraints)
+
 
 def wait_for_parent(pid, timeout=120):
     if os.name == 'nt':
@@ -722,13 +712,14 @@ def wait_for_parent(pid, timeout=120):
 
 def launch_helper(plan_path):
     command = [sys.executable, '-m', 'lazyrig.runtime_update', '--resume', str(plan_path)]
-    if os.name == 'nt':
+    if os.name == 'nt' and sys.stdout.isatty():
         return subprocess.Popen(command, cwd=ROOT,
                                 creationflags=subprocess.CREATE_NEW_CONSOLE | subprocess.CREATE_NEW_PROCESS_GROUP)
     _, log_path = update_paths()
-    with log_path.open('a') as output:
+    with log_path.open('a', encoding='utf-8') as output:
         return subprocess.Popen(command, cwd=ROOT, stdin=subprocess.DEVNULL,
-                                stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
+                                stdout=output, stderr=subprocess.STDOUT, start_new_session=True,
+                                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
 
 
 QWEN_MULTI_MINIMUM = '2026.5.1.0.dev20261116'
@@ -788,18 +779,24 @@ class RuntimeUpdater:
         result['allow_nightly'] = self.allow_nightly
         result['qwen_profile'] = self.qwen_status()
         result['installed_builds'] = installed_build_versions()
+        if 'pair' not in result:
+            result['pair'] = pair_update.summary()
+        else:
+            result['pair']['d11'] = pair_update.runtime_overlay.status()
         status_path, _ = update_paths(self.root)
         try:
             result['last_update'] = json.loads(status_path.read_text())
         except (OSError, ValueError):
             result['last_update'] = None
         if not self.shutdown:
-            result['can_update'] = result['can_select'] = result['can_revert'] = False
+            result['can_update'] = result['can_select'] = result['can_revert'] = result['can_restore_verified'] = False
             result['message'] = 'Use update-runtime.bat, or start LazyRig with its standard launcher for dashboard updates.'
         return result
 
-    def check(self, allow_nightly=None):
+    def check(self, allow_nightly=None, *, offline=False):
         with self.lock:
+            if type(offline) is not bool:
+                raise ValueError('offline must be a boolean')
             if allow_nightly is not None and type(allow_nightly) is not bool:
                 raise ValueError('allow_nightly must be a boolean')
             if self.result['status'] == 'updating':
@@ -807,16 +804,16 @@ class RuntimeUpdater:
             if allow_nightly is not None and allow_nightly != self.allow_nightly:
                 write_json(self.root / '.runtime/update-preferences.json', {'allow_nightly': allow_nightly})
                 self.allow_nightly = allow_nightly
-            elif self.result['status'] == 'checking':
+            elif self.result['status'] == 'checking' and self.result.get('offline', False) == offline:
                 return self.snapshot()
             selected = self.allow_nightly
             check_id = uuid.uuid4().hex
-            self.result = {'status': 'checking', 'installed': installed_versions(), 'can_update': False,
+            self.result = {'status': 'checking', 'offline': offline, 'installed': installed_versions(), 'can_update': False,
                            'check_id': check_id, 'message': 'Checking stable and nightly builds…' if selected else 'Checking stable releases on PyPI…'}
         def work():
             try:
-                result = check_update(self.root, allow_nightly=True) if selected else check_update(self.root)
-                result.update(status='ready', check_id=check_id)
+                result = check_update(self.root, allow_nightly=selected, offline=offline)
+                result.update(status='ready', check_id=check_id, offline=offline)
             except Exception as exc:
                 result = {'status': 'error', 'can_update': False, 'check_id': check_id,
                           'installed': installed_versions(), 'message': f'Could not check for updates: {exc}'}
@@ -826,15 +823,18 @@ class RuntimeUpdater:
         threading.Thread(target=work, daemon=True).start()
         return self.snapshot()
 
-    def apply(self, check_id, target=None, *, revert=False):
+    def apply(self, check_id, target=None, *, revert=False, restore_verified=False):
         with self.service.lock, self.lock:
             result = self.result
             if (not self.shutdown or not self.restart or not self.cwd or not managed_environment(self.root)
                     or result['status'] != 'ready'
                     or check_id != result.get('check_id') or time.time() - result['checked_at'] > 900):
                 raise ValueError('Check for updates again before installing this runtime release.')
-            selected = selected_runtime_target(result, target, revert=revert)
-            if revert and previous_runtime(self.root) != result.get('previous_versions'):
+            selected, pair_plan = pair_update.choose(result, target, revert=revert,
+                                                       restore_verified=restore_verified,
+                                                       offline=result.get('offline', False))
+            if revert and (previous_runtime(self.root) != result.get('previous_versions') or
+                           _cached_runtime(self.root, 'previous', identity=True) != result.get('previous_stock_id')):
                 raise ValueError('The saved previous runtime changed. Check again before restoring.')
             mcp = getattr(self.service, 'mcp', None)
             if (self.service.runtime_requests or getattr(self.service, '_preparing', 0)
@@ -848,7 +848,9 @@ class RuntimeUpdater:
             self.service.runtime_maintenance = True
             plan = {'id': check_id, 'target': selected, 'installed': dict(result['installed']), 'parent_pid': os.getpid(),
                     'restart': self.restart, 'cwd': self.cwd, 'created': time.time(), 'allow_nightly': self.allow_nightly}
-            if target is not None or revert:
+            if pair_plan:
+                plan['pair_plan'] = pair_plan
+            if target is not None or revert or restore_verified:
                 plan['explicit_target'] = True
             if revert:
                 plan['revert'] = True
@@ -863,7 +865,7 @@ class RuntimeUpdater:
                 plan_path.unlink(missing_ok=True)
                 write_json(status_path, {'id': check_id, 'status': 'failed', 'message': 'Could not start the updater. The server is still running.'})
                 raise
-            result.update(status='updating', can_update=False, can_select=False, can_revert=False, message='Updating runtime; this dashboard will reconnect after restart.')
+            result.update(status='updating', can_update=False, can_select=False, can_revert=False, can_restore_verified=False, message='Updating runtime; this dashboard will reconnect after restart.')
             return self.snapshot()
 
     def stop_server(self):
@@ -888,7 +890,7 @@ def resume_update(plan_path):
             if 'installed' in plan and installed_versions() != plan['installed']:
                 raise ValueError('The installed runtime changed after the check. Check the versions again.')
             options = {key: True for key in ('allow_nightly', 'explicit_target', 'revert') if plan.get(key) is True}
-            status, message = install_runtime(plan['target'], log, **options)
+            status, message = install_runtime(plan['target'], log, pair_plan=plan.get('pair_plan'), **options)
     except Exception as exc:
         status, message = 'failed', str(exc)
         # Verify the actual environment before restarting after any failed operation.
@@ -900,12 +902,12 @@ def resume_update(plan_path):
     write_json(status_path, {'id': plan['id'], 'status': status, 'message': message,
                             'installed': installed_versions(), 'finished_at': time.time()})
     print(message, flush=True)
-    if ready_to_restart:
+    if ready_to_restart and not pair_update.PENDING.exists():
         print('Restarting LazyRig. Keep this console open.', flush=True)
         # No arbitrary HTTP-supplied command: this is the original server command.
         return subprocess.call(plan['restart'], cwd=plan['cwd'])
     print('See logs/runtime-update.log. Run setup to repair the environment, then start LazyRig.', flush=True)
-    if os.name == 'nt':
+    if os.name == 'nt' and sys.stdin.isatty():
         input('Press Enter to close…')
     return 1
 
@@ -924,6 +926,11 @@ def main():
     parser.add_argument('--qwen-profile', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--qwen-export-tools', action='store_true', help='Manually prepare optional tools for converting original Qwen weights')
     parser.add_argument('--resume', type=Path, help=argparse.SUPPRESS)
+    selection.add_argument('--restore-verified', action='store_true', help='Restore the last verified experimental runtime base offline')
+    selection.add_argument('--recover', action='store_true', help='Recover an interrupted stock update offline')
+    selection.add_argument('--pair-source', help='Administrator-only optional signed overlay source')
+    parser.add_argument('--publisher-key', help='Trusted Ed25519 public key in hex for --pair-source')
+    parser.add_argument('--offline', action='store_true', help='Use only local wheels and pack files')
     args = parser.parse_args()
     try:
         if args.resume:
@@ -945,32 +952,46 @@ def main():
                 prepare_qwen_export_tools(threading.Event(), lambda text: print(text, end='', flush=True))
             print('Qwen source-weight export tools are ready.')
             return 0
+        if args.recover:
+            pair_update.startup()
+            print('No pending runtime recovery.')
+            return 0
+        if args.pair_source or args.publisher_key:
+            if not (managed_environment() and args.pair_source and args.publisher_key) or args.check:
+                raise ValueError('Enroll an optional publisher separately with --pair-source and --publisher-key.')
+            with environment_lock(exclusive=True):
+                pair_update.catalog.configure(args.pair_source, args.publisher_key)
+                print('Optional signed publisher enrolled.')
+            return 0
         selected = nightly_preference(ROOT) if args.allow_nightly is None else args.allow_nightly
-        if args.revert:
-            if not managed_environment():
-                raise RuntimeError('Run the updater from the LazyRig installation’s .venv.')
-            saved = previous_runtime(ROOT)
-            if not saved:
-                raise ValueError('No previous runtime is saved. Check available versions with --check.')
-            if not selected and any(_packaging_api().Version(v).is_prerelease for v in saved.values()):
-                raise ValueError('Use --nightly --revert to restore the saved nightly runtime.')
-            current = installed_versions()
-            target = saved['openvino-genai']
-            print('Saved previous runtime:', json.dumps(saved, indent=2))
-        else:
-            result = check_update(allow_nightly=selected)
-            current = result['installed']
-            print('Installed runtime:', json.dumps(current, indent=2))
-            if args.check:
-                print('Compatible GenAI versions:')
-                for choice in result.get('choices', []):
-                    print(' ', choice['version'], choice['channel'], '(installed)' if choice['installed'] else '')
-            print(result['message'])
-            if result.get('catalog_warning'):
-                print(result['catalog_warning'])
-            if not args.version and not result['can_update']:
-                return 0
-            target = selected_runtime_target(result, args.version)
+        if pair_update.PENDING.exists():
+            raise RuntimeError('Run update-runtime.bat --recover first.')
+        if (args.revert or args.restore_verified) and not managed_environment():
+            raise RuntimeError('Run the updater from the LazyRig installation’s .venv.')
+        result = check_update(allow_nightly=selected, offline=args.offline or args.revert or args.restore_verified)
+        current = result['installed']
+        saved = result.get('previous_versions')
+        print('Installed runtime:', json.dumps(current, indent=2))
+        d11 = result['pair']['d11']
+        print('K/V offload (Experimental):', d11['status'], d11['message'])
+        if args.check:
+            print('Available GenAI versions:')
+            for choice in result.get('choices', []):
+                print(' ', choice['version'], choice['channel'], '(installed)' if choice['installed'] else '')
+        print(result['message'])
+        if result.get('catalog_warning'):
+            print(result['catalog_warning'])
+        if not (args.version or args.revert or args.restore_verified) and not result['can_update']:
+            return 0
+        target, pair_plan = pair_update.choose(result, args.version, revert=args.revert,
+                                             restore_verified=args.restore_verified, offline=args.offline)
+        # Revert is a deliberate offline action. An explicitly stable-only CLI
+        # request, however, must not restore a nightly package set.
+        if args.allow_nightly is False and (args.revert or args.restore_verified):
+            previous_nightly = args.revert and result.get('previous_requires_nightly')
+            if previous_nightly or _packaging_api().Version(target).is_prerelease:
+                flag = '--revert' if args.revert else '--restore-verified'
+                raise ValueError(f'This saved runtime includes a nightly. Use --nightly {flag} to restore it.')
         print('Selected GenAI version:', target)
         if args.check:
             return 0
@@ -983,7 +1004,7 @@ def main():
                 if installed_versions() != current or (args.revert and previous_runtime(ROOT) != saved):
                     raise ValueError('The runtime changed since this check. Run the updater again.')
                 status, message = install_runtime(target, log, allow_nightly=selected,
-                                                  explicit_target=args.version is not None, revert=args.revert)
+                                                  explicit_target=args.version is not None, revert=args.revert, pair_plan=pair_plan)
             except Exception as exc:
                 write_json(status_path, {'id': uuid.uuid4().hex, 'status': 'failed', 'message': str(exc),
                                          'installed': installed_versions(), 'finished_at': time.time()})

@@ -1,6 +1,27 @@
 # Model settings
 
-Open **Models → Settings** for a registered model. The controls and advanced JSON edit the same stored properties. A blank control removes that override and leaves OpenVINO's default in effect. Saving requires an idle server. Display names, prompt templates, sampling defaults and idle timers reuse healthy resident workers. Changes to the model path, device, pipeline, native plugin/KV settings, MTP enablement or image scheduler reload the affected resident worker in the background. A model that was unloaded compiles on **Load** or its next request. Device budget/policy changes evict only the occupants needed to satisfy the new policy. Failed validation does not alter the saved configuration or unload a working model.
+Open **Models → Settings** for a registered model. The controls and advanced JSON edit the same stored properties. A blank optional control removes the override and lets the model or server supply its default. Saving requires an idle server. Display names, prompt templates, sampling defaults and idle timers reuse healthy resident workers. Changes to the model path, device, pipeline, native plugin/KV settings, MTP enablement or image scheduler can reload the affected resident worker in the background. Changing experimental placement can unload that worker. Use **Load** when ready. A model that was unloaded compiles on **Load** or its next request. Device budget/policy changes evict only the occupants needed to satisfy the new policy. Failed validation does not alter the saved configuration or unload a working model.
+
+## Model presets
+
+Open **General → Preset**. Choose a built-in recipe or one you saved for this model. You can edit any setting the selected model, runtime and device support. If applying a recipe would discard unsaved custom values, review the warning or cancel to keep editing. **Save model settings** applies the form.
+
+- **Save preset…** stores a named copy of the current editable settings on this server, even if you have not applied them to the model. This includes device and placement choices, generation, runtime and advanced options. Named presets can include Expert offload and a deliberate temperature of 0. A blank output budget stays inherited.
+- Use a distinct name of 1–64 characters. Save up to 24 presets per model. You can replace or delete your own presets with confirmation. Deleting a preset leaves the active settings and loaded worker alone. Built-in choices are protected.
+- A preset belongs to the registered export. Its folder, model ID, adapter files, credentials and server-wide budgets stay outside the preset. Recheck eligibility after changing the model folder or pipeline. An unavailable device can prevent applying an old preset.
+- **Custom** means no recipe matches. It is a status, not a menu item. Editing a setting can change the label. Restoring a value can bring back the matching name. The displayed name alone never writes settings.
+
+For recognized 4-bit Qwen4 exports on an Arc Pro B60, **128K context (default)** and **512K context K/V Offload** are available when their requirements are met. Both turn on prompt reuse and turn off MTP. They leave Expert offload, sampling and thinking unchanged. See [K/V offload (Experimental)](KV-OFFLOAD.md) for memory requirements. Turning on K/V offload alone leaves the current context, output and batch settings in place. It enforces one scheduler sequence. Turning it off restores the stock sequence preference.
+
+## Budget and activity
+
+A newly recognized Qwen3.8 export defaults to a 65,536-token context and a 32,768-token output budget with or without K/V offload. Smaller declared windows constrain these defaults. A blank output field inherits up to half the effective context. The default ceiling is 32,768 for Qwen3.8 and 8,192 for other families without a specific model override. A per-request limit takes precedence over the model value. Input and output share the same window, so reduce the requested output when sending a long prompt. Qwen3.8 has no built-in K/V preset.
+
+On a detected 24 GiB Arc Pro B60, fresh Qwen3.8 27B INT4 vision-language registrations with the measured decoder layout start at **256 tokens per scheduler step**. This bounds temporary memory during long prompt processing. The context and output limits stay the same. Explicit runtime or placement settings take priority. For an existing registration, set **Tokens per scheduler step** to **256** in Runtime before trying a long prompt. Keep enough room for the requested answer. Other runtimes, exports and devices can have different memory requirements.
+
+In **Models → Model activity**, a diagram shows topology. Individual blocks light only when the worker can report attributable native work. Otherwise the panel can show the active request. Unloaded models keep their layout. Hiding the panel stops the dashboard refresh. This display does not measure GPU utilization.
+
+Model, Qwen sampling and image-size menus reflect the current values. A matching label returns when you restore those values, even if you entered them manually. **Custom** leaves your values editable. Opening a form or recognizing a match never applies a recipe. In Chat, **Automatic** sizing stays automatic. If you enter dimensions that match a listed size, the matching label appears and both dimensions stay editable.
 
 The model name or gear opens a foreground settings dialog. Its tabs group General,
 Devices, Generation, Runtime and Advanced controls; **Save model settings** applies
@@ -475,7 +496,7 @@ These objects replace previous values, so include other settings you want to kee
 | Initial attention cache | `scheduler_config.cache_size` | Dynamic is the default. Blank or 0 uses on-demand allocation unless you set an explicit block count. A positive value fixes the cache pool size in whole GiB. Hybrid models share it between KV blocks and linear-attention state. |
 | Reuse prompt prefixes | `enable_prefix_caching` | Enabled by default on paged-attention workers. Explicit `false` opts out for this model |
 | Tokens per scheduler step | `max_num_batched_tokens` | Positive integer |
-| Sequence limit | `max_num_seqs` | Positive integer; blank defaults to **1**, matching the one active request per model worker. Higher values do not enable concurrent requests in LazyRig |
+| Sequence limit | `max_num_seqs` | Positive integer; blank defaults to **1**, matching the one active request per model worker. Higher values do not enable concurrent requests on that model. K/V offload requires 1 and keeps the previous stock preference |
 | Hybrid checkpoint multiplier | `cache_interval_multiplier` | KV cache blocks per checkpoint. Editable with sparse prefill Off or Tri-shape. |
 | Checkpoint spacing (tokens) | `checkpoint_spacing_tokens` (LazyRig) | Editable with XAttention. The worker converts the token count to a native multiplier for its placement. |
 | Dynamic split / fuse | `dynamic_split_fuse` | Boolean |

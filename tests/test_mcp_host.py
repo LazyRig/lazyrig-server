@@ -77,14 +77,25 @@ class MCPHostTests(unittest.TestCase):
         return next(row for row in self.host.snapshot()['servers'] if row['id'] == server_id)
 
     def connect(self, config=None):
-        saved = self.host.save_server(config or stdio_config(self.state))
+        # The fixture imports the MCP SDK in a new interpreter. Keep bootstrap
+        # separate from the one-second call deadline these tests exercise.
+        short_deadline = config is not None and config.get('timeout') == 1
+        initial = dict(config, timeout=10) if short_deadline else config
+        saved = self.host.save_server(initial or stdio_config(self.state))
         self.host.connect(saved['id'])
         def connected():
             row = self.server_record(saved['id'])
             if row['status'] == 'error':
                 self.fail('MCP connect failed: ' + json.dumps(row))
             return row if row['status'] == 'connected' else None
-        return wait_for(connected, description='MCP server connected')
+        row = wait_for(connected, description='MCP server connected')
+        if short_deadline:
+            with self.host._lock:
+                self.host._live[saved['id']]['config']['timeout'] = 1
+                self.host._configs[saved['id']]['timeout'] = 1
+            row = self.server_record(saved['id'])
+            self.assertEqual(row['timeout'], 1)
+        return row
 
     def call(self, server, tool, arguments=None, request_id='a' * 32, **extra):
         return self.host.submit_call({'id': request_id, 'server_id': server['id'],

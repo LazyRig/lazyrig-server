@@ -182,6 +182,10 @@ def _pipeline_setup(genai, ov, model):
                     values.pop('QUERY_MODEL_RATIO', None)
             else:
                 placement_properties = runtime_properties(runtime_model, core)
+                from . import d11_experts
+                if d11_experts.enabled(runtime_model):
+                    # The GPU plugin may unload when this Core is released.
+                    d11_experts.scope_stock_cache(runtime_model.get("plugin_config", {}), runtime_model, ov, genai)
                 report = verify_manual_split(core, runtime_model, placement_properties)
         finally:
             del core
@@ -360,17 +364,38 @@ def _native_text(conn, pipeline, model, request, genai, streamer_type, memory_sn
         runtime_input = perf.get_num_input_tokens()
         generated = perf.get_num_generated_tokens()
     cached = prefix_cache_hit_tokens(perf, runtime_input)
-    conn.send({"kind": "result", "text": text, "generated_tokens": generated,
+    timings = timer.snapshot(generated, runtime_input, perf, cached_tokens=cached) if timer else None
+    if timings is not None and model.get("mtp", {}).get("enabled"):
+        native = getattr(result, "extended_perf_metrics", None)
+        method = {"draft_tokens": "get_num_draft_tokens", "accepted_tokens": "get_num_accepted_tokens",
+                  "rejected_tokens": "get_num_rejected_tokens"}
+        counts = {key: getattr(native, func)() for key, func in method.items()
+                  if callable(getattr(native, func, None))}
+        if counts:
+            timings["mtp"] = counts
+    vision_metrics = {}
+    if prepared.get("images"):
+        # Optional native diagnostic. Never substitute a placeholder token
+        # count or a wall-clock estimate when the backend omits this metric.
+        try:
+            from math import isfinite
+            ms = float(perf.get_vision_encoding_duration().mean)
+            if isfinite(ms) and ms >= 0:
+                vision_metrics["vision_encoding_ms"] = ms
+        except (AttributeError, ValueError, TypeError, RuntimeError, OverflowError):
+            pass
+    conn.send({"kind": "result", "text": text, "generated_tokens": generated, **vision_metrics,
                "input_tokens": runtime_input, "accuracy": "exact", "gpu_allocations": memory_snapshot(),
                **({"cached_tokens": cached} if cached is not None else {}),
-               **({"timings": timer.snapshot(generated, runtime_input, perf, cached_tokens=cached)} if timer else {})})
+               **({"timings": timings} if timings is not None else {})})
 
 
-def _child(conn, mode, model, job_name=None):
+def _child(conn, mode, model, job_name=None, activity_words=None):
     placement_report = {}
     properties = {}
     loading_target = None
     warning = None
+    observer = None
     fault_stream = enable_fault_log(model.get('_worker_fault_log'))
     try:
         if job_name:
@@ -380,6 +405,10 @@ def _child(conn, mode, model, job_name=None):
             raise ValueError("Only the OpenVINO backend is supported")
         from .windows_worker_qos import configure_inference_worker_qos
         worker_qos = configure_inference_worker_qos()
+        from . import long_context_dev, native_activity
+        if not long_context_dev.active(model):
+            observer = native_activity.bind(activity_words, model)
+        dev_profile = long_context_dev.worker_bootstrap(model)
         import openvino_genai as genai
         import openvino as ov
         conn.send({'kind': 'worker_diagnostics', 'runtime': runtime_versions(ov, genai),
@@ -389,7 +418,15 @@ def _child(conn, mode, model, job_name=None):
                "image": genai.Text2ImagePipeline}[model["pipeline"]]
         if model['pipeline'] == 'image' and model.get('_image_operation') == 'edit':
             cls = genai.Image2ImagePipeline
-        properties, loading_target, placement_report = _pipeline_setup(genai, ov, model)
+        if dev_profile:
+            properties, loading_target, placement_report = long_context_dev.pipeline_setup(dev_profile, genai, ov, model)
+        else:
+            properties, loading_target, placement_report = _pipeline_setup(genai, ov, model)
+        if dev_profile:
+            observer = native_activity.bind_direct(activity_words, dev_profile)
+            activity_status = 'ready' if observer else 'unavailable'
+        else:
+            activity_status = native_activity.attach(observer, ov, loading_target, mtp_devices(model))
         warning = xattention_kv_warning(ov, model, loading_target, properties)
         if warning:
             conn.send({'kind': 'worker_diagnostics', 'sparse_kv_warning': warning})
@@ -401,11 +438,26 @@ def _child(conn, mode, model, job_name=None):
             pipeline = image_lora.load_pipeline(genai, cls, model, loading_target, properties)
         else:
             pipeline = cls(model["path"], loading_target, **properties)
+        if dev_profile:
+            long_context_dev.verify_loaded_components(dev_profile)
+        active_profile = long_context_dev.handshake(model) if dev_profile else None
+        if active_profile:
+            schedule = properties["scheduler_config"]
+            if (schedule.max_num_batched_tokens != active_profile["batch"]
+                    or schedule.num_kv_blocks != active_profile["num_kv_blocks"]
+                    or schedule.num_linear_attention_blocks != active_profile["num_linear_attention_blocks"]
+                    or schedule.enable_prefix_caching != active_profile["prefix_caching"]
+                    or schedule.cache_interval_multiplier != active_profile["checkpoint_multiplier"]
+                    or schedule.max_num_seqs != 1
+                    or schedule.dynamic_split_fuse != active_profile["dynamic_split_fuse"]):
+                raise RuntimeError("The experimental scheduler did not retain its pinned settings.")
         loading_target = None
         if affinity_reader is not None:
             affinity_reader.verify_loaded(placement_report)
         selected = model.get('_placement', {}).get('devices', [])
-        if model['pipeline'] in {'llm', 'vlm', 'vlm-text'} and len(selected) > 1:
+        # Expert streaming reserves host RAM. Its sole compute target was
+        # already checked by the experimental runtime. Never prime its KV history with a split probe.
+        if model['pipeline'] in {'llm', 'vlm', 'vlm-text'} and len(selected) > 1 and not dev_profile:
             conn.send({'kind': 'load_stage', 'stage': 'validation'})
             def probe_progress(checkpoint, generated):
                 conn.send({'kind': 'worker_diagnostics', 'validation': {
@@ -434,14 +486,25 @@ def _child(conn, mode, model, job_name=None):
 
         conn.send({"kind": "ready", "pid": os.getpid(), 'placement_preflight': placement_report,
                    'gpu_allocations': memory_snapshot(),
-                   'scheduler_config': supplied, 'cooperative_text_stop': True})
+                   'scheduler_config': supplied, 'cooperative_text_stop': True, 'activity_status': activity_status,
+                   **({'experimental_long_context': active_profile} if active_profile else {})})
         streamer_type = None
         while True:
             request = conn.recv()
+            if dev_profile and request["action"] != "cancel_text":
+                # Ordinary input checks are done before admission. A native
+                # tokenizer or manifest disagreement fails closed.
+                long_context_dev.check_request(model, request, pipeline)
             if request["action"] == "text":
                 if streamer_type is None:
                     streamer_type = _text_streamer_type(genai)
-                _native_text(conn, pipeline, model, request, genai, streamer_type, memory_snapshot)
+                if observer is not None:
+                    observer.lr_begin(int(bool(request['prepared'].get('images'))))
+                try:
+                    _native_text(conn, pipeline, model, request, genai, streamer_type, memory_snapshot)
+                finally:
+                    if observer is not None:
+                        observer.lr_end()
             elif request["action"] in {"image", "image_edit"}:
                 target = Path(request["output_path"])
                 inference = _native_image(conn, pipeline, model, request)
@@ -459,24 +522,33 @@ def _child(conn, mode, model, job_name=None):
     except Exception as exc:
         try:
             failed_report = getattr(exc, 'placement_preflight', None) or placement_report
+            admission = (long_context_dev.cache_admission_failure(exc, model, properties)
+                         if properties and model.get("experimental_long_context") else {})
+            if admission:
+                # Saved only in the local diagnostic record. Never include it
+                # in placement reasons, API errors or the shareable report.
+                admission['_local_cache_error'] = (type(exc).__name__ + ': ' + str(exc))[:4096]
             conn.send({"kind": "error", "error": type(exc).__name__ + ": " + str(exc),
                        **kernel_build_failure(exc),
                        **sparse_layout_failure(exc, model, properties, loading_target, warning),
                        **attention_cache_failure(exc, properties),
+                       **admission,
                        **({'placement_preflight': failed_report} if failed_report else {})})
         except (BrokenPipeError, EOFError, OSError):
             pass
     finally:
+        if observer is not None:
+            observer.lr_stop()
         conn.close()
         if fault_stream is not None:
             import faulthandler
             faulthandler.disable()
             fault_stream.close()
 
-def _spawn_child(conn, mode, model, job_name):
+def _spawn_child(conn, mode, model, job_name, activity_words=None):
     if os.name != 'nt':
         os.setsid()
-    _child(conn, mode, model, job_name)
+    _child(conn, mode, model, job_name, activity_words)
 
 
 class ProcessWorker:
@@ -484,6 +556,8 @@ class ProcessWorker:
         self.conn, self.process, self._job = None, None, None
         self._placement_view = None
         self._closed = False
+        self.activity_view = None
+        self.activity_status = 'unavailable'
         self.load_memory = {}
         self.worker_diagnostics = {}
         self.gpu_allocations = {}
@@ -500,6 +574,15 @@ class ProcessWorker:
                     check_deadline(cancelled)
                     memory_guard.check()
 
+                if model.get("experimental_long_context"):
+                    from .runtime_overlay import ensure
+                    proof = ensure(preparation_checkpoint, retry=model.get("_retry_d11") is True)
+                    model = {**model, "_d11_preflight": proof}
+                    from . import d11_experts
+                    if d11_experts.enabled(model):
+                        from .long_context_dev import handshake
+                        model["_d11_expert_plan"] = handshake(model)["expert_plan_sha256"]
+                    preparation_checkpoint()
                 if model.get('_image_operation') == klein_profile.MULTI_OPERATION:
                     if model.get("lora", {}).get("strength"):
                         from .klein_view import prepare_klein_view
@@ -527,8 +610,12 @@ class ProcessWorker:
             model = {**model, '_worker_fault_log': self._fault_log_path}
             self._prepare_load_memory(memory_guard)
             ctx = mp.get_context("spawn")
+            from .native_activity import ActivityView, eligible
+            self.activity_view = ActivityView(ctx, model, observe=eligible(model))
+            words = self.activity_view.words
             self.conn, child = ctx.Pipe()
-            self.process = ctx.Process(target=_spawn_child, args=(child, mode, model, self._job.name if self._job else None), daemon=True)
+            self.process = ctx.Process(target=_spawn_child,
+                args=(child, mode, model, self._job.name if self._job else None, words), daemon=True)
             try:
                 self.process.start()
             finally:
@@ -536,6 +623,17 @@ class ProcessWorker:
             event = next(self._receive(timeout, cancelled, memory_guard=memory_guard, stage='loading'))
             if event["kind"] != "ready":
                 raise RuntimeError("Worker did not become ready")
+            from .long_context_dev import handshake
+            expected_profile = handshake(model)
+            if event.get('experimental_long_context') != expected_profile:
+                raise RuntimeError("Worker did not activate its saved RAM offload profile")
+            if expected_profile:
+                self.worker_diagnostics['experimental_long_context'] = copy.deepcopy(expected_profile)
+            self.activity_status = event.get('activity_status', 'unavailable')
+            if not words or self.activity_status not in ('ready', 'embeddings_only'):
+                # Keep callback-level progress on unsupported devices and
+                # runtimes. Never use it to light individual decoder blocks.
+                self.activity_status = 'request'
             self.scheduler_config = event.get('scheduler_config', {})
             self._report_load_memory(memory_guard, 'ready')
         except BaseException as operation_error:
@@ -659,6 +757,7 @@ class ProcessWorker:
                     if item.get('error_code') == 'attention_cache_budget_exceeded':
                         error.error_code = item['error_code']
                         error.cache_settings = item.get('cache_settings', {})
+                        error.local_cache_error = item.get('_local_cache_error')
                     if item.get('placement_preflight'):
                         error.placement_preflight = item['placement_preflight']
                     raise error
@@ -680,6 +779,9 @@ class ProcessWorker:
                 raise self._exit_error(cancelled, stage, deadline)
 
     def run(self, request, timeout, cancelled):
+        view = getattr(self, 'activity_view', None)
+        callback_view = view if getattr(self, 'activity_status', None) == 'request' else None
+        completed = False
         try:
             if cancelled.is_set():
                 raise Cancelled("Job cancelled", worker_reusable=self.process.is_alive())
@@ -687,9 +789,19 @@ class ProcessWorker:
                 self.conn.send(request)
             except (EOFError, ConnectionError) as exc:
                 raise self._exit_error(cancelled, 'generation') from exc
-            yield from self._receive(time_budget(timeout, cancelled), cancelled,
-                                     cooperative_stop=request.get('action') == 'text' and
-                                     getattr(self, 'cooperative_text_stop', False))
+            if callback_view:
+                callback_view.begin(request.get('action'))
+            for item in self._receive(time_budget(timeout, cancelled), cancelled,
+                                      cooperative_stop=request.get('action') == 'text' and
+                                      getattr(self, 'cooperative_text_stop', False)):
+                if callback_view:
+                    callback_view.update(item)
+                    if item['kind'] == 'result':
+                        callback_view.finish(completed=True)
+                        completed = True
+                elif view and item['kind'] in {'text', 'result'} and 'generated_tokens' in item:
+                    view.words[2] = item['generated_tokens']
+                yield item
         except Cancelled as exc:
             if not exc.worker_reusable:
                 self.close()
@@ -698,6 +810,9 @@ class ProcessWorker:
             self._attach_diagnostics(error)
             self.close()
             raise
+        finally:
+            if callback_view and not completed:
+                callback_view.finish(completed=False)
 
     def close(self):
         if getattr(self, '_closed', False):

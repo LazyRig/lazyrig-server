@@ -274,12 +274,14 @@ class WorkerLoadGuardTests(unittest.TestCase):
         events = []
         job = SimpleNamespace(name='bounded-worker', memory_limit_bytes=self.guard.allocation_limit_bytes,
                               peak_commit_bytes=lambda: 7 * GIB)
-        with patch('lazyrig.worker.os.name', 'nt'), \
+        with patch('lazyrig.native_activity.eligible', return_value=False), \
+                patch('lazyrig.worker.os.name', 'nt'), \
                 patch.object(windows_job, 'WindowsJob', return_value=job) as create, \
                 memory.observe_load_memory(events.append):
             worker = ProcessWorker('openvino', self.model, 5, self.cancelled)
         create.assert_called_once_with(memory_limit_bytes=self.guard.allocation_limit_bytes)
-        self.assertEqual(self.context.Process.call_args.kwargs['args'][-1], 'bounded-worker')
+        self.assertEqual(self.context.Process.call_args.kwargs['args'][3], 'bounded-worker')
+        self.assertIsNone(self.context.Process.call_args.kwargs['args'][4])
         self.assertEqual([event['stage'] for event in events], ['initial', 'ready'])
         self.assertEqual(worker.load_memory['job_commit_limit_bytes'], job.memory_limit_bytes)
         self.assertEqual(worker.load_memory['job_peak_commit_bytes'], 7 * GIB)
@@ -292,7 +294,8 @@ class WorkerLoadGuardTests(unittest.TestCase):
                                               'sample_count': 2}
         self.guard.allocation_limit_bytes = None
         job = SimpleNamespace(name='uncapped-worker', memory_limit_bytes=None)
-        with patch('lazyrig.worker.os.name', 'nt'), \
+        with patch('lazyrig.native_activity.eligible', return_value=False), \
+                patch('lazyrig.worker.os.name', 'nt'), \
                 patch.object(windows_job, 'WindowsJob', return_value=job) as create:
             worker = ProcessWorker('openvino', self.model, 5, self.cancelled)
         create.assert_called_once_with(memory_limit_bytes=None)

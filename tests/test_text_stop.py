@@ -11,7 +11,7 @@ from test_core import wait_job
 from test_handoff import FixtureWorkers
 
 
-def _stop_child(conn, mode, model, job_name):
+def _stop_child(conn, mode, model, job_name, activity_words=None):
     if os.name != 'nt':
         os.setsid()
     conn.send({'kind': 'ready', 'pid': os.getpid(), 'cooperative_text_stop': True})

@@ -35,7 +35,8 @@ def release(version, **overrides):
 
 
 def ready():
-    return {'status': 'ready', 'installed': dict(CURRENT), 'target': '2026.4.1.0',
+    return {'status': 'ready', 'pair': {'generation': 0}, 'choices': [], 'allow_nightly': False,
+            'installed': dict(CURRENT), 'target': '2026.4.1.0',
             'latest_release': '2026.4.1.0', 'available': True, 'can_update': True,
             'check_id': 'abc123', 'checked_at': time.time(), 'message': 'Update available'}
 
@@ -296,7 +297,8 @@ class InstallTests(unittest.TestCase):
                 restoration = next(call for call in calls if '--force-reinstall' in call)
                 self.assertIn('openvino-genai==2026.4.0.0', restoration)
                 self.assertIn('--no-deps', restoration)
-                self.assertIn('check', calls[-1])
+                self.assertIn('check', calls[-2])
+                self.assertIn('lazyrig.probe', calls[-1])
 
     def test_download_failure_does_not_attempt_installation(self):
         with self.assertRaises(subprocess.CalledProcessError):
@@ -327,7 +329,7 @@ from pathlib import Path
 from lazyrig import runtime_update as update
 root = Path(sys.argv[1]); sys.prefix = str(root)
 update.update_paths = lambda: (root/'status.json', root/'update.log')
-def simulated_install(target, log):
+def simulated_install(target, log, *, pair_plan=None):
     (root/'installed').write_text(target)
     return 'succeeded', 'Simulated runtime installation'
 update.install_runtime = simulated_install
@@ -371,7 +373,7 @@ class LifecycleTests(unittest.TestCase):
     def test_channel_change_invalidates_pending_check_and_survives_restart(self):
         pending = threading.Event()
         entered = threading.Event()
-        def check(root, allow_nightly=False):
+        def check(root, allow_nightly=False, *, offline=False):
             if not allow_nightly:
                 entered.set()
                 pending.wait(3)

@@ -1,0 +1,55 @@
+.lram{padding:0;overflow:hidden;margin-top:18px}
+.lram-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;border-bottom:1px solid var(--line)}
+.lram-head h2{margin:0;font-size:15px}
+.lram-head select{width:auto;max-width:min(55%,290px);margin:0;font-size:13px;padding-block:6px}
+.lram-figure{display:grid;place-items:center;isolation:isolate;position:relative;background:radial-gradient(ellipse at center,var(--panel),var(--bg) 82%)}
+.lram-figure::before{content:"";position:absolute;inset:0;z-index:-1;background:radial-gradient(circle,var(--line) .6px,transparent 1px) center/22px 22px;mask-image:radial-gradient(ellipse at center,transparent 44%,#000 85%);pointer-events:none}
+.lram-stage{position:relative;width:min(100%,540px);aspect-ratio:600/406}
+.lram-stage svg{display:block;width:100%;height:100%}
+.lram-stage svg .lram-tile{fill:var(--panel);stroke:var(--line);stroke-width:.8;opacity:.64}
+.lram[data-resident=true] .lram-stage svg .lram-tile{fill:color-mix(in srgb,var(--line),var(--signal) 9%);stroke:color-mix(in srgb,var(--muted),var(--signal) 14%);stroke-width:.65;opacity:.73}
+.lram-stage .lram-light{fill:var(--signal);stroke:var(--signal);stroke-width:.85;opacity:0;pointer-events:none}
+.lram-stage .lram-envelope{opacity:0;pointer-events:none}
+.lram-stage .lram-envelope[data-held]{opacity:1}
+.lram-stage .lram-envelope .lram-light{opacity:1}
+/* An independent sheen softens sustained activity without inventing cell
+   activations. The measured outer envelope still owns starting and stopping. */
+@media (prefers-reduced-motion:no-preference){
+  .lram-stage .lram-envelope .lram-light{
+    animation:lram-cell-fade var(--lram-fade-cycle) linear var(--lram-fade-phase) infinite paused;
+  }
+  .lram-stage .lram-envelope[data-held] .lram-light{animation-play-state:running}
+  @keyframes lram-cell-fade{
+    0%,100%{opacity:.94}
+    74%{opacity:.61;animation-timing-function:ease-out}
+  }
+}
+.lram-core{position:absolute;inset:50% auto auto 50%;transform:translate(-50%,-50%);pointer-events:none;width:106px;text-align:center;line-height:1.2}
+.lram-core strong{display:block;font:555 clamp(15px,4vw,27px)/1.12 ui-monospace,Consolas,monospace;letter-spacing:-.06em;font-variant-numeric:tabular-nums}
+.lram-core small{display:block;margin-top:5px;font-size:10px;color:var(--muted)}
+.lram[data-active=true] .lram-core strong{color:var(--amber)}
+.lram-legend{list-style:none;padding:9px 16px;margin:0;display:flex;gap:4px 15px;align-items:center;justify-content:center;flex-wrap:wrap;border-top:1px solid var(--line)}
+.lram-legend li{font-size:11px;display:inline-flex;gap:5px;align-items:center;color:var(--muted)}
+.lram-legend i{width:9px;height:9px;display:inline-block;background:var(--signal);clip-path:polygon(25% 0,75% 0,100% 50%,75% 100%,25% 100%,0 50%)}
+.lram-legend li i{opacity:.68}
+.lram-footer{display:flex;justify-content:space-between;align-items:baseline;gap:3px 12px;flex-wrap:wrap;padding:6px 16px 11px;color:var(--muted);font-size:11px}
+.lram-footer p{margin:0}
+.lram [data-kind=text],.lram [data-kind=linear],.lram [data-kind=denoiser]{--signal:var(--amber)}
+.lram [data-kind=full]{--signal:#dd986b}
+.lram [data-kind=indexed]{--signal:#efd1a0}
+.lram [data-kind=bank]{--signal:#b9a2df}
+.lram [data-kind=vision]{--signal:#87bdae}
+.lram [data-kind=mtp]{--signal:#cc9bc6}
+.lram [data-kind=conditioner]{--signal:#aabed5}
+.lram [data-kind=vae]{--signal:#9daedb}
+.lram [data-kind=token_embedding]{--signal:var(--muted)}
+.lram [data-kind=ngram_embedding]{--signal:#abb9a3}
+@media(max-width:500px){.lram-head{padding-inline:11px}.lram-core{width:77px}.lram-core small{font-size:8px}.lram-legend{gap:4px 10px}.lram-footer{padding-inline:12px}}
+
+.lram-actions{display:flex;align-items:center;justify-content:flex-end;min-width:0;gap:8px}
+.lram-head .lram-actions select{max-width:min(100%,290px)}
+.lram-actions #lram-close{flex:none}
+[data-lram-toggle][aria-pressed=true]{color:var(--amber);border-color:color-mix(in srgb,var(--amber),var(--line) 55%);background:color-mix(in srgb,var(--amber),var(--panel) 90%)}
+
+.lram [data-kind=conv]{--signal:#9cb7d3}
+.lram [data-kind=windowed]{--signal:#e2c29f}

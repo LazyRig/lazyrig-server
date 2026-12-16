@@ -100,6 +100,16 @@ def _memory_adapter(core, device_id):
     return None
 
 
+def _remote_kv_candidate(core, device_id):
+    values = _property(core, device_id, 'OPTIMIZATION_CAPABILITIES')
+    if isinstance(values, str):
+        values = (values,)
+    if not isinstance(values, (list, tuple, set, frozenset)):
+        return False
+    return any(isinstance(value, str) and value.strip().upper() == 'GPU_USM_MEMORY'
+               for value in values)
+
+
 def discover_devices(core):
     """Return metadata for enumerated devices without altering saved settings.
 
@@ -126,8 +136,15 @@ def discover_devices(core):
         devices.append({'id': device_id, 'name': name, 'device_type': device_type,
                         'total_memory_gib': total, 'available_memory_gib': None,
                         'detected': True, 'canonical_id': device_id, 'memory_adapter': _memory_adapter(core, device_id),
+                        'kv_remote_memory': _gpu(device_id) and _remote_kv_candidate(core, device_id),
                         **support_metadata(device_id, name)})
     return devices
+
+
+def arc_pro_series(device):
+    arc_pro = re.search(r'\bIntel\b.*\bArc(?:\(TM\)|™)?\s+Pro\s+(B60|B70)\b',
+                        device.get('name') or '', re.IGNORECASE)
+    return arc_pro.group(1).upper() if arc_pro else ''
 
 
 def discrete_vram_tier(device):
@@ -140,9 +157,7 @@ def discrete_vram_tier(device):
     # The runtime can report usable capacity rather than the physical rating.
     # Round up only when near a tier, or for a recognized Arc Pro with a
     # matching capacity floor. Do not use shared RAM, free VRAM, or the budget.
-    arc_pro = re.search(r'\bIntel\b.*\bArc(?:\(TM\)|™)?\s+Pro\s+(B60|B70)\b',
-                        device.get('name') or '', re.IGNORECASE)
-    name = arc_pro.group(1).upper() if arc_pro else ''
+    name = arc_pro_series(device)
     if total >= 31.5 or (name == 'B70' and total >= 31):
         return 32
     if total >= 23.5 or (name == 'B60' and total >= 23):

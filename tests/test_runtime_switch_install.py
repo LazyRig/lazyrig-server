@@ -1,17 +1,21 @@
 """Version switches, durable rollback, and a previous install created before this feature."""
 import io
+import zipfile
+from contextlib import ExitStack
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from lazyrig import runtime_update as update
+from lazyrig import runtime_update as update, pair_update, pair_runtime
 
 
 class SimulatedInstaller:
     """Model pip's pinned downloads and installs without touching the test interpreter."""
     def __init__(self, root, versions):
-        self.root = Path(root)
+        self.root = Path(root).resolve()
+        self.site = self.root / 'site'
+        self.site.mkdir()
         self.versions = dict(versions)
         self.releases = {}
         self.calls = []
@@ -19,9 +23,18 @@ class SimulatedInstaller:
         self.offline = False
         (self.root / 'requirements-openvino.txt').write_text('openvino-genai>=2026.4,<2027.1\n')
 
+    def populate(self):
+        for name, version in self.versions.items():
+            folder = self.site / name.replace('-', '_')
+            folder.mkdir(exist_ok=True)
+            (folder / 'library.so.1').write_bytes(version.encode())
+
     def run(self, command, log, timeout=1800):
         self.calls.append(command)
         if len(self.calls) == self.fail_at:
+            if 'install' in command:
+                # Exercise recovery after pip has already removed one member.
+                (self.site / 'openvino' / 'library.so.1').unlink()
             import subprocess
             raise subprocess.CalledProcessError(1, command)
         pins = {name: value for arg in command if '==' in arg for name, value in [arg.split('==', 1)]}
@@ -34,16 +47,29 @@ class SimulatedInstaller:
                 pins = self.releases.get(version, dict.fromkeys(update.PACKAGES, version))
             for name, version in pins.items():
                 filename = name.replace('-', '_') + '-' + version + '-py3-none-any.whl'
-                (dest / filename).write_bytes(filename.encode())
+                with zipfile.ZipFile(dest / filename, 'w') as archive:
+                    archive.writestr(zipfile.ZipInfo(name.replace('-', '_') + '/library.so.1'), version)
         elif 'install' in command:
             self.versions.update(pins)
+            self.populate()
 
     def install(self, target, **options):
-        with patch.object(update, 'installed_versions', side_effect=lambda: self.versions.copy()), \
-             patch.object(update, '_installed_wheel_builds', return_value={}), \
-             patch.object(update, 'custom_runtime', return_value=False), \
-             patch.object(update, 'constraints_text', return_value=''), \
-             patch.object(update, 'run_command', side_effect=self.run):
+        self.populate()
+        store = self.root / '.runtime' / 'paired'
+        with ExitStack() as stack:
+            for obj, key, value in (
+                (pair_runtime, 'ROOT', self.root), (pair_runtime, 'STORE', store),
+                (pair_runtime, 'site_path', lambda: self.site),
+                (pair_update, 'STATE', store / 'state.json'), (pair_update, 'PENDING', store / 'pending.json'),
+                (pair_update, 'WHEELHOUSE', self.root / 'wheelhouse'),
+                (pair_update.stock_inventory, 'record', lambda *args: None),
+                (pair_update.stock_inventory, 'select', lambda: None),
+                (update, 'installed_versions', lambda: self.versions.copy()),
+                (update, '_installed_wheel_builds', lambda: dict.fromkeys(update.PACKAGES, '')),
+                (update, 'custom_runtime', lambda: False), (update, 'constraints_text', lambda **kw: ''),
+                (update, 'run_command', self.run),
+            ):
+                stack.enter_context(patch.object(obj, key, value))
             return update.install_runtime(target, io.StringIO(), self.root, **options)
 
 

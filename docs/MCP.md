@@ -42,15 +42,15 @@ Open API & server and choose Manage MCP connections.
 
 ![Open API & server and choose Manage MCP connections.](images/tutorial/v042-08-mcp-open-connections-manager.png)
 
-For a local command, enter the executable and a JSON array of arguments supplied by your MCP provider. This form is illustrative.
+For a local command, enter the executable and a JSON array of arguments supplied by your MCP provider.
 
 ![For a local command, enter the executable and a JSON array of arguments supplied by your MCP provider. This form is illustrative.](images/tutorial/v042-09-mcp-add-connection-local-example.png)
 
-For an existing Streamable HTTP server, enter its MCP endpoint instead. This loopback address is illustrative.
+For an existing Streamable HTTP server, enter its MCP endpoint instead.
 
 ![For an existing Streamable HTTP server, enter its MCP endpoint instead. This loopback address is illustrative.](images/tutorial/v042-10-mcp-add-connection-http-example.png)
 
-Save the connection, then click Connect. Blender is shown here as an already-connected example.
+Save the connection, then click Connect.
 
 ![Save the connection, then click Connect. Blender is shown here as an already-connected example.](images/tutorial/v042-11-mcp-connected-blender.png)
 
@@ -62,11 +62,11 @@ In Chat, select the connected provider under Tools for this chat.
 
 ![In Chat, select the connected provider under Tools for this chat.](images/tutorial/v042-13-mcp-select-blender-in-chat.png)
 
-For a first test, keep **Ask before each call** selected and inspect the tool request before approving it. The saved Blender example below uses automatic permissions, so no approval card is shown.
+For a first test, keep **Ask before each call** selected and inspect the tool request before approving it.
 
 ### Blender example: request and result
 
-The original request asks Blender to build a low-poly woodland cottage. A later MCP call returns the viewport to the chat.
+In a new, empty Blender scene, ask the model to make a low-poly cottage and return a view of the scene. Review each proposed action. If the connected tool provides a viewport image, you can inspect the result in the conversation.
 
 ![Original woodland cottage request in LazyRig Chat](images/tutorial/v042-01-blender-original-cottage-request.png)
 
@@ -135,7 +135,7 @@ bundle's dependencies according to its project configuration. The bundle import
 itself does not run uv. This behavior is distinct from importing a self-contained
 Node, Python or binary bundle.
 
-| Supported bundle feature | v0.42 behavior |
+| Supported bundle feature | v0.43 behavior |
 | --- | --- |
 | Manifest versions | `0.1`, `0.2`, `0.3` and `0.4`. |
 | Server types | `node`, `python`, `binary`, and `uv` with a `0.4` manifest. |
@@ -216,7 +216,7 @@ Open a new **General** scene in Blender. In LazyRig, open **Chat & vision**, cho
    > Make a low-poly woodland cottage with pine trees and a stepping-stone path.
 
 2. Review the tool request and choose **Run tool** if it matches what you asked for.
-3. When the scene is visible, ask for a viewport screenshot. The [example above](#blender-example-request-and-result) shows how the result appears in Chat.
+3. When the scene is visible, ask for a viewport screenshot. See the [example request](#blender-example-request-and-result).
 
 If no approval card appears, check that **Blender Lab** is selected for this conversation and that the connection asks for approval. If tools are listed but the scene query fails, check the running Blender add-on and its port. Blender Lab documents the [tools available in its bridge](https://projects.blender.org/lab/blender_mcp/src/branch/main/readme_tools.rst). Other providers may expose different names.
 

@@ -6,6 +6,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 import tempfile
 import threading
+import time
 from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
@@ -311,6 +312,118 @@ def scenario(browser, width, mtp_cache):
         assert not errors, errors
 
 
+def reopen_after_save(browser, width, hold_older):
+    """A slow poll must not reopen the prior settings or restore them on the next save."""
+    with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
+        folder = Path(temp)
+        cfg = fixture_config(folder)
+        for ext in ('xml', 'bin'):
+            (folder / 'export' / ('openvino_mtp_model.' + ext)).write_text('fixture')
+        cfg['models'][0]['scheduler_config'] = dict(enable_prefix_caching=True, max_num_batched_tokens=2048)
+        svc = Service(cfg)
+        stack.callback(svc.close)
+        svc.detected['mtp_prefix_caching_supported'] = False
+        real = svc.state
+        armed = threading.Event()
+        entered = {active: threading.Event() for active in (False, True)}
+        allow = {active: threading.Event() for active in (False, True)}
+
+        def guarded(*args, **kwargs):
+            # Delay only completed dashboard GET snapshots. Never modify their contents
+            # or block the POST that saves and returns the canonical model settings.
+            response = real(*args, **kwargs)
+            if armed.is_set() and kwargs.get('summary'):
+                before_write = response['models'][0].get('mtp', {}).get('enabled', False)
+                if not before_write or hold_older:
+                    entered[before_write].set()
+                    if not allow[before_write].wait(8):
+                        raise TimeoutError("Test failed to release dashboard response")
+            return response
+
+        svc.state = guarded
+        http = stack.enter_context(ThreadingHTTPServer(('127.0.0.1', 0), handler(svc)))
+        server = threading.Thread(target=http.serve_forever, daemon=True)
+        server.start()
+        stack.callback(server.join, 4)
+        stack.callback(http.shutdown)
+        page = browser.new_page(viewport={'width': width, 'height': 900}, service_workers='block')
+        stack.callback(page.close)
+        errors = []
+        page.on('pageerror', lambda err: errors.append(str(err)))
+        page.set_default_timeout(5000)
+        page.goto(f'http://127.0.0.1:{http.server_port}')
+        expect(page.locator('#connection')).to_have_text('Server online')
+        form = page.locator('#model-form')
+        selector = form.locator('[name=mtp_enabled]')
+        reuse = form.locator('[name=runtime_enable_prefix_caching]')
+        def intercepted(before_write):
+            deadline = time.monotonic() + 3
+            while not entered[before_write].is_set() and time.monotonic() < deadline:
+                # Service Playwright's loopback route callbacks. Only the real HTTP
+                # handler's event can advance the test to a pending response.
+                page.wait_for_timeout(10)
+            return entered[before_write].is_set()
+
+
+        def open_model():
+            page.locator('[data-edit="qwen-chat"].model-name').first.click()
+            form.locator('#model-tab-generation').click()
+
+        def save():
+            with page.expect_response(lambda r: r.url.endswith('/api/settings') and r.request.method == 'POST') as ack:
+                form.locator('[type=submit]').click()
+            assert ack.value.ok
+            expect(form).to_be_hidden()
+            return ack.value.json()['models'][0]['mtp']['enabled']
+
+        open_model()
+        selector.select_option('true')
+        assert save() is True
+        page.wait_for_function('()=>!pendingRefresh && state.models[0].mtp.enabled===true')
+        open_model()
+        selector.select_option('false')
+        expect(reuse).to_be_enabled()
+        armed.set()
+        try:
+            if hold_older:
+                page.evaluate('()=>{ void refresh(); }')
+                assert intercepted(True), 'No snapshot from before the write'
+            assert save() is False
+            assert svc.model('qwen-chat')['mtp']['enabled'] is False
+            allow[True].set()
+            assert intercepted(False), 'No snapshot after the write'
+            open_model()
+            observed = dict(width=width, old_response_pending_at_save=hold_older, mtp_in_post=False,
+                            reopened_mtp=selector.input_value() == 'true', prefix_disabled=reuse.is_disabled())
+        finally:
+            armed.clear()
+            for event in allow.values():
+                event.set()
+        page.wait_for_function('()=>!pendingRefresh && state.models[0].mtp.enabled===false')
+        observed['mtp_after_poll'] = selector.input_value() == 'true'
+        form.locator('#model-tab-general').click()
+        form.locator('[name=idle_timeout_seconds]').fill('177')
+        observed['mtp_after_unrelated_edit'] = save()
+        page.wait_for_function('()=>!pendingRefresh')
+        assert svc.model('qwen-chat')['idle_timeout_seconds'] == 177
+        assert observed['mtp_after_unrelated_edit'] == svc.model('qwen-chat')['mtp']['enabled']
+        assert not errors and not svc.running and not svc.scheduler.resident
+        for field in ('reopened_mtp', 'prefix_disabled', 'mtp_after_poll', 'mtp_after_unrelated_edit'):
+            assert observed[field] is False, (field, observed)
+        persisted = json.loads(svc.settings_path.read_text(encoding='utf-8'))
+        saved = next(m for m in persisted['models'] if m['id'] == 'qwen-chat')
+        assert saved['mtp']['enabled'] is False and saved['idle_timeout_seconds'] == 177
+        # Release the service's data lock before checking the original launch config.
+        stack.close()
+        restored = Service(cfg)
+        try:
+            model = restored.model('qwen-chat')
+            assert model['mtp']['enabled'] is False and model['idle_timeout_seconds'] == 177
+            assert not restored.running and not restored.scheduler.resident
+        finally:
+            restored.close()
+
+
 if __name__ == '__main__':
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.environ.get('CHROMIUM_EXECUTABLE'))
@@ -319,5 +432,8 @@ if __name__ == '__main__':
                 for mtp_cache in (False, True):
                     scenario(browser, width, mtp_cache)
                     print(f'PASS: sparse prefill, MTP cache support={mtp_cache}, saved settings ({width}px).', flush=True)
+                for hold_older in (False, True):
+                    reopen_after_save(browser, width, hold_older)
+                    print(f'PASS: reopen, unrelated edit and restart, older poll={hold_older} ({width}px).', flush=True)
         finally:
             browser.close()

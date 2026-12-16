@@ -4,7 +4,7 @@
 `start-server.bat`.** It runs setup if the application environment is missing,
 then starts LazyRig. You do not need to install Python manually.
 
-> **Already installed?** Stop LazyRig, copy the new release files over your existing installation, and start again. See [upgrade and rollback](UPGRADING.md).
+> **Already installed?** Back up the stopped installation and use a separate folder. See [upgrade and rollback](UPGRADING.md).
 
 ## First run
 
@@ -12,7 +12,7 @@ Choose a short writable installation path, such as `C:\AI\lazyrig-server`, if
 you plan to convert models. With Windows long paths disabled, installing the
 converter in a deeply nested folder can fail while pip writes PyTorch headers.
 
-1. Use the supplied `LazyRig_Server_v0.42.zip`.
+1. Use the supplied `LazyRig_Server_v0.43.zip`.
 2. Right-click the ZIP and choose **Extract All**. Use a writable location such
    as `C:\LazyRig`; open the extracted `lazyrig-server` folder. Keep the package
    together rather than moving a launcher out of it.
@@ -27,7 +27,7 @@ converter in a deeply nested folder can fail while pip writes PyTorch headers.
    The console prints the address for manual access. **Server online** confirms the
    browser is connected. A fresh installation starts with an empty model list.
 
-Continue with the [illustrated getting-started tutorial](GETTING-STARTED.md#2-add-your-first-model).
+Continue with the [getting-started tutorial](GETTING-STARTED.md#2-add-your-first-model).
 
 ## Windows publisher warning
 
@@ -88,6 +88,9 @@ runs; later conversation/tool stages need the browser again.
 
 ## Repair an interrupted or moved installation
 
+If this installation has retained runtime history, use [offline recovery](RUNTIME-UPDATES.md) first. The setup script preserves recovery files. The following repair instructions apply only to installations without a managed runtime history.
+
+
 Stop the server first. To repair the standard installation, open Command Prompt in the LazyRig folder and run:
 
 ```bat
@@ -109,11 +112,7 @@ absolute paths. Use `setup-portable.bat` if the installation uses a private runt
 
 ## Upgrade without losing your work
 
-Stop LazyRig, copy the contents of the new ZIP’s `lazyrig-server` folder into your existing LazyRig folder, choose **Replace** for matching files, then start as usual.
-
-You do not need a fresh folder or another setup run. Your settings, models and
-server data stay in place. Use the same browser profile and dashboard address
-for your existing chats. See [upgrade and rollback](UPGRADING.md).
+Follow [upgrade and rollback](UPGRADING.md). Copy your stopped data and keep the existing installation available until the new version passes your checks.
 
 ## Quick troubleshooting
 

@@ -7,6 +7,14 @@
 *.bat text eol=crlf
 *.ps1 text eol=crlf
 
+# Native distribution metadata and notices are verified as raw bytes.
+*.dll binary
+/runtime-packs/seed/** -text
+/licenses/vendors/** -text
+/licenses/native/** -text
+/NOTICE text eol=lf
+/diagnostics/native-source/itt-reference/** -text
+
 # Defense in depth for accidental additions to future source archives.
 /CREATOR-START-HERE.md export-ignore
 /maintainer export-ignore

@@ -1,0 +1,476 @@
+{
+  "app_build": "20261215.1",
+  "dependencies": {
+    "genai_modules_off": [
+      "GGUF",
+      "XGrammar",
+      "Misaki",
+      "Python extension",
+      "JS",
+      "Samples",
+      "Tests",
+      "Tools"
+    ],
+    "official_wheels": {
+      "openvino": {
+        "archive": "openvino-2027.0.0.dev20261211-24323-cp313-cp313-win_amd64.whl",
+        "notices": {
+          "openvino-2027.0.0.dev20261211.dist-info/licenses/LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+          "openvino-2027.0.0.dev20261211.dist-info/licenses/licensing/onednn_third-party-programs.txt": "f1b16991dfe8488f3f5f07cccba575c31c91175a9f2c8d9e1569665f86e0b2f6",
+          "openvino-2027.0.0.dev20261211.dist-info/licenses/licensing/onetbb_third-party-programs.txt": "b10997cc50652ba6ab365e3bc43e13057681cd4a56533b46171529bd249749f3",
+          "openvino-2027.0.0.dev20261211.dist-info/licenses/licensing/runtime-third-party-programs.txt": "caf4040a8c3043c9fdc7638ccc61078b40ce623e69e3bcd2bc544ae70a368b2f"
+        },
+        "sha256": "260a6cfce32853200e3d917844222ecbc5a79932a501fa83de84548bf966c39a"
+      },
+      "openvino-genai": {
+        "archive": "openvino_genai-2027.0.0.0.dev20261211-3015-cp313-cp313-win_amd64.whl",
+        "notices": {
+          "openvino_genai-2027.0.0.0.dev20261211.dist-info/LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+          "openvino_genai-2027.0.0.0.dev20261211.dist-info/third-party-programs.txt": "d9b815b6614fe936d53656b5e7a859ed38cf88646732ea739c121d82c074c4aa"
+        },
+        "sha256": "f5db9a3c52f3108a16d55c2876670093673c73ffa30829fe3cc834312470566e"
+      },
+      "openvino-tokenizers": {
+        "archive": "openvino_tokenizers-2027.0.0.0.dev20261211-py3-none-win_amd64.whl",
+        "notices": {
+          "openvino_tokenizers-2027.0.0.0.dev20261211.dist-info/LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+          "openvino_tokenizers-2027.0.0.0.dev20261211.dist-info/third-party-programs.txt": "2ff6b0591db27bd4fe22dc00312309f1eaae7fc79a8c3a84fbc2c1522cf9f8a4"
+        },
+        "sha256": "5f06e3780b2268bf35879fe9d86b8d4aec282ebd15c269e397b9f14fdd92416f"
+      }
+    },
+    "openvino_sdk_sha256": "260a6cfce32853200e3d917844222ecbc5a79932a501fa83de84548bf966c39a",
+    "python_extension": "The separately installed official package supplies the Python binding."
+  },
+  "hash_convention": "Raw file SHA-256. The input inventory digest addresses a sorted JSON object of relative names and file hashes. Changes exclude newline-only differences. PE surface covers export names, ordinals, forwarders and direct/delayed imports. Equal PE names alone do not establish functional compatibility.",
+  "modules": {
+    "diagnostics/lr_live_activity.dll": {
+      "actual_linker_inputs": [
+        "advapi32.lib",
+        "comdlg32.lib",
+        "gdi32.lib",
+        "kernel32.lib",
+        "msvcprt.lib",
+        "msvcrt.lib",
+        "oldnames.lib",
+        "ole32.lib",
+        "oleaut32.lib",
+        "shell32.lib",
+        "ucrt.lib",
+        "user32.lib",
+        "uuid.lib",
+        "vcruntime.lib",
+        "winspool.lib"
+      ],
+      "amd64": true,
+      "delay_imports": {},
+      "exports": 19,
+      "imports": {
+        "api-ms-win-crt-convert-l1-1-0.dll": 1,
+        "api-ms-win-crt-heap-l1-1-0.dll": 4,
+        "api-ms-win-crt-math-l1-1-0.dll": 1,
+        "api-ms-win-crt-runtime-l1-1-0.dll": 12,
+        "api-ms-win-crt-string-l1-1-0.dll": 3,
+        "kernel32.dll": 22,
+        "msvcp140.dll": 28,
+        "vcruntime140.dll": 12,
+        "vcruntime140_1.dll": 1
+      },
+      "normalized_source_sha256": {
+        "CMakeLists.txt": "a89183cb95ab63533723aff3314161dd870d0589ce4a40d88f18238c8f299b61",
+        "activity.cpp": "cbf3fe1dbabab45d0997b2045c2f9caf6445263f7b5431560f3e076a35d0455c",
+        "activity.def": "d600c64e8d5cbe2120155f72be7b57146f52c966492bc60675e7ca966bdeef55",
+        "itt-reference/ittnotify.h": "abb1155c0f2b9c338f7452952761cdc553b5e49e4c49d2490d4ac672c7dc54b0"
+      },
+      "notes": "Retained target and sources match. Source CMake omits an unrelated diagnostic target. The ITT reference uses the BSD-3-Clause option.",
+      "pe_surface_sha256": "45cc8aca9d428b73ac23ae25f2fb68f97a39aa6d6b471e7f0af2bf63d412198d",
+      "project": "LazyRig activity observer",
+      "sha256": "4aab49cdb522dbae78a837072e12df3d9f00400c54e83f3058b6892a8ac2c61f",
+      "source": "diagnostics/native-source/ in the Source ZIP"
+    },
+    "runtime-packs/seed/openvino_genai.dll": {
+      "actual_linker_inputs": [
+        "advapi32.lib",
+        "comdlg32.lib",
+        "gdi32.lib",
+        "kernel32.lib",
+        "msvcprt.lib",
+        "msvcrt.lib",
+        "oldnames.lib",
+        "ole32.lib",
+        "oleaut32.lib",
+        "openvino.lib",
+        "shell32.lib",
+        "tbb12.lib",
+        "ucrt.lib",
+        "user32.lib",
+        "uuid.lib",
+        "vcruntime.lib",
+        "winspool.lib"
+      ],
+      "additional_local_inputs": 6,
+      "amd64": true,
+      "build_source_inventory_sha256": "cc0a863287fbb00555ea299f2adfe80d92cb1eb8fe1367bfe06f3a83cda14bb2",
+      "delay_imports": {},
+      "dependency_inventory_sha256": {
+        "minja": "20c66c63a3bdc5bd6e2793b9ffbb95ec7b6d94709edebdaa0e0e8cbe2f08f76d",
+        "nlohmann_json": "07b8bc6aa5439cf2573a0f2e83eda6d1c36837114c63664e38d5e9df90547058",
+        "safetensors.h": "49d9299f9d547597d20aad5f0b77047d373e48c6253c94754db132579931938a"
+      },
+      "exports": 1355,
+      "imports": {
+        "api-ms-win-crt-convert-l1-1-0.dll": 7,
+        "api-ms-win-crt-environment-l1-1-0.dll": 4,
+        "api-ms-win-crt-filesystem-l1-1-0.dll": 2,
+        "api-ms-win-crt-heap-l1-1-0.dll": 4,
+        "api-ms-win-crt-locale-l1-1-0.dll": 2,
+        "api-ms-win-crt-math-l1-1-0.dll": 32,
+        "api-ms-win-crt-runtime-l1-1-0.dll": 15,
+        "api-ms-win-crt-stdio-l1-1-0.dll": 16,
+        "api-ms-win-crt-string-l1-1-0.dll": 10,
+        "api-ms-win-crt-time-l1-1-0.dll": 3,
+        "kernel32.dll": 42,
+        "msvcp140.dll": 169,
+        "openvino.dll": 1053,
+        "vcruntime140.dll": 18,
+        "vcruntime140_1.dll": 1
+      },
+      "link_inputs": [
+        "openvino.lib",
+        "tbb12.lib",
+        "kernel32.lib",
+        "user32.lib",
+        "gdi32.lib",
+        "winspool.lib",
+        "shell32.lib",
+        "ole32.lib",
+        "oleaut32.lib",
+        "uuid.lib",
+        "comdlg32.lib",
+        "advapi32.lib"
+      ],
+      "modifications": "Modified by LazyRig. See NOTICE and the file version resource.",
+      "pe_surface_sha256": "ab62d985bf40cb808a51ebf77d3a4ed3c22343b396a95a6a10e423a43f8dca3f",
+      "project": "OpenVINO GenAI",
+      "runtime_link": "MultiThreadedDLL",
+      "sha256": "1bd8134c380e842e2ad1e47fbac210cc97f18c11cd4c76d857ee75fa89c9fd2e",
+      "upstream": "https://github.com/openvinotoolkit/openvino.genai/tree/b5dd304ac5b08c43e2ee59cad53e23b1712c4181",
+      "upstream_archive_sha256": "6a4ac8117cadc9f992f603fb31ea9cf1e57d59cf699a4792aa4705af22300923",
+      "upstream_changes": {
+        "cmake/templates/vs_version.rc.in": {
+          "base_file_sha256": "b6cf11c66074f4034f62fe4f98e0ff538fe73880167b97c6516781b0dbb871ae",
+          "build_input_sha256": "ea61bc182a44b7faef4eb4c28c1fb361dd242d56646eb6d81a13408d21454a36"
+        },
+        "src/cpp/src/continuous_batching/cache/block_manager.hpp": {
+          "base_file_sha256": "49f37f75da6f1266bc4b6bbd816ca1be877620b1e1d18e5defe9e3a5a6ef8226",
+          "build_input_sha256": "e4cefe9f423fb393fe9402242cfe5da7a3b765a2fb14edd26dbc8ef3e3579a13"
+        },
+        "src/cpp/src/continuous_batching/cache/cache_orchestrator.hpp": {
+          "base_file_sha256": "b04943c2c701a03cbda4784aae2e957286c91725a162c7ccd2926efd675a8e13",
+          "build_input_sha256": "9de78f9035e7d4025baeda6214e15bdd763c4edbe2bfbd4b38d7a9cbecccc66f"
+        },
+        "src/cpp/src/continuous_batching/cache/kv_cache_manager.hpp": {
+          "base_file_sha256": "477cee67b1e927a7d048a924287db09395cf8865fc0167526ad3e2e549569894",
+          "build_input_sha256": "44baaabad1c1cb053320ee88f9b65ac80249e3b3ef8ebad29f358b5cc18c5e7a"
+        },
+        "src/cpp/src/continuous_batching/model_runner.hpp": {
+          "base_file_sha256": "f74acaf3a4e7a33a84268019fbed626466a22f239fc90947382dde6039c676f2",
+          "build_input_sha256": "a1a5f6bedf62c5f7260ca4c92f01b0783f1cec3d839b7255ee2553f992d7c483"
+        },
+        "src/cpp/src/continuous_batching/pipeline_base.cpp": {
+          "base_file_sha256": "d6b856319f1874a7be4adea82150f232201a58d20e134d699598b328a5304655",
+          "build_input_sha256": "ebd298580d28434718fa5701d7a1d0aa9f3a7861737aeb6217b5d8af0662dbc1"
+        },
+        "src/cpp/src/continuous_batching/pipeline_base.hpp": {
+          "base_file_sha256": "efab94d36e6cdb1043546e4f5db44f95144f8854c51d03c719ded8836692c55f",
+          "build_input_sha256": "03f273745cb2d406e2cb6d171b8e5db81c2932f25e5268340396a2548137baf8"
+        },
+        "src/cpp/src/continuous_batching/pipeline_impl.cpp": {
+          "base_file_sha256": "25eecc7e2ef5d2f46342621490b08eaf9bdff597f3c0025bfc3df28b51ec03ed",
+          "build_input_sha256": "e67474d13ae51cc82b813fc2eac4916ac9939cd0fd22fde07ff3fb71cc184f4f"
+        },
+        "src/cpp/src/continuous_batching/pipeline_impl.hpp": {
+          "base_file_sha256": "0e9c8ce794f429752d8209f073c6585b04d9e2fad52627b94bb2b8d1512974ec",
+          "build_input_sha256": "824154ae967e703a1150adb88cc4ff71929540bb820c073164857ff44dd43cfc"
+        },
+        "src/cpp/src/continuous_batching/scheduler.hpp": {
+          "base_file_sha256": "9793dfebcf28783fcc47be89ad01cf06fc1380dc065023ca3beed76de5d35c08",
+          "build_input_sha256": "5370fadffb30e87bb6c8ad2c57db2a1f04746bc74c72104bbc1320f7bf424f20"
+        },
+        "src/cpp/src/prompt_lookup/continuous_batching_for_prompt_lookup.cpp": {
+          "base_file_sha256": "c13661102baaf4f6ea65b5c22255334252de7f4e45d8fbc43e81876e3e588cc2",
+          "build_input_sha256": "253770fef029585f0a3e472f8e795141d4ffaf77f4e55b3beedc36f806a5db74"
+        },
+        "src/cpp/src/speculative_decoding/continuous_batching/fast_draft_strategy.cpp": {
+          "base_file_sha256": "352c20b788ec68369b3fd45c8b4e6a042f1bdc0676ed28ba4ee5b68d2eb38461",
+          "build_input_sha256": "a8f8a1abb9e0cef6d90d5db10cf2a43738d12b55e05e92548301841a68375e42"
+        },
+        "src/cpp/src/speculative_decoding/continuous_batching/pipeline_impl.cpp": {
+          "base_file_sha256": "84acbbcf233a228e39b8995b7e018a91cf6c25c12e840e770d69d290b647a2ab",
+          "build_input_sha256": "2ca63b7b16d809871165be706a793db6006534c689346f129c301c70d14e186e"
+        },
+        "src/cpp/src/speculative_decoding/continuous_batching/pipeline_impl.hpp": {
+          "base_file_sha256": "0a1005df0b14532c68511b49216f293b2da576f68b94153ea0a3276a082ed2db",
+          "build_input_sha256": "1793797dccee230ac6bd31c3f383f2f3cbe3b981dcf132797f6e1de28d9c41c6"
+        },
+        "src/cpp/src/visual_language/embedding_model.cpp": {
+          "base_file_sha256": "1abeab3caedd8884381f66c22ea862f9572e44b74210ccbbcc9a0049f2748c09",
+          "build_input_sha256": "35f25198a493811e33f52cf32b4abfc84efac5f1c25f347edaa7b2ab0042dca8"
+        },
+        "src/cpp/src/visual_language/inputs_embedder.cpp": {
+          "base_file_sha256": "32d8bc2abc58d1d1837870cc2e1e9957f0b496b7a09985c7995fe2a73a5d6245",
+          "build_input_sha256": "ab47c7f6822ca63feeef194b59bc1ffdd08e89be476f238e1d4473ac25fbc826"
+        },
+        "src/cpp/src/visual_language/qwen4_exp/classes.cpp": {
+          "base_file_sha256": "7ceced6df18477b99183276f920b95482d54726268b36c8af2baf0011063a186",
+          "build_input_sha256": "d4ba22aa996e81d31aac5040ccd95984d6a92fdad3dfed737f071ac013307e40"
+        }
+      }
+    },
+    "runtime-packs/seed/openvino_intel_gpu_plugin.dll": {
+      "actual_linker_inputs": [
+        "advapi32.lib",
+        "comdlg32.lib",
+        "dxgi.lib",
+        "gdi32.lib",
+        "kernel32.lib",
+        "libittnotify.lib",
+        "msvcprt.lib",
+        "msvcrt.lib",
+        "oldnames.lib",
+        "ole32.lib",
+        "oleaut32.lib",
+        "opencl.lib",
+        "openvino.lib",
+        "openvino_intel_gpu_cm_backend.lib",
+        "openvino_intel_gpu_common_backend.lib",
+        "openvino_intel_gpu_cpu_backend.lib",
+        "openvino_intel_gpu_graph.lib",
+        "openvino_intel_gpu_kernels.lib",
+        "openvino_intel_gpu_ocl_backend.lib",
+        "openvino_intel_gpu_ocl_v2_backend.lib",
+        "openvino_intel_gpu_onednn_backend.lib",
+        "openvino_intel_gpu_runtime.lib",
+        "openvino_itt.lib",
+        "openvino_onednn_gpu.lib",
+        "openvino_reference.lib",
+        "openvino_shape_inference.lib",
+        "openvino_shutdown.lib",
+        "openvino_util.lib",
+        "pugixml.lib",
+        "setupapi.lib",
+        "shell32.lib",
+        "shlwapi.lib",
+        "tbb12.lib",
+        "ucrt.lib",
+        "user32.lib",
+        "uuid.lib",
+        "vcomp.lib",
+        "vcruntime.lib",
+        "winspool.lib"
+      ],
+      "additional_local_inputs": 8,
+      "amd64": true,
+      "build_source_inventory_sha256": "a8206de15ec177d892e57b13415e24cffca2cd45593f13241ac9217d61d08e49",
+      "delay_imports": {},
+      "exports": 7,
+      "generated_kernel_snapshots": {
+        "cm_xetla.h": "221277fb0be766837fd24ba4b95720d97c7b273941bbb00c8f462346ddcbfe9d",
+        "gpu_cm_kernel_headers.inc": "4604b9cc0aea1fea864b2a1b927452b8bd3445023e2d7de2e7f764d78e56da24",
+        "gpu_cm_kernel_sources.inc": "cb399f13fb6f06c12c26b58ee587f4b1879ecc23278349eb8c39ba01db3b1e2c",
+        "gpu_ocl_kernel_headers.inc": "4384e3ac40dcf6252897a78937abb24d55d097a43edc83d3aec90e9ff372aa2a",
+        "gpu_ocl_kernel_sources.inc": "98c49901202a8cdee3a858d7da373a47c05059a2971bb4325579835fac171f1d",
+        "ks_primitive_db.inc": "9df01601741eabecc1780d2425adebaa2fe8a2726f7871369513b4b51977bce5",
+        "ks_primitive_db_batch_headers.inc": "470b834fc38983b6ab5f1305004cc10aae07003d34458753a784152ec38eec52",
+        "ternocl_int2_kernels.inc": "a372f8ce9d766f7a596d950d311d972740eaa9fb2d0b2c28e55533eb4a1a4934"
+      },
+      "imports": {
+        "api-ms-win-crt-convert-l1-1-0.dll": 4,
+        "api-ms-win-crt-environment-l1-1-0.dll": 1,
+        "api-ms-win-crt-filesystem-l1-1-0.dll": 3,
+        "api-ms-win-crt-heap-l1-1-0.dll": 6,
+        "api-ms-win-crt-locale-l1-1-0.dll": 1,
+        "api-ms-win-crt-math-l1-1-0.dll": 25,
+        "api-ms-win-crt-runtime-l1-1-0.dll": 15,
+        "api-ms-win-crt-stdio-l1-1-0.dll": 19,
+        "api-ms-win-crt-string-l1-1-0.dll": 16,
+        "kernel32.dll": 75,
+        "msvcp140.dll": 181,
+        "opencl.dll": 63,
+        "openvino.dll": 2479,
+        "setupapi.dll": 5,
+        "tbb12.dll": 12,
+        "vcruntime140.dll": 21,
+        "vcruntime140_1.dll": 1
+      },
+      "link_inputs": [
+        "openvino_shutdown.lib",
+        "openvino_intel_gpu_graph.lib",
+        "pugixml.lib",
+        "openvino_intel_gpu_common_backend.lib",
+        "openvino_intel_gpu_cpu_backend.lib",
+        "openvino_intel_gpu_ocl_backend.lib",
+        "openvino_intel_gpu_ocl_v2_backend.lib",
+        "openvino_intel_gpu_onednn_backend.lib",
+        "openvino_intel_gpu_cm_backend.lib",
+        "openvino_shape_inference.lib",
+        "openvino_intel_gpu_kernels.lib",
+        "openvino_intel_gpu_runtime.lib",
+        "openvino.lib",
+        "setupapi.lib",
+        "openvino_reference.lib",
+        "openvino_itt.lib",
+        "libittnotify.lib",
+        "openvino_util.lib",
+        "Shlwapi.lib",
+        "openvino_onednn_gpu.lib",
+        "tbb12.lib",
+        "OpenCL.lib",
+        "kernel32.lib",
+        "user32.lib",
+        "gdi32.lib",
+        "winspool.lib",
+        "shell32.lib",
+        "ole32.lib",
+        "oleaut32.lib",
+        "uuid.lib",
+        "comdlg32.lib",
+        "advapi32.lib"
+      ],
+      "modifications": "Modified by LazyRig. See NOTICE and the file version resource.",
+      "pe_surface_sha256": "7a03c17144356538c41426d9a4d3e570d2968979caec39c99493acd2a7afd22c",
+      "project": "OpenVINO Intel GPU plugin",
+      "runtime_link": "MultiThreadedDLL",
+      "sha256": "384a109c3b85f4d16b9f1e87f48ee279af956890af9ff6c4cf25d5b5bf5e64ea",
+      "upstream": "https://github.com/openvinotoolkit/openvino/tree/50d1f85770d4fd9822018afdaceea00ec3689572",
+      "upstream_changes": {
+        "cmake/developer_package/vs_version/vs_version.rc.in": {
+          "base_file_sha256": "90f167e12f7bc2ac49bca11f223e73b3e024b3117243873832796f10dc3e07fa",
+          "build_input_sha256": "cb400078508f0af27d7c6a0d114f9571a5a6a642596caee00bf8f8fab740ae90"
+        },
+        "src/plugins/intel_gpu/include/intel_gpu/graph/network.hpp": {
+          "base_file_sha256": "3efc4d3e3d74f4e2449c7df83b00db5d2c56a35abfe2590e7746b451d86c0b9a",
+          "build_input_sha256": "6d61e86623f9b7c0be6e5b3152e80dd44d588bc4cf4d908af75b617e211c437b"
+        },
+        "src/plugins/intel_gpu/src/graph/impls/ocl_v2/gather_matmul/gather_matmul.cpp": {
+          "base_file_sha256": "5b5ba9018f61770fba49be03b27e8e187a7c9b767b4093a6918f4fcde0a75f1e",
+          "build_input_sha256": "70b09c46ab6ad6a32ed2e962ad3de522948fb99ae2af3be03f5312cb73cce49a"
+        },
+        "src/plugins/intel_gpu/src/graph/impls/ocl_v2/moe/moe_3gemm_swiglu_opt.cpp": {
+          "base_file_sha256": "14bdd5767258a7e18a4f181c89b4e58c9e36dd08d3b6a4b095b564d105a4fcac",
+          "build_input_sha256": "76a1499503d9a84098a7e6dec8ec4f165d6c3dce1fd0bb13ba2395212be60a3a"
+        },
+        "src/plugins/intel_gpu/src/graph/impls/ocl_v2/paged_gated_delta_net.cpp": {
+          "base_file_sha256": "19505586517f49af72ebd83429f6457ce54b112c3e5674ebbb633166053a9f39",
+          "build_input_sha256": "415a11910df4cb9f0d15b69fcdcced5f71316c03d7d233f3ce2bf82c5b90e73f"
+        },
+        "src/plugins/intel_gpu/src/graph/impls/ocl_v2/paged_gated_delta_net_short.cl": {
+          "base_file_sha256": "c7efa89887fa0760b9e4cacff6a0a99226562ccf8682e608a18300933197939e",
+          "build_input_sha256": "d7d4c01a534f9389805d011459ec3c9406f451fbd48265bb606a7cfa2d5ea8b9"
+        },
+        "src/plugins/intel_gpu/src/graph/impls/ocl_v2/primitive_ocl_base.hpp": {
+          "base_file_sha256": "bcfedd74aed751ea87a68be0b90a449b648b44c2f6dc70ae7d1f4a4850e510ac",
+          "build_input_sha256": "7ef8bbd705e86718295ac663c5036f2401947e015f9484c012ad448c3d0c958c"
+        },
+        "src/plugins/intel_gpu/src/graph/impls/ocl_v2/qsa_indexer/paged_qsa_indexer.cpp": {
+          "base_file_sha256": "cd437a864b7e4189c982cebc08138961ca0f73c0f57f56e5a02fc9900bcdb839",
+          "build_input_sha256": "5f9b93c0ca22329ea768e47ec8bd683cf7f46b09f75eca05269f42bfd0ffebb3"
+        },
+        "src/plugins/intel_gpu/src/graph/impls/ocl_v2/qsa_indexer/paged_qsa_indexer.hpp": {
+          "base_file_sha256": "705172af144c6325bbafd770660e18028056c7bdac86e2c7c36199c641704c52",
+          "build_input_sha256": "48bf6b5115b7b9b131ed4e6a5cb1aceeddb538ac027a1898dac54edce0f8b334"
+        },
+        "src/plugins/intel_gpu/src/graph/impls/ocl_v2/qsa_indexer_topk.cl": {
+          "base_file_sha256": "f1d50415bb66d7e8172661c4e64d95d44ed375e6f9f485137a86695b00d64965",
+          "build_input_sha256": "72e40135999f54a2d747c442f6dfe4f2fb84260f42efeeb3bf0b3cace3f87bef"
+        },
+        "src/plugins/intel_gpu/src/graph/impls/ocl_v2/sources.cmake": {
+          "base_file_sha256": "b433bd4acfed73e26b8b71e6c92defeeb10bac0045407a01c0f3395ba78ecb04",
+          "build_input_sha256": "04c40e31225f365120c5871c0083925e0f551c67bf2ea9cbc2d65a4f01c994a0"
+        },
+        "src/plugins/intel_gpu/src/graph/impls/ocl_v2/sparse_attention/sparse_pa.cpp": {
+          "base_file_sha256": "717c21255a3b6b4a799cea8f1cfbccf369479f68c173e9bfcb9da73e8837b403",
+          "build_input_sha256": "c835ef12b28fb8e53bfdb724c0401011038d14ed0a248cef55837da4ac497ea7"
+        },
+        "src/plugins/intel_gpu/src/graph/impls/ocl_v2/sparse_attention_kv_write.cl": {
+          "base_file_sha256": "69172a78fd7a1995de2013b44a73cd1193271fbf6a6a3aeb5ff6b3e7d098baa4",
+          "build_input_sha256": "8f240a098111d25437ee2ffb793634a82322af090b1ac6105f84082066476bb6"
+        },
+        "src/plugins/intel_gpu/src/graph/impls/onednn/primitive_onednn_base.h": {
+          "base_file_sha256": "c659f00638598d802a30dbb6e63914cedee76effb84547faf03d8f70a5235f40",
+          "build_input_sha256": "4f13842ea97262a5695f2419f379103d38fe162afa2c6fdfa4f9f499f407f0a2"
+        },
+        "src/plugins/intel_gpu/src/graph/network.cpp": {
+          "base_file_sha256": "cea590177558c7f526fbcdfae4423fcc1a1b57eec4401981e0d140eecfdfa4b1",
+          "build_input_sha256": "65fe3956c9c2151c7a970913344bf0bc588a7bf2b0076b8f4e64743337449b43"
+        },
+        "src/plugins/intel_gpu/src/graph/primitive_inst.cpp": {
+          "base_file_sha256": "1c37030eec071a9d510722d5f6708bffdeb1d892bfd68cea69342b166feb5b9d",
+          "build_input_sha256": "d7cdceb4ccb5abefd0cbc8288b3348de7eb296e875a362e1cec29f585c16dbae"
+        },
+        "src/plugins/intel_gpu/src/plugin/async_infer_request.cpp": {
+          "base_file_sha256": "3177ae9fe8169074ebe077e8cfb2843efb80774c65bcab5f1ea58486452770eb",
+          "build_input_sha256": "c6c042a0ec3d78ec4e113505eea47267f138618bea9f982ce25d46fd3342b840"
+        },
+        "src/plugins/intel_gpu/src/plugin/compiled_model.cpp": {
+          "base_file_sha256": "a7e617dbc4d9eae6582090a11090700076b7f0fa118d28d872eb999d95ea84a3",
+          "build_input_sha256": "4d0df564804a589132bbe1c5b594a4ffffe0178c94112d7d6cc1cecc2c4b41cb"
+        },
+        "src/plugins/intel_gpu/src/plugin/ops/paged_gated_delta_net.cpp": {
+          "base_file_sha256": "7536fea005b8251f876d6c4e8bb0662a64bd5df75448ba41b4935b239eff3fb4",
+          "build_input_sha256": "39868462cb22301be6b09594d57d182ea9497d91d2b7ee453066de1ce562f12b"
+        },
+        "src/plugins/intel_gpu/src/plugin/plugin.cpp": {
+          "base_file_sha256": "e2f700c4c59ccf140fd32a048bf92ca4f3cde93548c7777269276c4fc419cb68",
+          "build_input_sha256": "03dd8d22689a7538ff74026c61b465ed7611fcfcca5b0e1a628806503ba55ff1"
+        },
+        "src/plugins/intel_gpu/src/plugin/sync_infer_request.cpp": {
+          "base_file_sha256": "f1a1c4d5e3c8347dbf57d108f9361bbd08f96a931b5b9265943b8c81b7ec28bc",
+          "build_input_sha256": "a633b0158bd3c8a992f8777528d531fb4360bc0ee3add4ba61875351c3da8e96"
+        },
+        "src/plugins/intel_gpu/src/runtime/layout.cpp": {
+          "base_file_sha256": "1fc2e2e77b3b75a6cd0fb6b0a13ae6fe7a19aaf0ee020300aab3585bd08027e0",
+          "build_input_sha256": "d89f61ce0044c3e335837b546fb1fa24a2de397c8d314135e7e4edb9e70b2569"
+        },
+        "src/plugins/intel_gpu/src/runtime/ocl/ocl_event.cpp": {
+          "base_file_sha256": "c6faa6a3505d2af53e162751ae30348c1957570693ee9a4314e10b1b0b690940",
+          "build_input_sha256": "c740a4b27e67fe82588638cafaccc547d673e75e914819e933b2a329a3f7b646"
+        },
+        "src/plugins/intel_gpu/src/runtime/ocl/ocl_stream.cpp": {
+          "base_file_sha256": "b68b08f96d467990fa3e0b7a4bb884998aa5fc8183f9aef34d2adac6b358bdf5",
+          "build_input_sha256": "194acc2c7624457279ce6efd8cad25f3047048f2ad27928481995bb2b51d16b0"
+        }
+      },
+      "verified_submodules": {
+        "src/plugins/intel_gpu/thirdparty/TernOCL": "38684a5d5a980d374401a5b6aa8e0023cb94f4df",
+        "src/plugins/intel_gpu/thirdparty/onednn_gpu": "e9da9c648e494186bf76bb206bbacf02c05a8183",
+        "thirdparty/ittapi/ittapi": "ca45fef1a12cef3316e6ff362a4d36571270e392",
+        "thirdparty/json/nlohmann_json": "9cca280a4d0ccf0c08f47a99aa71d1b0e52f8d03",
+        "thirdparty/level_zero/level-zero": "934714b278f850d164627eeaaa043eee02785a9e",
+        "thirdparty/ocl/cl_headers": "6fe718c31a45fe25151362a72ef041c3a1047cbd",
+        "thirdparty/ocl/clhpp_headers": "5661a0efc215b1e05d3b90315c64f670101fdbde",
+        "thirdparty/ocl/icd_loader": "b7bd2803acc779c03d96588e9ca9e9568a18698a",
+        "thirdparty/pugixml": "ee86beb30e4973f5feffe3ce63bfa4fbadf72f38",
+        "thirdparty/xbyak": "431abd865e70a46d56f5aa0e1f87572decb60169"
+      }
+    }
+  },
+  "native_build": {
+    "architecture": "Windows AMD64",
+    "cmake": "4.3.2",
+    "compiler": "19.44.35226",
+    "configuration": "Release",
+    "generator": "Visual Studio 17 2022 x64",
+    "language": "C++20",
+    "packages": "Matching Windows CPython 3.13 wheels. See runtime-packs/seed/manifest.json.",
+    "sdk": "10.0.26100.0",
+    "signed": false,
+    "targets": [
+      "openvino_genai",
+      "openvino_intel_gpu_plugin"
+    ],
+    "toolset": "MSVC v143 14.44.35207"
+  },
+  "schema": 1,
+  "source_scope": "Sources in the two experimental modules are identified by their locally measured file ledgers. The open upstream files in each changes list were modified by LazyRig. Application source includes the observer and the two prebuilt modules. Local native changes are not distributed as a patch set."
+}

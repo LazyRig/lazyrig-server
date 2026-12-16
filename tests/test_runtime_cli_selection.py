@@ -24,6 +24,14 @@ class RuntimeSelectionCLITests(unittest.TestCase):
             stack.enter_context(patch.object(update, 'update_paths', return_value=(root/'status.json', root/'update.log')))
             stack.enter_context(patch.object(update, 'environment_lock', return_value=contextlib.nullcontext()))
             install = stack.enter_context(patch.object(update, 'install_runtime', return_value=('succeeded', 'verified')))
+            # Both actions now check through the same entry point. Revert must
+            # use only retained wheels and must never consult online indexes.
+            if catalog is None:
+                catalog = {'installed': installed, 'can_update': False, 'message': 'Offline',
+                           'previous_versions': saved, 'can_revert': bool(saved),
+                           'previous_version': saved and saved['openvino-genai'],
+                           'previous_requires_nightly': bool(saved and 'dev' in saved['openvino-genai'])}
+            catalog = dict(catalog, pair=update.pair_update.summary())
             check = stack.enter_context(patch.object(update, 'check_update', return_value=catalog))
             out = stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
             err = stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
@@ -39,7 +47,7 @@ class RuntimeSelectionCLITests(unittest.TestCase):
                                                                installed=installed, saved=saved)
                 self.assertEqual(status, 0)
                 self.assertIn(self.stable, output)
-                check.assert_not_called()
+                check.assert_called_once_with(allow_nightly=False, offline=True)
                 if flag == '--yes':
                     self.assertEqual(install.call_args.args[0], self.stable)
                     self.assertTrue(install.call_args.kwargs['revert'])
@@ -51,7 +59,7 @@ class RuntimeSelectionCLITests(unittest.TestCase):
             installed=dict.fromkeys(update.PACKAGES, self.stable), saved=dict.fromkeys(update.PACKAGES, self.nightly))
         self.assertEqual(status, 1)
         self.assertIn('--nightly --revert', output)
-        check.assert_not_called()
+        check.assert_called_once_with(allow_nightly=False, offline=True)
         install.assert_not_called()
 
     def test_explicit_stable_can_be_older_than_installed(self):
@@ -62,7 +70,8 @@ class RuntimeSelectionCLITests(unittest.TestCase):
                                              installed=installed, catalog=catalog)
         self.assertEqual(status, 0)
         self.assertEqual(install.call_args.args[0], self.stable)
-        self.assertEqual(install.call_args.kwargs, {'allow_nightly': False, 'explicit_target': True, 'revert': False})
+        self.assertEqual(install.call_args.kwargs, {'allow_nightly': False, 'explicit_target': True, 'revert': False,
+                                                    'pair_plan': {'generation': 0, 'offline': False}})
         status, _, _, install = self.run_cli(['--stable', '--yes'], installed=installed, catalog=catalog)
         self.assertEqual(status, 0)
         install.assert_not_called()

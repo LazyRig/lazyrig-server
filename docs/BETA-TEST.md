@@ -1,7 +1,7 @@
 # Testing LazyRig Server
 
 Use the [setup guide](GETTING-STARTED.md) for a first installation and the
-[upgrade guide](UPGRADING.md) to move a working installation to v0.42.
+[upgrade guide](UPGRADING.md) to move a working installation to v0.43.
 The checks below can be run against a separate copy of your data.
 
 ## Current limits
@@ -47,7 +47,7 @@ address may need it again. An inference-only key cannot administer the dashboard
 
 Extract the whole end-user ZIP into a new writable folder. Follow the
 [Windows or Linux setup steps](GETTING-STARTED.md). Open the address printed by
-the launcher and check that the dashboard shows v0.42 and an empty model
+the launcher and check that the dashboard shows v0.43 and an empty model
 registry. Register an existing export and send one request. Restart the server,
 reopen the same address, and verify that the alias still works.
 
@@ -55,7 +55,7 @@ reopen the same address, and verify that the alias still works.
 
 1. Stop the existing server and wait for its workers to exit. Back up the application
    and its complete data directory. Export any browser conversations you want to keep.
-2. Extract v0.42 into a new directory. Copy the complete stopped `server-data` into
+2. Extract v0.43 into a new directory. Copy the complete stopped `server-data` into
    that installation, or use a separate copy of the directory specified by `--data-dir`.
 3. Keep registered model paths pointing to the original external exports. Let setup
    create the Python environment in the new location.

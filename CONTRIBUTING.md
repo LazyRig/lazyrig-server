@@ -42,25 +42,11 @@ to install the system libraries as well. CI runs the listed browser scenarios on
 Ubuntu 3.13 and the imports and settings scenarios on Windows. Local evidence can
 be kept in `test-results/`.
 
-## Refresh tutorial screenshots
+## Review documentation assets
 
-Tutorial images live in `docs/images/tutorial/`. Update each image together
-with its instructions, caption and alt text. Crop personal folders and unrelated
-conversations, check the complete frame for credentials, and use reference
-images you can redistribute.
-
-For an illustrative capture of a test fixture, run the following command with
-Playwright and Chromium installed.
-
-```sh
-python tests/capture_tutorial.py --output-dir test-results/illustrative-tutorial
-```
-
-An existing Chromium executable can be supplied with `--browser /path/to/chromium`.
-The utility uses temporary model/device registrations and deterministic responses,
-not model weights. Review its UI assumptions before reusing it after a redesign.
-Use a real model and external application when documenting actual inference or
-tool execution. The release builder includes PNGs placed in `docs/images/tutorial/`.
+The v0.43 distribution uses text guides. Review provenance and redistribution
+permissions before adding any artwork. Keep private examples, local paths,
+tokens and conversations out of the distribution.
 
 ## Behavior to preserve
 
@@ -94,8 +80,8 @@ and full-model quality observations.
 python tools/build_release.py
 ```
 
-The default build creates `dist/LazyRig_Server_v0.42.zip` for end users: the
-runnable application, setup files, user guides, screenshots and licenses. It
+The default build creates `dist/LazyRig_Server_v0.43.zip` for end users: the
+runnable application, setup files, user guides and licenses. It
 excludes tests, development tools, CI configuration and maintainer documents.
 
 To also build an archive of the public source and development files:
@@ -103,6 +89,18 @@ To also build an archive of the public source and development files:
 ```sh
 python tools/build_release.py --include-source
 ```
+
+The source builder requires each file in its allowlist. Add reviewed test
+filenames to `tools/release-tests.txt` in sorted order. Unlisted local tests,
+private workflows and tutorial artwork stay out of the archives.
+
+The source archive includes the reviewed prebuilt DLLs, their notices, the
+activity observer source and its ITT reference. The replacement OpenVINO
+libraries are prebuilt inputs. The separate `LazyRig_Native_Source_v0.43.zip`
+contains the changes and reconstruction instructions for those inputs. Rebuilding the application does not regenerate
+or sign them. Keep them unchanged and follow [the pack process](docs/RUNTIME-PACKAGING.md)
+when a native revision is required. Build in a clean checkout with the
+repository line ending rules and the same Python and zlib versions.
 
 Both archives are deterministic for identical source bytes and include their own
 `MANIFEST.sha256.json`. The builder verifies each archive and its file hashes.

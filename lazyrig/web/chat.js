@@ -60,7 +60,20 @@ window.Chat = (() => {
     }catch(e){ready=false;storageStatus('Conversation storage is unavailable: '+e.message,true);updateButtons();}
   }
   function storageError(e){notice('Could not save conversation: '+e.message);}
-  function chatSettings(){return {...formObject(options()),enhance_prompt:options().elements.enhance_prompt.checked,mcp_servers:[...(active()?.settings?.mcp_servers||[])]};}
+  // Keep the explicit-pixels mode and both editors when the entered size
+  // matches a named choice. Its displayed label does not rewrite history.
+  let manualSize=false;
+  function syncManualSize(){
+    if(!manualSize)return;
+    const {width,height,size}=options().elements;
+    const pixels=width.valueAsNumber+'x'+height.valueAsNumber;
+    size.value=[...size.options].some(o=>o.value===pixels)?pixels:'custom';
+  }
+  function chatSettings(){
+    const values=formObject(options());
+    if(manualSize)values.size='custom';
+    return {...values,enhance_prompt:options().elements.enhance_prompt.checked,mcp_servers:[...(active()?.settings?.mcp_servers||[])]};
+  }
   function mcpSelection(){const t=active();return {threadId:t?.id,servers:[...(t?.settings?.mcp_servers||[])],busy:!!pending(t)||preparing.has(t?.id),task:t?.task||'chat'};}
   async function setMCPServers(ids){
     const t=active();if(!t||pending(t)||preparing.has(t.id))throw new Error('Finish or stop the current response before changing tools.');
@@ -362,7 +375,7 @@ window.Chat = (() => {
     const available=state.models.filter(m=>m.enabled!==false&&(task==='chat'?m.task==='text-generation':task==='edit'?m.capabilities?.image_editing:m.task==='text-to-image'));
     const signature=JSON.stringify([task,available.map(m=>[m.id,m.generation,m.capabilities,m.image_editing]),state.models.map(m=>[m.id,m.task,m.pipeline,m.enabled,m.capabilities?.image_editing])]);
     if(signature!==modelSignature){const old=preferredModel||active()?.model||$('#chat-model').value;$('#chat-model').innerHTML=available.map(m=>`<option value="${esc(m.id)}">${esc(m.id)}</option>`).join('')||'<option value="">No compatible models</option>';if(available.some(m=>m.id===old))$('#chat-model').value=old;modelSignature=signature;
-      const im=options().elements.image_model,oldImage=im.value;im.innerHTML='<option value="">Disabled</option>'+modelOptions('text-to-image');im.value=oldImage;const enhancer=options().elements.enhancement_model,oldEnhancer=enhancer.value;enhancer.innerHTML=state.models.filter(m=>m.enabled!==false&&m.task==='text-generation'&&(task!=='edit'||['vlm','vlm-text'].includes(m.pipeline))).map(m=>`<option value="${esc(m.id)}">${esc(m.id)}</option>`).join('')||'<option value="">No compatible models</option>';if([...enhancer.options].some(o=>o.value===oldEnhancer))enhancer.value=oldEnhancer;updateTask();
+      const im=options().elements.image_model,oldImage=im.value;im.innerHTML='<option value="">Disabled</option>'+modelOptions('text-to-image');im.value=oldImage;const enhancer=options().elements.enhancement_model,oldEnhancer=enhancer.value;enhancer.innerHTML=state.models.filter(m=>m.enabled!==false&&m.task==='text-generation'&&(task!=='edit'||InferenceClient.vision(m))).map(m=>`<option value="${esc(m.id)}">${esc(m.id)}</option>`).join('')||'<option value="">No compatible models</option>';if([...enhancer.options].some(o=>o.value===oldEnhancer))enhancer.value=oldEnhancer;updateTask();
     }
     updateModelState();updateButtons();
   }
@@ -394,7 +407,7 @@ window.Chat = (() => {
   }
   function selectedModelInfo(){return state?.models.find(m=>m.id===$('#chat-model').value);}
   function updateTask(){
-    const task=$('#chat-task').value,model=selectedModelInfo(),vision=['vlm','vlm-text'].includes(model?.pipeline);
+    const task=$('#chat-task').value,model=selectedModelInfo(),vision=InferenceClient.vision(model);
     if(active()&&active().task!==task)attachmentVersion++;
     $$('.chat-text-option').forEach(el=>el.hidden=task!=='chat');$$('.chat-image-option').forEach(el=>el.hidden=task==='chat');$$('.chat-strength-option').forEach(el=>el.hidden=task!=='edit'||!model?.image_editing?.supports_strength);
     options().elements.negative_prompt.closest('.chat-image-option').hidden=task==='chat'||model?.image_editing?.supports_negative_prompt===false;
@@ -413,9 +426,11 @@ window.Chat = (() => {
     attachButton.hidden=!attach;attachButton.title=attachLabel;attachButton.setAttribute('aria-label',attachLabel);
     $('#chat-files').multiple=task!=='edit'||referenceLimit>1;
     $('#chat-prompt').placeholder=task==='image'?'Describe the image you want to create…':task==='edit'?'Describe how to edit your image…':vision?'Ask a question or attach images…':toolEnabled?'Chat or describe an image edit…':'Message your model…';
-    const size=options().elements.size,old=size.value;size.innerHTML='<option value="auto">Automatic</option><option value="custom">Custom dimensions</option>'+(imageModel?.image_size_constraints?.presets||[]).filter(p=>p.width<=imageModel.max_width&&p.height<=imageModel.max_height).map(p=>`<option value="${p.width}x${p.height}">${p.aspect_ratio} · ${p.width} × ${p.height}</option>`).join('');if([...size.options].some(o=>o.value===old))size.value=old;
+    const size=options().elements.size,old=manualSize?'custom':size.value;size.innerHTML='<option value="auto">Automatic</option><option value="custom">Custom dimensions</option>'+(imageModel?.image_size_constraints?.presets||[]).filter(p=>p.width<=imageModel.max_width&&p.height<=imageModel.max_height).map(p=>`<option value="${p.width}x${p.height}">${p.aspect_ratio} · ${p.width} × ${p.height}</option>`).join('');if([...size.options].some(o=>o.value===old))size.value=old;
     for(const axis of ['width','height']){const input=options().elements[axis];input.min=imageModel?.image_size_constraints?.minimum||256;input.max=imageModel?.['max_'+axis]||1024;input.step=imageModel?.image_size_constraints?.multiple_of||64;}
-    $$('.chat-custom-size').forEach(el=>el.hidden=(task==='chat'&&!toolEnabled)||size.value!=='custom');
+    manualSize=size.value==='custom';
+    syncManualSize();
+    $$('.chat-custom-size').forEach(el=>el.hidden=(task==='chat'&&!toolEnabled)||!manualSize);
     for(const name of ['max_tokens','temperature','top_p','top_k','min_p','presence_penalty','repetition_penalty','steps','guidance_scale','seed','strength'])options().elements[name].placeholder=String(model?.generation?.[name]??(name==='max_tokens'&&model?.default_output_tokens?model.default_output_tokens:'Model default'));
     options().elements.seed.min=task==='chat'?'0':'-1';
     if(!attach&&files.length){attachmentVersion++;files=[];attachmentsChanged();}
@@ -425,7 +440,7 @@ window.Chat = (() => {
   const busySteerable=m=>m?.task==='chat'&&m.workflow?.version===2&&!m.stopRequested&&!m.cancelRequested&&
     !m.workflow.toolsSuspended&&!m.workflow.mcpRecoveryExhausted;
   const queuedSteer=m=>m?.steering?.find(note=>['queued','dispatching'].includes(note.status));
-  const currentVision=()=>['vlm','vlm-text'].includes(selectedModelInfo()?.pipeline);
+  const currentVision=()=>InferenceClient.vision(selectedModelInfo());
   function updateSteerButton(m){
     const button=$('#chat-steer'),input=$('#chat-prompt');
     button.hidden=!busySteerable(m)||!(input.value.trim()||files.length);
@@ -777,6 +792,33 @@ window.Chat = (() => {
         </div>
       </details>`).join('')}</div>`;
   }
+  function savedChatError(value){
+    // IndexedDB can still hold a pre-upgrade reply with an embedded build root.
+    if(typeof value!=='string')return value;
+    const text=value;
+    const advice=text.includes('OpenVINO could not reserve cache for the configured ')?text.split('\nNative error:')[0]:text;
+    // Old IndexedDB replies can predate the server-side diagnostic projection.
+    return advice.replace(/(^|[^\w:/\\])(?:[a-z]:[\\/]|\\\\|\/(?!\/))[^\n\r<>"']*?[\\/]([\w.-]+\.(?:cpp|cxx|cc|hpp|hxx|cl|h|py|pyd|dll|dylib|so)(?::\d+)?)(?=[\s,:()"'\\]|$)/gi,'$1$2')
+      .replace(/\bD11 (?=prefix (?:identity space|caching requires|admission requires)|paired reuse requires|cannot (?:overwrite an existing prefix|append into a sealed)|requires a nonzero prefix|restore reported an unverified|reserved prompt identity|lost its single-owner|prompt-only reuse requires|prompt caching cannot share)/g,'K/V offload ')
+      .replace(/Private indexed prompt reuse requires the paired D11 policy/g,'Prompt reuse requires the matching K/V offload policy')
+      .replace(/\bPrivate R4B (?=cache placement is restricted|compiled K\/V geometry|expects FP16|host placement requires|USM host cache exceeds)/g,'K/V offload ')
+      .replace(/\bprivate R4B (?=cache placement|packed K\/V precision)/g,'experimental ')
+      .replace(/\bInvalid R4B cache placement accounting/g,'Invalid K/V offload memory accounting')
+      .replace(/\bpinned R4B operator inventory/g,'required attention operators')
+      .replace(/\blr_d11_paired_prompt\.hpp\b/g,'prompt-reuse')
+      .replace(/\blr_d10_host_activity\.hpp\b/g,'activity')
+      .replace(/\b(?:D8|D10|D11)(?:[ \t]+r\d+(?:\.\d+)?)?\b(?=\s+(?:patch|runtime|base|scope|worker|preflight|profile|pack|cache|source|draft|qualification|probe|device|placement|overlay)\b)/gi,'experimental');
+  }
+  function publicReply(m){
+    if(m?.role!=='assistant')return m;
+    const out={...m,error:savedChatError(m.error)};
+    if(Array.isArray(m.workflow?.completed)){
+      const completed=m.workflow.completed.map(step=>typeof step?.error==='string'
+        ?{...step,error:savedChatError(step.error)}:step);
+      out.workflow={...m.workflow,completed};
+    }
+    return out;
+  }
   function renderMessages(scroll=false){
     const t=active();if(!t)return;const container=$('#chat-messages'),top=readScrollPosition();
     const rows=new Map([...container.children].map(row=>[row.dataset.message,row]));
@@ -784,7 +826,7 @@ window.Chat = (() => {
     const openedCompactions=new Set([...container.querySelectorAll('[data-compaction-id][open]')].map(e=>e.dataset.compactionId));
     const bodyHTML='<div class="message-body"></div>',mediaHTML='<div class="message-images"></div>';
     const template=document.createElement('template');
-    template.innerHTML=t.messages.length?t.messages.map(m=>`<article class="message ${m.role}" data-message="${m.id}" data-mcp-stamp="${esc(mcpStamp(m))}">${compactionHTML(m,openedCompactions)}<div class="message-head"><strong>${m.role==='user'?'YOU':esc(m.model||'ASSISTANT')}</strong>${m.role==='assistant'?`<span>${esc(m.task==='chat'?'':m.task==='edit'?'IMAGE EDIT':'IMAGE GENERATION')}</span>`:''}</div><div class="message-card"><div class="message-tool-narration"></div><div class="message-steering"></div>${mcpActivityHTML(m,openedTools,rows.get(m.id)?.querySelector('.mcp-completed')?.open)}${m.role==='assistant'?mediaHTML+bodyHTML:bodyHTML+mediaHTML}${m.role==='assistant'?`<div class="message-footer"><div class="message-metrics">${metricHTML(m)}</div>${!done(m.status)?`<div class="job-progress"><span>${esc(m.stopRequested||m.cancelRequested?'Cancelling…':m.phase||'Submitting…')}</span>${m.progress?`<progress value="${m.progress.step}" max="${m.progress.steps}"></progress><span>${m.progress.step}/${m.progress.steps} steps</span>`:''}</div>`:''}${imageRecoveryNotice(m)}${m.toolNameWarning?`<p class="fine mcp-name-warning" role="note">${esc(m.toolNameWarning)}</p>`:''}${m.enhancement?.rewritten_prompt?`<details class="image-prompt"><summary>Image prompt</summary><p>${esc(m.enhancement.rewritten_prompt)}</p>${m.enhancement.width && m.enhancement.height ? `<span class="fine">${m.enhancement.width} × ${m.enhancement.height}</span>` : ''}</details>`:''}${m.error?`<div class="job-error">${esc(m.error)}${m.errorCode==='qwen_runtime_required'?' <button class="text-button" type="button" data-open-update>Open Update runtime</button>':''}${resumableEdit(m)?` <button class="text-button" type="button" data-retry-edit="${esc(m.id)}">Retry edit</button>`:''}${m.status==='failed'&&m.errorCode!=='qwen_runtime_required'&&m.errorCode!=='chat_tool_limit'?(m.toolCalls?.length?'<div class="fine">Earlier tool activity is saved. Check the current state before repeating an action.</div>':m.task==='chat'?'<div class="fine">Your request stays in the conversation. The unfinished reply won’t be sent as history.</div>':'<div class="fine">This failed request will not be resent with later messages.</div>'):''}</div>`:''}<div class="message-tools">${UI.button('copy','Copy message',`data-copy-message="${m.id}"`)}${m.jobId?UI.button('code','Response JSON',`data-result="${m.jobId}"`)+UI.button('refresh','Refresh status',`data-refresh-job="${m.id}"`):''}</div></div>`:''}</div></article>`).join(''):
+    template.innerHTML=t.messages.length?t.messages.map((m,i)=>`<article class="message ${m.role}" data-message="${m.id}" data-mcp-stamp="${esc(mcpStamp(m))}">${compactionHTML(m,openedCompactions)}<div class="message-head"><strong>${m.role==='user'?'YOU':esc(m.model||'ASSISTANT')}</strong>${m.role==='assistant'?`<span>${esc(m.task==='chat'?'':m.task==='edit'?'IMAGE EDIT':'IMAGE GENERATION')}</span>`:''}</div><div class="message-card"><div class="message-tool-narration"></div><div class="message-steering"></div>${mcpActivityHTML(m,openedTools,rows.get(m.id)?.querySelector('.mcp-completed')?.open)}${m.role==='assistant'?mediaHTML+bodyHTML:bodyHTML+mediaHTML}${m.role==='assistant'?`<div class="message-footer"><div class="message-metrics">${metricHTML(m)}</div>${!done(m.status)?`<div class="job-progress"><span>${esc(m.stopRequested||m.cancelRequested?'Cancelling…':m.phase||'Submitting…')}</span>${m.progress?`<progress value="${m.progress.step}" max="${m.progress.steps}"></progress><span>${m.progress.step}/${m.progress.steps} steps</span>`:''}</div>`:''}${imageRecoveryNotice(m)}${m.toolNameWarning?`<p class="fine mcp-name-warning" role="note">${esc(m.toolNameWarning)}</p>`:''}${m.enhancement?.rewritten_prompt?`<details class="image-prompt"><summary>Image prompt</summary><p>${esc(m.enhancement.rewritten_prompt)}</p>${m.enhancement.width && m.enhancement.height ? `<span class="fine">${m.enhancement.width} × ${m.enhancement.height}</span>` : ''}</details>`:''}${m.error?`<div class="job-error">${esc(savedChatError(m.error))}${m.errorCode==='qwen_runtime_required'?' <button class="text-button" type="button" data-open-update>Open Update runtime</button>':''}${resumableEdit(m)?` <button class="text-button" type="button" data-retry-edit="${esc(m.id)}">Retry edit</button>`:''}${m.status==='failed'&&m.errorCode!=='qwen_runtime_required'&&m.errorCode!=='chat_tool_limit'?(m.toolCalls?.length?'<div class="fine">Earlier tool activity is saved. Check the current state before repeating an action.</div>':rejectedUpload(t.messages[i-1],m)?'<div class="fine">This upload stays visible here. Attach a supported image to try again.</div>':m.task==='chat'?'<div class="fine">Your request stays in the conversation. The unfinished reply won’t be sent as history.</div>':'<div class="fine">This failed request will not be resent with later messages.</div>'):''}</div>`:''}<div class="message-tools">${UI.button('copy','Copy message',`data-copy-message="${m.id}"`)}${m.jobId?UI.button('code','Response JSON',`data-result="${m.jobId}"`)+UI.button('refresh','Refresh status',`data-refresh-job="${m.id}"`):''}</div></div>`:''}</div></article>`).join(''):
       '<div class="chat-empty"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 4H3v13h5v4l5-4h8Z"/><path d="M7 9h10M7 13h6"/></svg><h2>Start a conversation</h2><p>Chat, understand an image, or create one.</p></div>';
     // Keep the actual articles and text panes mounted through tool activity and
     // completion. Reattaching the same node later still collapses a DOM Range.
@@ -837,7 +879,7 @@ window.Chat = (() => {
       const rounds=toolRoundText(message);
       copy([...rounds,finalMessageText(message,rounds)].filter(Boolean).join('\n\n'));
     };
-    for(const b of container.querySelectorAll('[data-result]'))b.onclick=async()=>{try{const m=t.messages.find(item=>item.jobId===b.dataset.result);downloadJSON(m?.workflow?{steps:m.workflow.completed,active_request:m.workflow.step?.id,status:m.status,error:m.error,tool_calls:m.toolCalls,tool_interruption:m.toolInterruption,image_recovery:m.imageRecovery,artifacts:m.artifacts,messages:m.apiHistory}:await api('/api/jobs/'+b.dataset.result+'/result'),'lazyrig-response-'+b.dataset.result+'.json');}catch(e){toast(e.message);}};
+    for(const b of container.querySelectorAll('[data-result]'))b.onclick=async()=>{try{const m=publicReply(t.messages.find(item=>item.jobId===b.dataset.result));downloadJSON(m?.workflow?{steps:m.workflow.completed,active_request:m.workflow.step?.id,status:m.status,error:m.error,error_code:m.errorCode,tool_calls:m.toolCalls,tool_interruption:m.toolInterruption,image_recovery:m.imageRecovery,artifacts:m.artifacts,messages:m.apiHistory}:await api('/api/jobs/'+b.dataset.result+'/result'),'lazyrig-response-'+b.dataset.result+'.json');}catch(e){toast(e.message);}};
     for(const b of container.querySelectorAll('[data-retry-edit]'))b.onclick=()=>retryEdit(t,t.messages.find(m=>m.id===b.dataset.retryEdit));
     for(const b of container.querySelectorAll('[data-open-update]'))b.onclick=()=>$('#runtime-update-open').click();
     for(const b of container.querySelectorAll('[data-refresh-job]'))b.onclick=()=>{const m=t.messages.find(m=>m.id===b.dataset.refreshJob);if(m)resumeSaved(t,m);};
@@ -940,7 +982,7 @@ window.Chat = (() => {
     const enabled=state.models.filter(m=>m.enabled!==false),selected=$('#chat-model').value;
     const editors=enabled.filter(m=>m.capabilities?.image_editing);
     const imageModel=editors.find(m=>m.id===(task==='edit'?selected:options().elements.image_model.value))||editors.find(m=>m.id===selected)||editors.find(m=>m.default_image_tool)||editors[0];
-    const chats=enabled.filter(m=>m.task==='text-generation'),vision=chats.filter(m=>['vlm','vlm-text'].includes(m.pipeline));
+    const chats=enabled.filter(m=>m.task==='text-generation'),vision=chats.filter(m=>InferenceClient.vision(m));
     const compatible=task==='edit'?imageModel:vision.find(m=>m.id===selected)||vision[0]||(imageModel&&(chats.find(m=>m.id===selected)||chats[0]));
     if(!compatible)throw new Error(task==='edit'?'Register an image-edit model first.':'Register a vision-language model, or a chat model and an image-edit model first.');
     // Set the tool before rebuilding model options so a text-only chat with an
@@ -1036,7 +1078,12 @@ window.Chat = (() => {
     }
     renderFiles();updateSteerButton(pending(t));
   }
+  function imageOnlyAllowed(){
+    return $('#chat-task').value==='chat' && currentVision() && files.length>0;
+  }
   function renderFiles(){
+    // Both the Send button and requestSubmit() check form validity before send().
+    $('#chat-prompt').required=!imageOnlyAllowed();
     const editor=$('#chat-task').value==='edit'?selectedModelInfo():state?.models.find(m=>m.id===options().elements.image_model.value);
     updateRuntimeWarning(editor);
     const numbered=files.length>1&&InferenceClient.referenceLimit(editor)>1;
@@ -1057,11 +1104,29 @@ window.Chat = (() => {
     // the conversation even for warnings saved by previous dashboard builds.
     return t.messages.filter((message,index)=>{
       const reply=t.messages[index+1];
+      // Keep a rejected upload visible in the original thread. Never send
+      // its invalid bytes again as conversation history or an image-tool source.
+      if(message.role==='user'&&rejectedUpload(message,reply))return false;
+      if(message.role==='assistant'&&rejectedUpload(t.messages[index-1],message))return false;
       // A failed chat reply is not a reason to forget the user's request.
       // Keep the existing retry policy for standalone image jobs.
       if(t.task==='chat'&&message.role==='user'&&message.task==='chat')return true;
       return message.role!=='user'||reply?.role!=='assistant'||reply.status!=='failed'||runtimeBlockedEdit(reply)||reply.errorCode==='chat_tool_limit'||reply.toolCalls?.length;
     });
+  }
+  function rejectedUpload(user,reply){
+    if(user?.role!=='user'||user.task!=='chat'||!user.attachments?.length||
+       reply?.role!=='assistant'||reply.status!=='failed'||reply.toolCalls?.length||
+       reply.artifacts?.length||reply.workflow?.step?.accepted)return false;
+    // The server numbers validation errors from 1, including a system message.
+    // Connection errors and failures after admission stay in chat history.
+    const failure=/^Image ([1-9]\d*) in message ([1-9]\d*): (?:Unsupported image format:|Input is not a supported, decodable image|Invalid base64 image|Input image exceeds 20 megapixels|Animated images are not supported|Input image must contain 1 byte)/.exec(reply.error);
+    if(!failure||+failure[1]>user.attachments.length)return false;
+    const sent=reply.workflow?.step?.body?.messages;
+    if(!Array.isArray(sent))return true; // older records have no saved request
+    const source=sent[+failure[2]-1];
+    return sent.length===+failure[2]&&source?.role==='user'&&Array.isArray(source.content)&&
+      source.content.filter(p=>p.type==='image_url')[+failure[1]-1]?.image_url?.url===user.attachments[+failure[1]-1].url;
   }
   function interruptedMCPHistory(message){
     // Incomplete assistant/tool pairs cannot be replayed as valid API history.
@@ -1086,11 +1151,18 @@ window.Chat = (() => {
   function requestBody(t,user){
     const settings=chatSettings(),body={model:t.model},history=requestHistory(t);
     if(t.task==='chat'){
-      const vision=['vlm','vlm-text'].includes(selectedModelInfo()?.pipeline);
+      const selected=selectedModelInfo(),vision=InferenceClient.vision(selected);
+      if(!vision&&selected?.long_context?.enabled&&selected.pipeline==='vlm'&&history.some(m=>
+        m.attachments?.length||m.apiHistory?.some(row=>Array.isArray(row.content)&&row.content.some(p=>p.type==='image_url'))))
+        throw new Error('This conversation contains images. Turn off K/V offload for this export or choose a compatible vision model.');
       if(!vision&&!settings.image_model&&history.some(m=>m.task==='chat'&&m.attachments?.length))throw new Error('This conversation contains images. Select a vision model, enable the Image tool for edits, or start a new chat.');
       body.messages=[];if(settings.system_prompt.trim())body.messages.push({role:'system',content:settings.system_prompt});
       for(const m of history){
-        if(m.role==='user'&&m.task==='chat')body.messages.push({role:'user',content:vision&&m.attachments?.length?[{type:'text',text:m.content},...m.attachments.map(a=>({type:'image_url',image_url:{url:a.url}}))]:m.content});
+        if(m.role==='user'&&m.task==='chat'){
+          if(!vision&&m.attachments?.length&&!m.content?.trim())
+            throw new Error('This conversation has an image-only message. Select a vision model or start a new chat.');
+          body.messages.push({role:'user',content:InferenceClient.userContent(m.content,vision?m.attachments:null)});
+        }
         else if(m.role==='assistant'&&m.task==='chat'){
           const atToolLimit = m.errorCode === 'chat_tool_limit';
           if (m.status === 'completed' || atToolLimit) {
@@ -1113,8 +1185,7 @@ window.Chat = (() => {
           }
           if(m.status!=='completed'&&!atToolLimit){
             for(const note of (m.steering||[]).filter(n=>n.status==='applied')){
-              body.messages.push({role:'user',content:vision&&note.attachments.length?
-                [{type:'text',text:note.text},...note.attachments.map(a=>({type:'image_url',image_url:{url:a.url}}))]:note.text});
+              body.messages.push({role:'user',content:InferenceClient.userContent(note.text,vision?note.attachments:null)});
             }
           }
         }
@@ -1123,8 +1194,11 @@ window.Chat = (() => {
       body.timings_per_token=true;
       const checkpoints=history.flatMap(m=>(m.compactionCheckpoints||[]).map(c=>c.id))
         .filter(id=>typeof id==='string'&&/^[a-f0-9]{64}$/.test(id)).slice(-16);
-      if(checkpoints.length)body.context_checkpoint_ids=checkpoints;
-      if(settings.auto_compact==='false')body.auto_compact=false;
+      // The full conversation is already in body.messages. Do not reuse
+      // stock summary checkpoints in a cold experimental VLM worker.
+      const cold=state.models.find(m=>m.id===t.model)?.long_context?.enabled;
+      if(checkpoints.length&&!cold)body.context_checkpoint_ids=checkpoints;
+      if(cold||settings.auto_compact==='false')body.auto_compact=false;
       if(settings.image_model){const imageModel=state.models.find(m=>m.id===settings.image_model);body.tools=InferenceClient.imageTools(imageModel,imageSources(t),settings.enhance_prompt,InferenceClient.settingsSize(imageModel,settings),user.content);}
       if(settings.thinking!=='')body.chat_template_kwargs={enable_thinking:settings.thinking==='true'};
     }else{
@@ -1210,8 +1284,8 @@ window.Chat = (() => {
     const t=active(),m=pending(t),input=$('#chat-prompt');
     if(!busySteerable(m)||readingFiles||queuedSteer(m))return;
     if(files.length&&!currentVision()){toast('The active model must support vision to steer with images.');return;}
-    const draft=input.value,text=draft.trim()||(files.length?'Please use the attached image as guidance.':'');
-    if(!text)return;
+    const draft=input.value,text=draft.trim();
+    if(!text&&!imageOnlyAllowed())return;
     const submittedFiles=new Set(files);
     const note={id:uuid(),status:'queued',text,attachments:structuredClone(files)};
     const wasUpdated=t.updated;
@@ -1253,7 +1327,8 @@ window.Chat = (() => {
     if(pending(t))return queueSteering();
     if(!t||readingFiles||preparing.has(t.id)||deletingThreads.has(t.id))return;
     const submittedDraft=$('#chat-prompt').value;
-    let prompt=submittedDraft.trim();if(!prompt)return;
+    let prompt=submittedDraft.trim();
+    if(!prompt&&!imageOnlyAllowed())return;
     const task=$('#chat-task').value;
     if(requestsEditRetry(prompt)){
       if(task==='edit'&&files.length&&t.runtimeDraftPrompt)prompt=t.runtimeDraftPrompt;
@@ -1300,7 +1375,7 @@ window.Chat = (() => {
       message.workflow=InferenceClient.create({task,body,settings,models,sources,user,mcp:catalog,toolLimits:policy?.chat_tool_limits});
     }catch(e){toast(e.message);return;}
     finally{preparing.delete(t.id);updateButtons();}
-    t.messages.push(user,message);if(t.title==='New conversation')t.title=prompt.slice(0,50);
+    t.messages.push(user,message);if(t.title==='New conversation')t.title=prompt.slice(0,50)||'Image conversation';
     const previousUpdated=t.updated, previousDraft=t.draft, previousFiles=t.runtimeDraft, previousPrompt=t.runtimeDraftPrompt;
     t.updated=Date.now();
     if(t.draft===submittedDraft)t.draft='';
@@ -1456,9 +1531,15 @@ window.Chat = (() => {
   $('#chat-folder-remove').onclick=()=>removeHistoryFolder();
   $('#chat-folder-delete-conversations').onchange=updateFolderRemovalNote;
   $('#chat-task').onchange=()=>{modelSignature='';updateModels();updateTask();};$('#chat-model').onchange=updateTask;
-  options().oninput=()=>{checkpoint();save().catch(storageError);};
+  for(const type of ['input','change'])options().elements.size.addEventListener(type,e=>{
+    manualSize=e.target.value==='custom';
+  });
+  options().oninput=e=>{
+    if(['width','height'].includes(e.target.name))syncManualSize();
+    checkpoint();save().catch(storageError);
+  };
   options().onchange=()=>{updateTask();checkpoint();if(active()){active().settings=chatSettings();save().catch(storageError);}};
-  options().onreset=()=>{if(!selecting)setTimeout(()=>{updateTask();if(active()){active().settings=chatSettings();save().catch(storageError);}},0);};
+  options().onreset=()=>{manualSize=false;if(!selecting)setTimeout(()=>{updateTask();if(active()){active().settings=chatSettings();save().catch(storageError);}},0);};
   $('#chat-attach').onclick=()=>$('#chat-files').click();$('#chat-files').onchange=async e=>{try{await addFiles(e.target.files);}catch(error){toast(error.message);}e.target.value='';};
   function resizeComposer(){
     const field=$('#chat-prompt'),container=$('#chat-messages');
@@ -1603,7 +1684,7 @@ window.Chat = (() => {
       renderThreads();
     }catch(e){storageError(e);}
   };
-  $('#chat-export').onclick=()=>{const t=threads.get(threadMenuId);closeThreadMenu();if(t)downloadJSON(t,'lazyrig-conversation.json');};
+  $('#chat-export').onclick=()=>{const t=threads.get(threadMenuId);closeThreadMenu();if(t)downloadJSON({...t,messages:t.messages.map(publicReply)},'lazyrig-conversation.json');};
   document.addEventListener('pointerdown',e=>{if(!e.target.closest('#chat-thread-menu,[data-thread-menu]'))closeThreadMenu();});
   $('#chat-threads').addEventListener('scroll',()=>closeThreadMenu(),{passive:true});
   window.addEventListener('resize',()=>closeThreadMenu());

@@ -74,7 +74,7 @@ def main():
                 expect(page.locator('.job-progress')).to_contain_text('Enhancing', timeout=15000)
                 # Let browser HTTP callbacks run; a synchronous Event.wait would
                 # block the Playwright route handler that admits this request.
-                page.wait_for_function("document.querySelector('.job-progress').textContent.includes('Enhancing')")
+                expect(page.locator('.job-progress')).to_be_visible()
                 page.wait_for_timeout(700)
                 assert gates['enhance'][0].is_set()
                 page.reload(); expect(page.locator('#connection')).to_have_text('Server online')

@@ -39,10 +39,16 @@ def load_config(model):
         result.update(operation=model.get('_image_operation', 'generate'),
                       diffusion_scheduler={'type': scheduler.get('type', 'AUTO'), 'config': scheduler.get('config', {})})
     else:
+        if model.get("experimental_long_context"):
+            # This is also the cache key used for preferred placements and leases.
+            result.update(experimental_long_context=True, kv_ram_offload_banks=model["kv_ram_offload_banks"],
+                          context_limit=model["context_limit"])
         result.update(scheduler_config=model.get('scheduler_config', {}),
                       mtp_enabled=model.get('mtp', {}).get('enabled', False))
         if mtp_enabled(model):
             result['mtp_device'] = model.get('mtp', {}).get('device') or ''
+            if model.get("experimental_long_context"):
+                result['mtp_num_assistant_tokens'] = model['mtp']['num_assistant_tokens']
     return copy.deepcopy(result)
 
 class Scheduler:
@@ -94,6 +100,25 @@ class Scheduler:
         for device, amount in placement.reservations(model).items():
             key = placement.canonical_device(device, self.config['devices'])
             result[key] = result.get(key, 0.0) + float(amount)
+        if model.get("experimental_long_context"):
+            from .long_context_dev import _gpu_target, _saved_trusted, INDEXED_RESERVATION_GIB
+
+            target = placement.canonical_device(self._target(model), self.config['devices'])
+            expert = model.get("placement", {}).get("mode") == placement.EXPERT_MODE
+            plan = model.get("_placement", {})
+            valid = (set(result) == {target, "CPU"} and result["CPU"] > 0
+                     and plan.get("devices") == [target, "CPU"] and plan.get("expert_adapter")
+                     and target == model["device"] and not mtp_enabled(model)) if expert else set(result) == {target}
+            if not _gpu_target(target) or not valid:
+                raise PlacementAdmissionError(
+                    "Experimental K/V offload requires one resolved GPU reservation.",
+                    error_code="invalid_experimental_placement")
+            # Exclusive residency on the selected GPU, without increasing its
+            # configured budget or charging another adapter. Keep the existing
+            # minimum for the verified indexed profile, not for generic models.
+            minimum = INDEXED_RESERVATION_GIB if _saved_trusted(model) else 0.0
+            budget = float(self._device_config(target)['budget_gib'])
+            result[target] = max(result[target], budget, minimum)
         for device in mtp_devices(model):
             key = placement.canonical_device(device, self.config['devices'])
             # The head also uses a grafted LM output layer and runtime cache.

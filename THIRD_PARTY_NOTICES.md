@@ -9,20 +9,21 @@ third-party material retain their own licenses.
 LazyRig uses the [OpenVINO™ toolkit](https://docs.openvino.ai/) and OpenVINO GenAI
 for inference. Their upstream projects are licensed under Apache License 2.0:
 
-- [OpenVINO license](https://github.com/openvinotoolkit/openvino/blob/master/LICENSE)
-- [OpenVINO GenAI license](https://github.com/openvinotoolkit/openvino.genai/blob/master/LICENSE)
-- [OpenVINO third-party notices](https://github.com/openvinotoolkit/openvino/blob/master/licensing/third-party-programs.txt)
-- [OpenVINO GenAI third-party notices](https://github.com/openvinotoolkit/openvino.genai/blob/master/third-party-programs.txt)
+- [OpenVINO license](https://github.com/openvinotoolkit/openvino/blob/50d1f85770d4fd9822018afdaceea00ec3689572/LICENSE)
+- [OpenVINO GenAI license](https://github.com/openvinotoolkit/openvino.genai/blob/b5dd304ac5b08c43e2ee59cad53e23b1712c4181/LICENSE)
+- [OpenVINO third-party notices](https://github.com/openvinotoolkit/openvino/blob/50d1f85770d4fd9822018afdaceea00ec3689572/licensing/third-party-programs.txt)
+- [OpenVINO GenAI third-party notices](https://github.com/openvinotoolkit/openvino.genai/blob/b5dd304ac5b08c43e2ee59cad53e23b1712c4181/third-party-programs.txt)
 
-This source archive does not bundle those runtime packages. Setup downloads
-packages separately. If you distribute an installation, container, runtime bundle
-or modified upstream code, retain the license texts, copyright statements and
-applicable third-party notices from the exact versions you distribute. A UI
-acknowledgement or link is not a substitute for those files.
+Standard execution uses separately installed official packages. This archive
+also includes modified native components for optional experimental use.
+Retain their licenses, copyright statements and notices when redistributing
+them. The [complete inventory](licenses/COMPONENTS.json) covers every shipped file.
+See [NOTICE](NOTICE), the [native input record](licenses/NATIVE-SOURCES.json)
+and the [distribution notes](docs/DISTRIBUTION.md).
 
 OpenVINO is a trademark of Intel Corporation or its subsidiaries.
 LazyRig is an independent project and is not affiliated with or endorsed by Intel.
-The OpenVINO name identifies the runtime; no Intel logo is included.
+The OpenVINO name identifies the upstream runtime.
 
 Trademark references follow Intel's [usage guidance](https://www.intel.com/content/www/us/en/trademarks/trademarks.html)
 and [OpenVINO trademark entry](https://www.intel.com/content/www/us/en/trademarks/trademark-list.html),
@@ -69,3 +70,53 @@ documentation, retain their upstream terms. Compatibility adapters and conversio
 profiles do not endorse a model or grant rights to it.
 See [Model licenses](docs/MODEL-LICENSES.md) for user responsibilities and import
 notice preservation.
+
+## Bundled native components
+
+LazyRig modifies two upstream Windows binaries for **K/V offload (Experimental)**.
+The worker uses them from its isolated installation view. Official packages on
+disk keep their original files. The [manifest](runtime-packs/seed/manifest.json)
+records the base, replacement digests and compatible components.
+
+- `openvino_genai.dll` modifies OpenVINO GenAI (upstream `b5dd304ac5b`)
+  for cache allocation and recovery, embedding preparation, multi-token
+  prediction initialization and model activity.
+- `openvino_intel_gpu_plugin.dll` modifies the OpenVINO Intel GPU plugin
+  (upstream `50d1f85770d`) for sparse selection, cache staging and activity.
+- The Windows activity observer `diagnostics/lr_live_activity.dll` is a separate
+  LazyRig component. Its source is in the application source archive. Intel's
+  ITT header and license are included below.
+
+The application source archive contains the qualified replacement binaries as
+prebuilt inputs. Rebuilding the application package does not compile these
+native libraries. Installed Python bindings, official runtime components and
+Tokenizers retain their wheel metadata and licenses. The separate
+`LazyRig_Native_Source_v0.43.zip` provides the modified native files as
+patches, the input records, build instructions and accompanying notices.
+Read [Distribution and source notes](docs/DISTRIBUTION.md) before redistributing.
+
+### Included licenses and third-party notices
+
+- [OpenVINO · LICENSE](licenses/vendors/openvino-2027.0.0.dev20261211.dist-info/licenses/LICENSE)
+- [OpenVINO · onednn_third-party-programs.txt](licenses/vendors/openvino-2027.0.0.dev20261211.dist-info/licenses/licensing/onednn_third-party-programs.txt)
+- [OpenVINO · onetbb_third-party-programs.txt](licenses/vendors/openvino-2027.0.0.dev20261211.dist-info/licenses/licensing/onetbb_third-party-programs.txt)
+- [OpenVINO · runtime-third-party-programs.txt](licenses/vendors/openvino-2027.0.0.dev20261211.dist-info/licenses/licensing/runtime-third-party-programs.txt)
+- [OpenVINO GenAI · LICENSE](licenses/vendors/openvino_genai-2027.0.0.0.dev20261211.dist-info/LICENSE)
+- [OpenVINO GenAI · third-party-programs.txt](licenses/vendors/openvino_genai-2027.0.0.0.dev20261211.dist-info/third-party-programs.txt)
+- [OpenVINO Tokenizers · LICENSE](licenses/vendors/openvino_tokenizers-2027.0.0.0.dev20261211.dist-info/LICENSE)
+- [OpenVINO Tokenizers · third-party-programs.txt](licenses/vendors/openvino_tokenizers-2027.0.0.0.dev20261211.dist-info/third-party-programs.txt)
+- [Intel ITT · LICENSE](diagnostics/native-source/itt-reference/LICENSE)
+- [Intel ITT · ittnotify.h](diagnostics/native-source/itt-reference/ittnotify.h)
+- [Intel ITT source snapshot matching both files](https://github.com/intel/ittapi/tree/0f485ffcdb9a65508de445e7e051a22d85403a52)
+
+## Additional source-matched notices
+
+The GPU build incorporates [oneDNN](licenses/native/oneDNN/LICENSE) with its
+[third-party terms](licenses/native/oneDNN/THIRD-PARTY-PROGRAMS), TernOCL
+[license](licenses/native/TernOCL/LICENSE.md) and [NOTICE](licenses/native/TernOCL/NOTICE),
+[XeTLA terms](licenses/native/TernOCL/LICENSE.xetla), and additional source
+notices for GPU kernels, runtime helpers and headers. The GenAI build uses
+[minja](licenses/native/minja/LICENSE), [JSON for Modern C++](licenses/native/json/LICENSE.MIT)
+and [safetensors.h](licenses/native/safetensors-h/LICENSE). Retain the
+complete licenses folder. The component inventory distinguishes separately
+installed dependencies from shipped code.

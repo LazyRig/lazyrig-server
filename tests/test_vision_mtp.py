@@ -43,6 +43,18 @@ class VisionHTTPTests(unittest.TestCase):
     def body(self,**extra):
         return {'model':'qwen-chat','messages':[{'role':'user','content':parts(image_url())}], 'max_tokens':128, **extra}
 
+    def test_only_an_actual_image_can_replace_user_text(self):
+        self.vlm()
+        for content in ('', '   ', [], [{'type': 'text', 'text': '  '}]):
+            with self.subTest(content=content), self.assertRaises(urllib.error.HTTPError) as exc:
+                self.request('/v1/chat/completions', self.body(messages=[{'role':'user','content':content}]))
+            self.assertEqual(exc.exception.code, 400)
+        self.assertEqual(self.workers.calls, [])
+        content = parts(image_url())[1:]
+        result = self.json('/v1/chat/completions', self.body(messages=[{'role':'user','content':content}]))
+        self.assertEqual(result['choices'][0]['message']['content'], 'A red image.')
+        self.assertNotIn('[Image input]', str(self.workers.calls))
+
     def test_all_advertised_still_formats_reach_vision_input(self):
         formats = [('PNG', 'png'), ('JPEG', 'jpeg'), ('WEBP', 'webp'), ('GIF', 'gif')]
         self.vlm(('Image received.',) * len(formats))

@@ -105,6 +105,8 @@ def main():
             assert plan['target'] == version and bool(plan.get('revert')) == reverting, plan
             if reverting:
                 assert requests[-1]['revert'] is True
+                assert plan['pair_plan']['offline'] is True
+                assert plan['pair_plan']['versions'] == previous
             else:
                 assert requests[-1]['target'] == version
             previous.update(current)
@@ -172,7 +174,12 @@ def main():
         finish_switch(STABLE, reverting=False)
         expect(select).to_have_value(STABLE)
         expect(install).to_be_disabled()
-        expect(restore).not_to_be_enabled()
+        # A saved prior nightly can be deliberately restored offline without
+        # enabling its discovery or making it a selectable install target.
+        expect(switch).not_to_be_checked()
+        expect(select.locator('option[value="' + FIRST + '"]')).to_have_count(0)
+        expect(page.locator('#runtime-recovery-note')).to_contain_text('saved nightly runtime offline')
+        expect(restore).to_be_enabled()
         switch.check()
         expect(select).to_have_value(STABLE)
         expect(restore).to_be_enabled()

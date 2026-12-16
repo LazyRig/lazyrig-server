@@ -37,6 +37,10 @@ jobs:
           python tests/browser_registry_sync.py
           python tests/browser_import_logs.py
           python tests/browser_settings_layout.py
+          python tests/browser_image_only.py
+          python tests/browser_native_projection.py
+          python tests/browser_kv_settings.py
+          python tests/browser_client_recovery.py
           python tests/browser_mcp.py
           python tests/browser_chat_scroll.py
           python tests/browser_chat_media_order.py --output test-results/chat-media

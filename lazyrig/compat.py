@@ -5,6 +5,7 @@ import re
 import ssl
 import time
 from .context import output_token_budget
+from .long_context_dev import active, check_submission, check_media_room
 from .compaction import checkpoint_ids, enabled as compaction_enabled, preflight as compaction_preflight
 from .service import TERMINAL
 from .admission import keyed
@@ -14,7 +15,7 @@ from .request_options import template_model
 from .reasoning import split_reasoning, assistant_message, tool_stream_parts
 from .response_format import is_json
 from .vision import check_content, text_content
-from .mtp import request_options as mtp_request
+from .mtp import request_options as mtp_request, supports_sampled_mtp
 from .sampling import FIELDS as SAMPLING_FIELDS, validate as validate_sampling
 from .image_edit import EDIT_FIELDS
 from .idempotency import image_identity, request_identity
@@ -38,11 +39,18 @@ def check_messages(messages, model=None):
         if not isinstance(m, dict) or m.get("role") not in {"system", "user", "assistant", "tool"}:
             raise ValueError("Unsupported message role")
     check_content(messages, model)
-    if messages[-1].get("content") is None:
-        raise ValueError("The final message needs text content")
+    last = messages[-1]
+    content = last.get("content")
+    if content is None:
+        raise ValueError("The final message needs text or an image")
+    if last["role"] == "user" and not text_content(content).strip() and not check_content([last], model):
+        raise ValueError("Enter a message or attach an image")
 
 def _prepare_chat(service, body, model, messages, budget, auto, tools):
     prepared = service.tokens.prepare(model, messages, budget, auto, tools=tools, add_system=False)
+    if active(model):
+        check_media_room(model, prepared, budget)
+        body = {**body, "auto_compact": False}
     plan = (service.compactor.cache_recovery_target(model, messages, budget, tools, False)
             if compaction_enabled(service.config, body) else None)
     return compaction_preflight(service.config, body, prepared, messages, cache_plan=plan)
@@ -70,6 +78,10 @@ def validate_chat(service, body, preflight=True, origin=''):
     messages = body.get("messages")
     model = service.model(body["model"], "text-generation")
     check_messages(messages, model)
+    if active(model):
+        check_submission(model, output_token_budget(model, body), messages)
+        if body.get("context_checkpoint_ids"):
+            raise ValueError("This profile uses the full conversation without compaction checkpoints.")
     prompt_model = template_model(model, body)
     applied_mtp = mtp_request(model, body)
     tools = body.get("tools") if body.get("tool_choice") != "none" else None
@@ -97,7 +109,8 @@ def validate_chat(service, body, preflight=True, origin=''):
     generation = {**model.get("generation", {}), **{k: v for k, v in body.items() if k in SAMPLING_FIELDS}}
     validate_sampling(generation)
     if applied_mtp["enabled"]:
-        generation["temperature"] = 0
+        if not supports_sampled_mtp(model):
+            generation["temperature"] = 0
         generation["num_assistant_tokens"] = applied_mtp["num_assistant_tokens"]
     budget = output_token_budget(model, body)
     if not 1 <= budget <= model["context_limit"]:
@@ -142,7 +155,7 @@ def _start_chat(service, body, preflight, background, origin, retry_identity=Non
     if preflight:
         prepared = _prepare_chat(service, body, template_model(model, body), messages, budget, auto, tools)
     image_defaults = service.model(image_model).get("generation", {}) if auto else {}
-    return service.submit({**generation, "model": model["id"], "prompt": text_content(messages[-1]["content"]) or "[Image input]",
+    return service.submit({**generation, "model": model["id"], "prompt": text_content(messages[-1]["content"]),
         **{k: body[k] for k in ("chat_template_kwargs", "reasoning_effort", "timings_per_token", "response_format") if k in body},
         "input_message": messages[-1], "external": True, "auto_compact": body.get("auto_compact", True),
         "context_checkpoint_ids": body.get("context_checkpoint_ids", []), "tools": tools, "tools_enabled": auto, "image_model": image_model,
@@ -222,6 +235,8 @@ def job_receipt(job, origin=''):
 
 
 def job_error(job):
+    from .public_diagnostics import public_job
+    job = public_job(job)
     cancelled = job['status'] == 'cancelled'
     error_type = 'runtime_required' if job.get('error_code') == 'qwen_runtime_required' else 'request_cancelled' if cancelled else 'server_error'
     return {"error": {"message": job["error"] or job["status"], "type": error_type,

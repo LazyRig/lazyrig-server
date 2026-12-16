@@ -60,7 +60,17 @@ function normalizedPlacement(m,value=m.placement){
 }
 function placementPayload(value){return {...value,devices:[...value.devices],shares:{},allow_fallback:value.mode==='auto'&&value.allow_fallback,shared_memory:['split','expert_offload'].includes(value.mode)?'budget':value.shared_memory};}
 function placementCaption(value){return value.devices.length?({auto:'Auto',single:'Single',split:'Split',expert_offload:'Expert offload'}[value.mode]+' · '+value.devices.join(' + ')):'Choose devices';}
+function kvDeviceReason(lc,id,streaming){
+  if(lc.blocked)return lc.blocked;
+  const target=lc.targets?.find(row=>row.id===id);
+  if(!target)return 'Select an available physical GPU. CPU and split placement require K/V offload to be off.';
+  return target.reason||(streaming&&!target.expert?'This GPU cannot stream expert weights for this model.':'');
+}
 function placementProblem(m,value,mtp=m.mtp?.enabled){
+  if(m.long_context?.enabled){
+    const problem=kvDeviceReason(m.long_context,value.devices[0],value.mode==='expert_offload');
+    if(problem)return problem;
+  }
   if(!value.devices.length)return 'Select at least one device.';
   if(value.mode==='expert_offload'){
     if(!m.placement_info?.expert_offload_supported)return 'This mode requires a compatible OpenVINO MoE graph and its weight files.';
@@ -138,6 +148,7 @@ function positionDeviceMenu(picker) {
 function bindDevicePicker(container,m,initial,onApply){
   const picker=container.querySelector('[data-device-picker]'),primary=picker.querySelector('[data-placement-primary]'),choices=[...picker.querySelectorAll('[data-placement-device]')],apply=picker.querySelector('[data-placement-apply]'),note=picker.querySelector('[data-placement-note]'),mode=picker.querySelector('[data-placement-mode]'),fallback=picker.querySelector('[data-placement-fallback]'),shared=picker.querySelector('[data-placement-shared]');
   const formDraft=!!container.closest('#model-form');
+  const kv=m.long_context?.enabled?m.long_context:null;
   const expert=picker.querySelector('[data-expert-percent]'),expertRow=picker.querySelector('[data-expert-percent-row]');
   const expertOption=mode.querySelector('[value="expert_offload"]');
   if(!m.placement_info?.expert_offload_supported)expertOption.remove();
@@ -146,28 +157,39 @@ function bindDevicePicker(container,m,initial,onApply){
   const render=()=>{
     const multiple=placementAllowsMultiple(m)&&!['single','expert_offload'].includes(draft.mode),npu=draft.devices.some(id=>id.startsWith('NPU')),custom=!!m.placement_info?.custom_properties;
     const problem=placementProblem(m,draft,mtpEnabled());
-    mode.value=draft.mode;mode.disabled=busy||custom||!placementAllowsMultiple(m);
+    mode.value=draft.mode;mode.disabled=!!kv||busy||custom||!placementAllowsMultiple(m);
     mode.querySelector('[value="split"]').disabled=!!mtpEnabled()||!placementAllowsMultiple(m);
     const offloading=draft.mode==='expert_offload';
     expertOption.disabled=!!mtpEnabled()&&!offloading;
-    expertRow.hidden=!offloading;expert.disabled=busy||!offloading;
+    expertRow.hidden=!!kv||!offloading;expert.disabled=!!kv||busy||!offloading;
     if(document.activeElement!==expert)expert.value=draft.expert_offload_percent??70;
     // Field help preserves the policy class when it replaces a label with a div.
-    for(const policy of picker.querySelectorAll('.placement-policy')) policy.hidden=offloading;
-    picker.querySelector('.placement-shared-help').hidden=offloading;
-    picker.querySelector('.device-picker-choices').hidden=offloading;
+    for(const policy of picker.querySelectorAll('.placement-policy')) policy.hidden=!!kv||offloading;
+    picker.querySelector('.placement-shared-help').hidden=!!kv||offloading;
+    picker.querySelector('.device-picker-choices').hidden=!!kv||offloading;
     fallback.checked=draft.allow_fallback;fallback.disabled=busy||custom||draft.mode!=='auto';
     shared.checked=draft.shared_memory==='allow';shared.disabled=busy||custom||m.task!=='text-generation'||['split','expert_offload'].includes(draft.mode)||!draft.devices[0]?.startsWith('GPU');
     for(const choice of choices){choice.checked=draft.devices.includes(choice.value);choice.disabled=busy||custom;}
-    const candidates=placementDevices().filter(d=>!offloading||(d.id.startsWith('GPU')&&['discrete','gpu'].includes(d.device_type)&&d.detected!==false)).map(device=>device.id),gpuSelected=multiple&&draft.devices.some(id=>id.startsWith('GPU'));
+    const candidates=placementDevices().filter(d=>kv?d.id.startsWith('GPU'):!offloading||(d.id.startsWith('GPU')&&['discrete','gpu'].includes(d.device_type)&&d.detected!==false)).map(device=>device.id),gpuSelected=multiple&&draft.devices.some(id=>id.startsWith('GPU'));
     primary.innerHTML=(!draft.devices.length?'<option value="" disabled selected>Choose primary device</option>':'')+candidates.map(id=>`<option value="${esc(id)}" ${draft.devices[0]===id?'selected':''} ${id==='CPU'&&gpuSelected?'disabled title="Use CPU alone to make it primary."':''}>${esc(placementName(id))}</option>`).join('');
+    const unavailable=[];
+    if(kv){
+      for(const option of primary.options){
+        const reason=kvDeviceReason(kv,option.value,offloading);
+        if(reason){
+          option.disabled=true;
+          option.title=reason;
+          if(!unavailable.includes(reason))unavailable.push(reason);
+        }
+      }
+    }
     primary.disabled=busy||custom||!candidates.length;
-    apply.disabled=busy||custom||!!problem;
+    apply.disabled=busy||custom||!!problem||!!(kv&&draft.devices[0]===saved.devices[0]);
     apply.textContent=busy?(formDraft?'Applying...':'Saving...'):(formDraft?'Use selection':'Apply');
     picker.querySelector('[data-placement-cancel]').disabled=busy;
     const experimental=draft.devices.some(id=>placementDevices().find(d=>d.id===id)?.support_level==='experimental');
     const allocationNote=custom?(m.placement_info.reason||'Custom runtime properties control placement. Remove those properties and save before using these controls.'):problem||placementSummary(draft,mtpEnabled());
-    note.textContent=errorMessage||[allocationNote,experimental?'Experimental devices remain selectable; compatibility is not validated.':''].filter(Boolean).join(' ');
+    note.textContent=errorMessage||[allocationNote,kv?'K/V offload uses one physical GPU. '+unavailable.join(' '):experimental?'Experimental devices remain selectable; compatibility is not validated.':''].filter(Boolean).join(' ');
     positionDeviceMenu(picker);
   };
   const updateCaption=()=>{const summary=picker.querySelector('summary'),names=saved.devices.map(placementName).join(' + ');picker.querySelector('[data-device-caption]').textContent=placementCaption(saved);summary.title=names;summary.setAttribute('aria-label',`Devices for ${m.id}: ${names}`);};
@@ -232,10 +254,14 @@ function bindDevicePicker(container,m,initial,onApply){
   updateCaption();render();
   return {get:()=>structuredClone(saved),set:value=>{saved=normalizedPlacement(m,value);draft=structuredClone(saved);updateCaption();if(picker.open)render();}};
 }
+function loadedPlacement(effective) {
+  if(effective.expert_adapter)return placementName(effective.target)+' · '+effective.label+' · CPU RAM only';
+  return (effective.devices||[]).map(placementName).join(' + ')||effective.label||effective.target;
+}
 function placementEditor(m){
   const value=normalizedPlacement(m),effective=m.effective_placement||m.placement_info?.effective;
   return `<div class="model-placement" data-placement-editor><div class="placement-heading"><span class="field-label">Devices</span>${devicePicker(m,value)}</div><input type="hidden" name="device" value="${esc(value.devices[0]||m.device)}">
-    <p class="fine placement-effective" data-placement-effective ${effective?'':'hidden'} title="${esc(effective?.target||'')}">${effective?`Currently loaded: ${esc((effective.devices||[]).map(placementName).join(' + ')||effective.label||effective.target)}`:''}</p>
+    <p class="fine placement-effective" data-placement-effective ${effective?'':'hidden'} title="${esc(effective?.target||'')}">${effective?`Currently loaded: ${esc(loadedPlacement(effective))}`:''}</p>
     <p class="fine placement-auto" data-placement-auto></p><p class="fine placement-warning" data-reservation-warning></p>
   </div>`;
 }
@@ -244,7 +270,7 @@ function syncPlacementEffective(){
   if(!element||!model)return;
   const effective=model.effective_placement||model.placement_info?.effective;
   element.hidden=!effective;
-  element.textContent=effective?`Currently loaded: ${(effective.devices||[]).map(placementName).join(' + ')||effective.label||effective.target}`:'';
+  element.textContent=effective?`Currently loaded: ${loadedPlacement(effective)}`:'';
   element.title=effective?[effective.target,...(effective.notes||[])].filter(Boolean).join('\n'):'';
 }
 function bindPlacementEditor(form,m){
@@ -258,6 +284,14 @@ function bindPlacementEditor(form,m){
     warning.hidden=!warning.textContent;
   };
   const device=form.elements.device;
+  const streaming=form.elements.experimental_expert_percent;
+  if(streaming)streaming.addEventListener('input',()=>{
+    const percent=streaming.valueAsNumber;
+    if(!Number.isInteger(percent)||percent<0||percent>100)return;
+    value=normalizedPlacement(m,{mode:percent?'expert_offload':'single',devices:[device.value],expert_offload_percent:percent});
+    container.querySelector('[data-device-picker]').dispatchEvent(new CustomEvent('placement-default',{detail:value}));
+    render();
+  });
   const statefulSplit=()=>String(value.mode==='split'&&value.devices.includes('CPU')&&value.devices.some(id=>id.startsWith('GPU')));
   device.dataset.statefulSplit=statefulSplit();
   bindDevicePicker(container,m,value,next=>{
@@ -268,6 +302,7 @@ function bindPlacementEditor(form,m){
     if(previousDevice!==device.value)device.dispatchEvent(new Event('change'));
     else if(previousSplit!==device.dataset.statefulSplit)form.elements.scheduler_config?.dispatchEvent(new Event('input'));
     render();
+    form.dispatchEvent(new Event('placement-applied'));
     toast('Device selection updated. Select Save model settings to apply it.');
   });
   render();
@@ -282,6 +317,7 @@ function bindPlacementEditor(form,m){
     container.querySelector('[data-device-picker]').dispatchEvent(new CustomEvent('placement-default',{detail:value}));
     if(previous!==device.value)device.dispatchEvent(new Event('change'));
     else form.elements.scheduler_config?.dispatchEvent(new Event('input'));
+    form.dispatchEvent(new Event('placement-applied'));
     render();
   };
   return read;
@@ -332,6 +368,7 @@ function show(name){
   if(name==='downloads')renderDownloads();
   document.body.classList.toggle('chat-open',name==='chat');
   if(name==='chat')window.Chat?.show();
+  window.ModelActivity?.show(name==='models');
   $('#server-activity').hidden=name!=='models';
   window.Help?.install();
 }
@@ -340,6 +377,18 @@ function settingsNotice(result){
   if(result.settings_effects?.warning)return result.settings_effects.warning;
   return result.settings_effects?.reload_job_id?'Settings saved. Reloading the affected model automatically…':'Settings saved and applied.';
 }
+// A successful settings POST contains the server's normalized model list.
+// Publish it before a second editor can open, and ignore a poll that started
+// before the write. The existing post-save refresh still updates the full view.
+let savedModelsRevision=0;
+async function saveModelSettings(body){
+  const result=await api('/api/settings',body);
+  if(Array.isArray(result?.models)){
+    savedModelsRevision++;
+    state.models=result.models;
+  }
+  return result;
+}
 async function refresh(full=false){
   if(pendingRefresh && full)await pendingRefresh;
   if(!pendingRefresh)pendingRefresh=refreshState(full).finally(()=>{pendingRefresh=null;});
@@ -347,8 +396,10 @@ async function refresh(full=false){
 }
 async function refreshState(full){
   try{
-    const requestedAt=performance.now();
-    state=await api('/api/state?summary=dashboard'+(view==='devices'?'&device_memory=1':''), undefined, 12000);
+    const requestedAt=performance.now(),revision=savedModelsRevision;
+    const next=await api('/api/state?summary=dashboard'+(view==='devices'?'&device_memory=1':''), undefined, 12000);
+    if(revision!==savedModelsRevision)return;
+    state=next;
     clearTimeout(deviceMemoryTimer);
     deviceMemoryExpires=requestedAt+(state.device_memory?.valid_for_ms || 0);
     if(state.device_memory) deviceMemoryTimer=setTimeout(()=>{if(view==='devices')renderDevices();},Math.max(0,deviceMemoryExpires-performance.now())+5);
@@ -380,6 +431,7 @@ async function refreshState(full){
   }catch(error){
     $('#connection').textContent=runtimeUpdatePending?'Updating runtime…':'Disconnected';
     importStatusConnected = false;
+    window.ModelActivity?.disconnect();
     if (view === 'downloads' && state) renderDownloads();
     if (view === 'devices' && state) {deviceMemoryExpires=0; renderDevices();}
     if(full)toast(error.message,error.status===401?'authentication':'');
@@ -396,6 +448,7 @@ function createModelRow(id){
     <td><div class="controls">
       ${UI.button('play','Load '+id,`data-load="${alias}"`,'load-model')}
       ${UI.button('stop','Unload '+id,`data-unload="${alias}"`,'unload-model')}
+      ${UI.button('pulse','Show model activity for '+id,`data-lram-toggle="${alias}" aria-pressed="false" aria-controls="model-activity"`)}
       ${UI.button('folder','Inspect model folder',`data-inspect-model="${alias}"`)}
       ${UI.button('gear','Settings for '+id,`data-edit="${alias}"`)}
     </div></td>`;
@@ -403,6 +456,7 @@ function createModelRow(id){
   row.querySelector('[data-load]').onclick=()=>control(id,'load');
   row.querySelector('[data-unload]').onclick=()=>control(id,'unload');
   row.querySelector('[data-inspect-model]').onclick=()=>inspectModel(id);
+  row.querySelector('[data-lram-toggle]').onclick=()=>window.ModelActivity?.toggle(id);
   return row;
 }
 
@@ -416,8 +470,18 @@ function updateModelRow(row,model,deviceChoices){
   }
   const name=row.querySelector('.model-name'), label=model.name||model.id;
   if(name.textContent!==label)name.textContent=label;
-  const type=image?'Image generation':['vlm','vlm-text'].includes(model.pipeline)?'Chat & vision':'Text generation';
-  const caption=type+(model.enabled===false?' · API disabled':'');
+  const lc=model.long_context;
+  const type=image?'Image generation':(model.capabilities?.vision??['vlm','vlm-text'].includes(model.pipeline))?'Chat & vision':'Text generation';
+  const profile=lc?.enabled?(lc.blocked?' | K/V offload blocked':' | '+lc.banks+'/'+lc.bank_total+' K/V banks set to RAM'):'';
+  const d=lc?.enabled?lc.d11:null;
+  const expert=lc?.enabled&&lc.expert_percent?' · Expert offload '+lc.expert_percent+'%':'';
+  const plan=lc?.enabled?kvBudget(lc,{memory_gib:model.memory_gib,limit:model.context_limit,banks:lc.banks,
+    precision:model.plugin_config?.KV_CACHE_PRECISION||'u4',expert_percent:lc.expert_percent}):null;
+  const caption=type+profile+expert+(d?' · K/V offload (Experimental) · '+d.status:'')+(plan?.warning?' · Check memory budget':'')+(model.enabled===false?' · API disabled':'');
+  const load=row.querySelector('[data-load]');
+  const verb=!d||d.passed||d.status==='Verified'?'Load':d.status==='Incompatible'?'Retry experimental':'Try experimental';
+  load.title=[verb+' '+model.id,d?.message,plan?.summary,plan?.warning].filter(Boolean).join(' · ');
+  load.setAttribute('aria-label',verb+' '+model.id);
   const details=row.querySelector('.model-meta');
   const defaultTool=Boolean(model.default_image_tool);
   if(details.dataset.caption!==caption || Boolean(details.querySelector('.default-tool'))!==defaultTool){
@@ -433,14 +497,18 @@ function updateModelRow(row,model,deviceChoices){
   }
   const cell=row.querySelector('[data-model-device]'), placement=normalizedPlacement(model);
   const info=model.placement_info||{};
+  cell.removeAttribute('title');
   const signature=JSON.stringify([deviceChoices,placement,model.task,model.mtp?.enabled,
+    lc?.enabled,lc?.blocked,lc?.targets,
     info.multi_device_supported,info.custom_properties,info.expert_offload_supported,info.reason]);
   if(cell.dataset.choices===signature || cell.querySelector('details[open]'))return;
   const restoreFocus=cell.contains(document.activeElement);
   cell.innerHTML=devicePicker(model,placement);
   cell.dataset.choices=signature;
   bindDevicePicker(cell,model,placement,async value=>{
-    const result=await api('/api/settings',{model:model.id,device:value.devices[0],placement:placementPayload(value)});
+    const result=await saveModelSettings(lc?.enabled
+      ?{model:model.id,experimental_long_context:true,experimental_device:value.devices[0],expected_experimental_device:model.device}
+      :{model:model.id,device:value.devices[0],placement:placementPayload(value)});
     toast(settingsNotice(result));
     await refresh(true);
     if(selectedModel===model.id && $('#model-editor').open)editModel(model.id);
@@ -479,6 +547,7 @@ function renderModels(){
   const inspection=$('#model-inspection-dialog');
   if(inspection.open && !ids.has(inspection.dataset.model)){UI.close(inspection);restoreListFocus=true;}
   filterModels();syncLoadControls();syncModelEditorTriggers();
+  window.ModelActivity?.setModels(state.models,state.scheduler.states,true);
   if(restoreListFocus && !document.querySelector('dialog[open]'))$('#model-search').focus({preventScroll:true});
 }
 async function inspectModel(id){
@@ -547,6 +616,7 @@ function sparsePrefillMode(values){
   return values.use_sparse_attention===true?(values.sparse_attention_config?.mode??'TRISHAPE'):'';
 }
 function syncMtpControls(form,values){
+  if(form.dataset.d10Runtime==='true')return;
   const mtp=form.elements.mtp_enabled,active=mtp.value==='true';
   const sparse=form.querySelector('#sparse-prefill-mode');
   const xattention=sparsePrefillMode(values)==='XATTENTION';
@@ -828,7 +898,7 @@ function bindImageScheduler(form,m){
     for(const axis of ['width','height'])form.elements['max_'+axis].value='2752';
     form.elements.image_negative_prompt_enabled.checked=false;form.elements.image_negative_prompt_enabled.onchange();
     form.elements.gen_max_sequence_length.value='';
-    $('#image-size-preset').value='';
+    form.elements.gen_width.dispatchEvent(new Event('input',{bubbles:true}));
   };
 }
 function syncModelEditorTriggers(){
@@ -858,16 +928,381 @@ function openLoraPreset(model){
   };
   UI.open(dialog);
 }
-function editModel(id,initialTab='general'){
-  const m=state.models.find(model=>model.id===id);
-  if(!m)return;
+function kvBudget(lc,record) {
+  if(!lc?.planning||lc.blocked)return null;
+  const get=id=>state.scheduler.devices.find(d=>d.id===id);
+  const gpu=get(lc.device), b=Number(gpu?.budget_gib), total=Number(gpu?.total_memory_gib);
+  const model=Number(record.memory_gib);
+  const required=Math.max(model,lc.planning.minimum_gib,record.expert_percent>0?0:lc.planning.weight_floor_gib);
+  if(!Number.isFinite(model)||model<=0||!Number.isFinite(b)||b<=0)return null;
+  const format=x=>Number(x.toFixed(4)).toString();
+  const summary=[lc.device+' · model '+format(model)+' GiB · scheduler '+format(Math.max(b,required))+' GiB / '+format(b)+' GiB budget'];
+  const warnings=[];
+  let adjust=lc.device;
+  if(total>0&&required>total){
+    warnings.push('The reservation exceeds reported device capacity. Review the model settings or use a larger GPU.');
+  }else if(required>b){
+    warnings.push('Load needs a planning budget of at least '+format(Math.ceil(required*10)/10)+' GiB on '+lc.device+'.');
+  }
+  const p=lc.planning, rate=record.expert_percent, cpu=get('CPU'), bytes=p.pair_bytes?.[record.precision];
+  if(rate>0&&cpu&&bytes&&record.limit>0){
+    const pages=Math.ceil(record.limit/p.page_tokens)+p.reserve_pages;
+    const host=Math.ceil((p.language_bytes+p.ngram_bytes+pages*(p.host_index_bytes+record.banks*bytes))/1024**3);
+    summary.push('CPU RAM · '+host+' GiB for mapped files and host K/V / '+format(Number(cpu.budget_gib))+' GiB budget');
+    if(host>Number(cpu.budget_gib)){
+      if(!warnings.length)adjust='CPU';
+      warnings.push('Mapped files and host K/V exceed the CPU planning budget.');
+    }
+    const floor=(Math.ceil(p.language_bytes*(100-rate)/100)+pages*(lc.bank_total-record.banks)*bytes)/1024**3;
+    if(model<floor)warnings.push('Raise the GPU reservation, increase offload or reduce context before loading.');
+  }
+  return {summary:summary.join(' · '),warning:warnings.join(' '),adjust};
+}
+function experimentalControls(lc,on,banks) {
+  if(!lc)return '';
+  const d=lc.d11||{};
+  const trial=(d.status==='Incompatible'?'Retry with Load after fixing the dependency, or switch off for stock.':
+               d.passed||d.status==='Verified'?'':'Try experimental on your next Load. A failed check leaves this model unloaded.');
+  if(lc.blocked)return '<div class="r4b-control"><label class="checkbox"><input id="long-context-switch" role="switch" type="checkbox" '+(on?'checked':'')+'>K/V offload (Experimental)</label><p class="fine" role="alert">'+esc(lc.blocked)+'</p><p id="r4b-save-note" class="fine" role="status">Turn off experimental mode and save to restore stock settings.</p></div>';
+  const bankCount=Number.isInteger(banks)?banks:0;
+  const bankShare=bankCount/Math.max(1,lc.bank_total)*100;
+  const dense=lc.bank_kind==='dense';
+  return '<div class="r4b-control">'+
+    '<label class="checkbox"><input id="long-context-switch" role="switch" type="checkbox" aria-describedby="d11-compatibility" '+(on?'checked':'')+'>K/V offload (Experimental)</label>'+
+    '<p class="fine" id="d11-compatibility" role="status">'+esc([d.reference,d.status,d.message,trial].filter(Boolean).join(' · '))+'</p>'+
+    '<label for="kv-ram-offload">'+(dense?'Dense K/V banks in RAM':'Packed K/V banks in RAM')+'<input class="d10-bank-slider" type="range" id="kv-ram-offload" name="kv_ram_offload_banks" min="0" max="'+lc.bank_total+'" step="1" value="'+bankCount+'" style="--bank-share:'+bankShare+'%" '+(on?'':'disabled')+' aria-describedby="kv-ram-help" aria-valuetext="'+bankCount+' of '+lc.bank_total+' banks in RAM"></label>'+
+    '<div class="d10-bank-scale"><span>0</span><output id="d10-bank-value" for="kv-ram-offload">'+bankCount+' of '+lc.bank_total+' banks</output><span>'+lc.bank_total+'</span></div>'+
+    '<p class="fine" id="kv-ram-help">'+(dense?'Dense U4. More RAM banks can save VRAM but slow deep-context decode.':'Applies only to packed K/V pairs. Attention index data also uses RAM. Fewer offloaded banks need more VRAM; lower the context limit if the model cannot load.')+'</p>'+
+    (on?'<p class="fine" id="d11-allocation"></p><p class="fine placement-warning" id="d11-budget-note" role="status" hidden></p><button type="button" class="secondary" id="d11-budget-edit" hidden>Device settings</button>':'')+
+    (on&&lc.shares_system_memory?'<p class="fine">This integrated GPU shares system RAM. The slider changes allocation placement, not the physical amount of RAM available.</p>':'')+
+    '<p id="r4b-save-note" class="fine" role="status">'+(on&&!lc.verified?'The first save verifies the export. ':'')+'Changes to the runtime may unload the model. Click Load when ready.</p>'+
+    '</div>';
+}
+
+function expertControls(lc,on){
+  if(!lc||lc.blocked||!on)return '';
+  return (on&&lc.expert_available?'<label for="d11-expert-percent">Expert offload (%)<input id="d11-expert-percent" name="experimental_expert_percent" type="number" min="0" max="100" step="1" required value="'+esc(lc.expert_percent)+'" aria-describedby="d11-expert-help d11-expert-state"></label>'+
+      '<p class="fine" id="d11-expert-help">0 keeps expert weights on the GPU. 1–100 streams eligible weights from the mapped file. The same GPU runs all expert math. Stock settings stay separate.</p>'+
+      '<p class="fine" id="d11-expert-state" role="status"></p>':'');
+}
+function bindExperimental(form,id,lc,on) {
+  if(!lc)return;
+  const restoring=lc.enabled&&!on;
+  if(!on&&!restoring)return;
+  const lock=(control,reason)=>{
+    if(!control)return;
+    control.disabled=true;
+    control.dataset.d10Lock='true';
+    control.dataset.help=reason;
+    control.title=reason;
+    const label=control.closest('label');
+    if(label)label.dataset.help=reason;
+    const reset=control.closest('.model-field-with-reset')?.querySelector('[data-reset-field]');
+    if(reset){reset.disabled=true;reset.dataset.d10Lock='true';reset.title=reason;}
+  };
+  if(restoring)form.dataset.restoring='true';
+  if(restoring||lc.blocked){
+    if(lc.blocked&&on)form.querySelector('[type=submit]').disabled=true;
+    form.querySelectorAll('section :is(input,select,button,textarea):not(#long-context-switch):not(#d10-preset):not([data-save-preset]):not([data-delete-preset])').forEach(
+      el=>lock(el,'Save the mode change to restore and edit the stock preferences.'));
+    return;
+  }
+  form.dataset.d10Runtime='true';
+  const fields=form.elements, max=lc.context_limit, dense=lc.cold_only;
+  const contextHelp=document.createElement('p');
+  contextHelp.className='fine d10-context-note';
+  contextHelp.id='d10-context-note';
+  contextHelp.textContent='Model context limit: '+max.toLocaleString()+' tokens.'+(dense?'':' With K/V offload, the prompt is limited to '+
+    lc.max_expanded_prompt.toLocaleString()+' tokens including vision.')+' Saving does not reserve memory.';
+  fields.context_limit.closest('label').after(contextHelp);
+  fields.context_limit.setAttribute('aria-describedby',contextHelp.id);
+  fields.context_limit.closest('label').dataset.help=contextHelp.textContent;
+  function fitLimits(){
+    fields.gen_max_tokens.max=String(fields.context_limit.valueAsNumber||max);
+  }
+  for(const [field,min,limit] of [[fields.context_limit,128,max],[fields.gen_max_tokens,1,max]]){
+    field.required=field===fields.context_limit;field.min=min;field.max=limit;field.step=1;
+  }
+  const draft=fields.mtp_num_assistant_tokens;
+  draft.max=String(lc.mtp_draft_max);
+  function updateMtp(){
+    draft.disabled=fields.mtp_enabled.value!=='true';
+    draft.required=!draft.disabled;
+    fitLimits();
+  }
+  fields.mtp_enabled.addEventListener('change',updateMtp);
+  fields.context_limit.addEventListener('input',fitLimits);
+  updateMtp();
+  fields.mtp_device.disabled=fields.mtp_enabled.value!=='true';
+  fields.mtp_enabled.addEventListener('change',()=>{fields.mtp_device.disabled=fields.mtp_enabled.value!=='true';});
+  const note=(section,help)=>{
+    const p=document.createElement('p');
+    p.className='fine r4b-note';p.textContent=help;
+    form.querySelector('[data-settings-section="'+section+'"]').prepend(p);
+  };
+  fields.device.onchange=()=>updateMemoryDefault(form,false);
+  if(dense){
+    const message=fields.pipeline.value!=='vlm'?'':lc.vision_input?'Images use the vision encoder and count toward the context limit. Each request processes its full history.':'This export has no supported image input path with K/V offload. Turn it off for stock vision.';
+    const draftNote=fields.mtp_enabled.querySelector('[value="true"]').disabled?'':'Turn off K/V offload to use MTP on this layout.';
+    if(message||draftNote)note('generation',[message,draftNote].filter(Boolean).join(' '));
+  }else note('generation','MTP requires Expert offload at 0% and prompt reuse off. Draft placement is separate.');
+  if(dense){
+    // A carried unsupported choice must remain visible and removable.
+    fields.mtp_enabled.querySelector('[value="true"]').disabled=fields.mtp_enabled.value!=='true';
+    if(fields.mtp_enabled.value!=='true')lock(fields.mtp_enabled,'MTP is unavailable on this cache layout.');
+    lock(fields.runtime_INFERENCE_PRECISION_HINT,'The cold K/V placement preview uses FP16 compute.');
+  }
+  note('runtime',dense?'This K/V layout supports one sequence and requires U4.':'K/V offload uses one sequence. Blank checkpoint spacing uses 32,768 tokens when prompt reuse is on.');
+  note('advanced','The JSON editors and the simple controls edit the same settings. Only settings required by this cache layout or unsupported by the runtime are locked.');
+  const reasons=lc.runtime_locks, precision=fields.runtime_KV_CACHE_PRECISION;
+  if(precision&&lc.kv_cache_precisions?.length){
+    for(const option of precision.options){
+      const available=lc.kv_cache_precisions.includes(option.value);
+      option.disabled=!available;
+      option.hidden=!available;
+    }
+    if(lc.kv_cache_precisions.length===1)lock(precision,'Dense host placement only supports U4 in this runtime.');
+  }
+  for(const [key,reason] of Object.entries(reasons)){
+    const field=fields['runtime_'+key];
+    if(dense&&key==='enable_prefix_caching'&&field?.value==='true')continue;
+    if(dense&&['cache_interval_multiplier','checkpoint_spacing_tokens'].includes(key)&&field?.value)continue;
+    lock(field,reason);
+  }
+  form.querySelector('[data-memory-default]').onclick=()=>{
+    fields.memory_gib.value=String(lc.runtime_defaults.memory_gib);
+    fields.memory_gib.dispatchEvent(new Event('input',{bubbles:true}));
+  };
+  lock(form.querySelector('#sparse-prefill-mode'),reasons.use_sparse_attention);
+  fields.runtime_cache_size.placeholder='Reserved from context limit';
+  fields.runtime_CACHE_DIR.placeholder='Off by default';
+  const seqReason='1 sequence required by K/V offload. Your stock preference is kept separately.';
+  lock(fields.runtime_max_num_seqs,seqReason);
+  const seqLabel=document.createElement('span');
+  seqLabel.className='fine';
+  seqLabel.id='kv-sequence-limit';
+  seqLabel.textContent='1 required by K/V offload';
+  fields.runtime_max_num_seqs.closest('label').append(seqLabel);
+  fields.runtime_max_num_seqs.setAttribute('aria-describedby',seqLabel.id);
+  note('advanced',seqReason);
+  const keepOne=()=>{fields.runtime_max_num_seqs.value='1';};
+  fields.scheduler_config.addEventListener('input',keepOne);
+  fields.scheduler_config.addEventListener('change',()=>{
+    try{
+      const value=JSON.parse(fields.scheduler_config.value);
+      if(value&&typeof value==='object'&&!Array.isArray(value)&&
+         (value.max_num_seqs===undefined||Number.isInteger(value.max_num_seqs)&&value.max_num_seqs>1)){
+        value.max_num_seqs=1;
+        fields.scheduler_config.value=JSON.stringify(value,null,2);
+      }
+    }catch{} // Ordinary JSON validation reports malformed edits.
+    keepOne();
+  });
+  keepOne();
+  fields.runtime_dynamic_split_fuse.closest('label').dataset.help='Off requires the entire prompt to fit within one scheduler step. This does not automatically change your batch size.';
+  fields.runtime_NUM_STREAMS.closest('label').dataset.help='GPU decoder execution streams. Enter a positive integer or AUTO. This does not enable concurrent chats.';
+  fields.runtime_INFERENCE_NUM_THREADS.closest('label').dataset.help='Limits CPU threads for N-gram embeddings and for a CPU MTP draft, if selected. Does not change the GPU decoder.';
+  for(const key of ['SCHEDULING_CORE_TYPE','ENABLE_HYPER_THREADING','ENABLE_CPU_PINNING'])
+    fields['runtime_'+key].closest('label').dataset.help='Applies to CPU N-gram embeddings and to a CPU MTP draft, if selected. OS and processor support still apply.';
+  fields.runtime_COMPILATION_NUM_THREADS.closest('label').dataset.help='Limits build-time threads for the GPU decoder and GPU draft. Blank uses the runtime default.';
+  const prefixStatus=form.querySelector('[data-prefix-cache-status]');
+  const updatePrefixStatus=()=>{
+    if(dense){
+      prefixStatus.textContent='Prompt reuse is unavailable in the dense K/V preview.';
+      prefixStatus.hidden=false;
+      return;
+    }
+    const enabled=fields.runtime_enable_prefix_caching.value!=='false';
+    const hasMtp=fields.mtp_enabled.value==='true';
+    prefixStatus.textContent=enabled&&hasMtp
+      ? 'K/V offload (Experimental) supports prompt reuse with MTP off. Turn off one of the two settings before saving.'
+      : enabled
+        ? 'Prompt reuse is on for completed checkpoints in the previous text prompt. Checkpoint spacing must align with the batch size.'
+        : 'Prompt reuse is off. Enable it to reuse completed checkpoints across requests.';
+    prefixStatus.hidden=false;
+  };
+  fields.runtime_enable_prefix_caching.addEventListener('change', updatePrefixStatus);
+  fields.mtp_enabled.addEventListener('change', updatePrefixStatus);
+  fields.scheduler_config.addEventListener('input', updatePrefixStatus);
+  updatePrefixStatus();
+  const slider=fields.kv_ram_offload_banks;
+  const updateBanks=()=>{
+    const n=slider.valueAsNumber, max=Number(slider.max);
+    slider.style.setProperty('--bank-share',String(n/Math.max(1,max)*100)+'%');
+    slider.setAttribute('aria-valuetext',n+' of '+max+' banks in RAM');
+    document.getElementById('d10-bank-value').value=n+' of '+max+' banks';
+  };
+  slider.addEventListener('input',updateBanks);
+  slider.addEventListener('change',updateBanks);
+  const expert=fields.experimental_expert_percent;
+  const budgetNote=form.querySelector('#d11-budget-note'),budgetEdit=form.querySelector('#d11-budget-edit');
+  const updateBudget=()=>{
+    const check=kvBudget({...lc,device:fields.device.value},{memory_gib:fields.memory_gib.valueAsNumber,limit:fields.context_limit.valueAsNumber,
+      banks:slider.valueAsNumber,precision:precision?.value||'u4',expert_percent:expert?.valueAsNumber});
+    form.querySelector('#d11-allocation').textContent=check?check.summary+'. Planning only. Actual memory use varies.':'';
+    budgetNote.textContent=check?.warning||'';
+    budgetNote.hidden=budgetEdit.hidden=!check?.warning;
+    if(check)budgetEdit.textContent='Open '+check.adjust+' settings';
+    budgetEdit.onclick=()=>{if(check)editDevice(check.adjust);};
+  };
+  for(const event of ['input','change','device-budgets-changed','placement-applied'])form.addEventListener(event,updateBudget);
+  updateBudget();
+  if(expert){
+    const status=form.querySelector('#d11-expert-state');
+    const enable=fields.mtp_enabled.querySelector('[value="true"]');
+    const draftUnavailable=enable.disabled;
+    const updateExpert=()=>{
+      const streaming=expert.valueAsNumber>0;
+      enable.disabled=draftUnavailable||streaming;
+      const reason=streaming?kvDeviceReason(lc,fields.device.value,true):'';
+      const conflict=reason||(streaming&&fields.mtp_enabled.value==='true');
+      const statusText=reason?reason:conflict?'Disable MTP in Generation or set Expert offload to 0%.':
+        streaming?'Experimental combination. Leave GPU streams and performance hint blank. One GPU stream is used. MTP is unavailable.':
+        'Expert streaming is off. K/V bank placement stays independent.';
+      expert.setCustomValidity(conflict?statusText:'');
+      status.textContent=statusText;
+    };
+    expert.addEventListener('input',updateExpert);
+    form.addEventListener('placement-applied',updateExpert);
+    fields.mtp_enabled.addEventListener('change',updateExpert);
+    updateExpert();
+  }
+}
+
+function experimentalBody(form,model,on,parse=UI.parseJSON) {
+  const payload={model:model.id,experimental_long_context:on};
+  if(on){
+    const f=form.elements,generation={...model.generation};
+    for(const input of form.querySelectorAll('input[name^="gen_"]')){
+      const name=input.name.slice(4);
+      if(input.value==='')delete generation[name];else generation[name]=input.valueAsNumber;
+    }
+    payload.experimental_device=f.device.value;
+    if(f.experimental_expert_percent)payload.experimental_expert_percent=f.experimental_expert_percent.valueAsNumber;
+    Object.assign(payload,{kv_ram_offload_banks:Number(f.kv_ram_offload_banks.value),name:f.namedItem('name').value,enabled:f.enabled.checked,
+      idle_timeout_seconds:Number(f.idle_timeout_seconds.value),context_limit:f.context_limit.valueAsNumber,
+      memory_gib:f.memory_gib.valueAsNumber,
+      generation,mtp:{enabled:f.mtp_enabled.value==='true',num_assistant_tokens:f.mtp_num_assistant_tokens.valueAsNumber||1,
+        device:f.mtp_device.value},
+      template_context:parse(form,'template_context'),
+      plugin_config:parse(form,'plugin_config'),
+      scheduler_config:parse(form,'scheduler_config')});
+  }
+  return payload;
+}
+
+// Folder and pipeline changes are registration edits, not preset values.
+// Resolve them again on Save. A preview must never serve as proof of identity.
+function registrationEdit(form,registered){
+  const path=form.elements.path.value.trim(),pipeline=form.elements.pipeline.value;
+  if(path===registered.path&&pipeline===registered.pipeline.replace(/-text$/,''))return null;
+  return {scope:registered.presets.scope,path,pipeline};
+}
+function bindExportInspection(form,registered,lc){
+  const f=form.elements, note=document.createElement('p');
+  note.className='fine';
+  note.id='export-inspection';
+  note.setAttribute('role','status');
+  note.hidden=true;
+  f.path.closest('label').after(note);
+  const slider=f.kv_ram_offload_banks, max=f.context_limit.max;
+  let epoch=0,timer;
+  function inspect(){
+    const current=++epoch, edit=registrationEdit(form,registered);
+    clearTimeout(timer);
+    note.hidden=!edit;
+    form.toggleAttribute('data-export-draft',!!edit);
+    f.context_limit.max=max;
+    if(!edit){note.textContent='';return;}
+    note.textContent='Checking the selected export. Save verifies its files and settings again.';
+    const request={purpose:'kv_registration',model:registered.id,registration_edit:edit,device:f.device.value};
+    timer=setTimeout(async()=>{
+      if(!form.isConnected||current!==epoch)return;
+      try{
+        const {layout,mtp_available}=await api('/api/models/inspect',request);
+        if(!form.isConnected||current!==epoch)return;
+        f.context_limit.max=String(layout.context_limit);
+        const warnings=[];
+        if(f.pipeline.value==='vlm'&&layout.vision_input===false)warnings.push('Images are unavailable with K/V offload on this export.');
+        if(slider.valueAsNumber>layout.bank_total)warnings.push('Reduce the RAM bank count.');
+        if(f.experimental_expert_percent?.valueAsNumber>0&&!layout.expert_available)warnings.push('Expert offload is unavailable on this export and device.');
+        if(f.mtp_enabled.value==='true'&&(!mtp_available||layout.cold_only))warnings.push('MTP is unavailable on this export.');
+        if(layout.kv_family!==lc.kv_family||layout.bank_total!==lc.bank_total)
+          warnings.push('The layout has changed. Save and reopen to see the new bank range and device estimates.');
+        note.textContent='Selected export · '+layout.bank_total+' '+layout.bank_kind+' K/V banks · '+
+          layout.context_limit.toLocaleString()+' tokens. '+warnings.join(' ')+' Save rechecks all settings before replacing the registration.';
+      }catch(error){
+        if(form.isConnected&&current===epoch)
+          note.textContent=error.message+' Choose a compatible export and pipeline or turn off K/V offload.';
+      }
+    },200);
+  }
+  for(const el of [f.path,f.pipeline,f.device])el.addEventListener('change',inspect);
+  f.path.addEventListener('input',inspect);
+  for(const el of [slider,f.experimental_expert_percent,f.mtp_enabled])el?.addEventListener('change',()=>{
+    if(!note.hidden)inspect();
+  });
+  inspect();
+}
+async function saveExperimental(form,model,registered,lc) {
+  const payload=experimentalBody(form,model,true);
+  const edit=registrationEdit(form,registered);
+  if(edit)payload.registration_edit=edit;
+  const button=form.querySelector('[type="submit"]'),note=form.querySelector('#r4b-save-note');
+  if(button.disabled)return;
+  const verifying=!lc.verified||!!edit, idleLabel=button.innerHTML;
+  button.disabled=true;
+  button.textContent=verifying?'Verifying model files…':'Saving…';
+  form.setAttribute('aria-busy','true');
+  const locked=[...form.querySelectorAll('section :is(input,select,button,textarea):enabled')];
+  locked.forEach(el=>{el.disabled=true;});
+  note.textContent=verifying?'Checking the model files. Large exports can take a few minutes. This does not load the model.':'Saving model settings.';
+  try{
+    const result=await saveModelSettings(payload);
+    if(form.isConnected)UI.close($('#model-editor'));
+    await refresh(true);
+    toast(result.settings_effects?.warning||(result.settings_effects?.manual_load?'Saved. Click Load when ready.':'Settings saved and applied.'));
+  }catch(error){
+    note.textContent=error.message;toast(error.message);
+  }finally{
+    button.disabled=false;button.innerHTML=idleLabel;form.removeAttribute('aria-busy');
+    locked.forEach(el=>{el.disabled=false;});
+  }
+}
+
+function editModel(id,initialTab='general',preview=null){
+  const registered=state.models.find(model=>model.id===id);
+  if(!registered)return;
   selectedModel=id;
-  const g=m.generation||{},isText=m.task==='text-generation',sizes=m.image_size_constraints,presets=sizes?.presets||[],qwenFamily=(m.is_qwen4||m.inspection?.is_qwen4)?'qwen4':/qwen[ ._-]?3[ ._-]?8/i.test([m.id,m.name,m.path,m.inspection?.architecture].join(' '))?'qwen3.8':'', qwenSampling=!!qwenFamily;
+  const draft=preview?.values;
+  const on=preview?.on??registered.long_context?.enabled??false;
+  const switchStock=!on&&registered.long_context?.enabled;
+  const lc=registered.long_context?{...registered.long_context}:null;
+  if(switchStock)lc.enabled=false;
+  if(on&&draft){
+    lc.device=draft.experimental_device;
+    lc.expert_percent=draft.experimental_expert_percent??0;
+    lc.expert_available=!!lc.targets?.find(t=>t.id===lc.device)?.expert;
+  }
+  const banks=draft?.kv_ram_offload_banks??preview?.banks??lc?.banks;
+  const m={...registered,...(lc?{mtp:undefined,...(on?lc.experimental:lc.stock)}:{}),...draft,
+    long_context:lc?{...lc,enabled:on}:null};
+  if(on&&!lc.blocked){
+    // The paired allocator requires a single sequence. The previous stock
+    // value stays in its own draft and in the persisted stock settings.
+    m.scheduler_config={...m.scheduler_config,max_num_seqs:1};
+    m.device=lc.device;
+    m.placement=ModelPresets.route(lc.device,lc.expert_percent);
+  }
+  if(m.lora&&draft?.lora_strength!=null)m.lora={...m.lora,strength:draft.lora_strength};
+  const g=m.generation||{},isText=m.task==='text-generation',sizes=m.image_size_constraints,presets=sizes?.presets||[],qwenFamily=(m.is_qwen4||m.inspection?.is_qwen4)?'qwen4':(m.is_qwen38||/qwen3[._]8\b/i.test([m.id,m.name,m.path,m.inspection?.architecture].join(' ')))?'qwen3.8':'', qwenSampling=!!qwenFamily;
   const samplingPresets=(state.sampling_presets||[]).filter(p=>p.id.startsWith(qwenFamily+'-'));
   const field=(name,label,value,type='number')=>`<label>${label}<input name="${name}" type="${type}" value="${esc(value)}" ${type==='number'?'step="any"':''}></label>`;
+  // A sampling notice can be inside the form when a context change rebuilds it.
+  if($('#model-editor').contains($('#toast')))hideToast();
   $('#model-editor').innerHTML=`<form id="model-form" class="settings-form">
     <div class="panel-heading modal-heading"><span class="modal-symbol">${UI.icon('tune')}</span><div><h2 id="model-settings-title">${esc(m.id)} · Settings</h2><p class="fine">${esc(m.name||m.id)} · OpenVINO</p></div>${UI.button('x','Close model settings','id="close-editor"')}</div>
-    <div class="settings-layout">${UI.tabNavigation()}<div class="settings-scroll">${UI.section('general')}<h3>Make it yours</h3>
+    <div class="settings-layout">${UI.tabNavigation()}<div class="settings-scroll">${UI.section('general')}${ModelPresets.menu()}${experimentalControls(lc,on,banks)}${!lc&&registered.kv_layout_hint?'<p class="fine">Detected '+esc(registered.kv_layout_hint.bank_total)+' '+esc(registered.kv_layout_hint.family)+' K/V banks. '+esc(registered.kv_layout_hint.note)+'</p>':''}
     <div class="model-availability"><label class="checkbox"><input type="checkbox" name="enabled" ${m.enabled!==false?'checked':''}> Expose this model through the API</label>${!isText?`<label class="checkbox"><input type="checkbox" name="default_image_tool" ${m.default_image_tool?'checked':''}> Use as default image tool</label>`:''}</div>
     <div class="grid three">${field('name','Display name',m.name,'text')}
       ${field('idle_timeout_seconds','Idle unload (seconds)',m.idle_timeout_seconds||0)}
@@ -881,11 +1316,12 @@ function editModel(id,initialTab='general'){
     ${m.image_editing?.kind==='flux2-klein'?`<label class="checkbox"><input type="checkbox" name="klein_multi_reference" ${m.klein_multi_reference?'checked':''}> Klein multi-reference (preview)</label><p class="fine">Up to four total inputs on compatible distilled Klein 4B and 9B exports. Attach the base image first. On a LoRA preset, set strength to 0 to turn the adapter off for multi-reference edits. Stock single-image edits are unchanged.</p>`:''}
     <label>Exported model directory<div class="input-action"><input name="path" id="edit-path" value="${esc(m.path)}"><button type="button" data-browse="edit-path">Browse</button></div></label>
     ${!isText?`<h2>Memory after image requests</h2><label>Image model retention<select name="keep_image_model_loaded"><option value="auto" ${(m.keep_image_model_loaded??'auto')==='auto'?'selected':''}>Automatic (default)</option><option value="false" ${m.keep_image_model_loaded===false?'selected':''}>Unload after each request</option><option value="true" ${m.keep_image_model_loaded===true?'selected':''}>Keep loaded between requests</option></select></label><label>Text model after images<select name="restore_text_after_image"><option value="false" ${!m.restore_text_after_image?'selected':''}>Load on next request (default)</option><option value="true" ${m.restore_text_after_image?'selected':''}>Restore previous text models</option></select></label>`:''}
-    </section>${UI.section('devices')}<h3>Where your model runs</h3><p class="fine">Choose Automatic, a single device, or an explicit split. Split workers reserve each participating device's planning budget; actual usage can differ.</p>${placementEditor(m)}
+    </section>${UI.section('devices')}<h3>Where your model runs</h3><p class="fine">${on?'K/V offload uses one GPU. Expert offload streams model weights separately.':'Choose Automatic, a single device, or an explicit split. Split workers reserve each participating device’s planning budget. Actual usage can differ.'}</p>${placementEditor(m)}${expertControls(lc,on)}
     <label>Memory reservation (GiB)<div class="input-action"><input name="memory_gib" type="number" min="0.1" max="9999" step="any" value="${esc(m.memory_gib)}"><button type="button" class="secondary" data-memory-default>Default</button></div></label>
     </section>${UI.section('generation')}<h2>Default generation settings</h2>
     ${m.diffusion_scheduler_info?.klein_generation_defaults?'<button type="button" data-klein-defaults class="secondary">Use model defaults</button>':''}
-    ${isText&&qwenSampling?`<label>${qwenFamily==='qwen4'?'Qwen4':'Qwen3.8'} sampling preset<select id="sampling-preset"><option value="">Keep current settings</option>${samplingPresets.map(p=>`<option value="${esc(p.id)}">${esc(p.label)}</option>`).join('')}</select></label>`:''}
+    ${isText&&qwenSampling?`<label>${qwenFamily==='qwen4'?'Qwen4':'Qwen3.8'} sampling preset<select id="sampling-preset"><option value="">Custom / keep current settings</option>${samplingPresets.map(p=>`<option value="${esc(p.id)}">${esc(p.label)}</option>`).join('')}</select></label>`:''}
+    ${isText&&qwenFamily==='qwen4'?'<div id="qwen4-greedy" hidden><p class="fine">Temperature 0 uses greedy decoding. Save after changing the sampling preset.</p><button type="button" class="secondary" id="reset-qwen4-thinking">Use Qwen4 Thinking</button></div>':''}
     <div class="grid three">${isText?field('gen_max_tokens','Output token budget',g.max_tokens??'')+field('gen_temperature','Temperature',g.temperature??'')+field('gen_top_p','Top P',g.top_p??'')+field('gen_top_k','Top K',g.top_k??'')+field('gen_min_p','Min P',g.min_p??'')+field('gen_presence_penalty','Presence penalty',g.presence_penalty??'')+field('gen_frequency_penalty','Frequency penalty',g.frequency_penalty??'')+field('gen_repetition_penalty','Repetition penalty',g.repetition_penalty??''):field('gen_width','Default width (px)',g.width??512)+field('gen_height','Default height (px)',g.height??512)+field('gen_steps','Inference steps',g.steps??20)+field('gen_guidance_scale','Guidance scale',g.guidance_scale??'')+field('gen_seed','Seed',g.seed??-1)+field('max_height','Maximum height (px)',m.max_height||1024)}</div>
     
     ${!isText?`
@@ -929,12 +1365,21 @@ function editModel(id,initialTab='general'){
   bindBrowse();bindMemoryDefault($('#model-form'));
   const readPlacement=bindPlacementEditor($('#model-form'),m);
   const editorForm=$('#model-form');
+  if(on&&lc)editorForm.dataset.d10Runtime='true';
+  if(preview?.pendingPath!=null)editorForm.elements.path.value=preview.pendingPath;
   bindRuntimeControls(editorForm);
   const presetResets=new Set(), runtimeResetButton=editorForm.querySelector('[data-qwen4-runtime-defaults]');
   const resettable=['plugin_config.KV_CACHE_PRECISION','scheduler_config.cache_size',
     'scheduler_config.enable_prefix_caching','scheduler_config.max_num_batched_tokens',
     'scheduler_config.max_num_seqs','scheduler_config.dynamic_split_fuse'];
   let modelDefaults={}, isQwen4=false, defaultEpoch=0;
+  function updateOutputHint(){
+    const fields=editorForm.elements;
+    const context=fields.context_limit.valueAsNumber||modelDefaults.context_limit||m.context_limit;
+    const limit=!on&&isQwen4&&Object.hasOwn(g,'max_tokens')?modelDefaults.generation?.max_tokens:m.default_output_limit;
+    const tokens=Math.min(limit??m.default_output_tokens,Math.floor(context/2));
+    fields.gen_max_tokens.placeholder=on?'Default · '+tokens:String(tokens);
+  }
   function refreshQwenDefaults(){
     const epoch=++defaultEpoch;
     const path=editorForm.elements.path.value,device=editorForm.elements.device.value||m.device;
@@ -949,7 +1394,7 @@ function editModel(id,initialTab='general'){
       }
       if(!isText)return;
       editorForm.elements.context_limit.placeholder=modelDefaults.context_limit==null?'':String(modelDefaults.context_limit);
-      editorForm.elements.gen_max_tokens.placeholder=String(modelDefaults.generation?.max_tokens??m.default_output_tokens??'');
+      updateOutputHint();
       for(const field of resettable){
         const [scope,key]=field.split('.'), input=editorForm.elements['runtime_'+key];
         if(!input)continue;
@@ -966,9 +1411,9 @@ function editModel(id,initialTab='general'){
       runtimeResetButton.hidden=!Object.keys(modelDefaults.scheduler_config||{}).length;
     }).catch(()=>{});
   }
-  let defaultsReady=refreshQwenDefaults();
-  editorForm.elements.device.addEventListener('change',()=>{defaultsReady=refreshQwenDefaults();});
-  editorForm.elements.path.addEventListener('change',()=>{defaultsReady=refreshQwenDefaults();});
+  let defaultsReady=on||lc?.enabled?Promise.resolve():refreshQwenDefaults();
+  editorForm.elements.device.addEventListener('change',()=>{if(!on)defaultsReady=refreshQwenDefaults();});
+  editorForm.elements.path.addEventListener('change',()=>{if(!on)defaultsReady=refreshQwenDefaults();});
   if(isText){
     for(const field of resettable){
       const input=editorForm.elements['runtime_'+field.split('.')[1]];
@@ -1033,7 +1478,7 @@ function editModel(id,initialTab='general'){
   offerField('default_image_tool','Default image tool',()=>false);
   offerField('keep_image_model_loaded','Image model retention',()=> 'auto');
   offerField('restore_text_after_image','Text model after images',()=> 'false');
-  if(!m.placement_info?.custom_properties)
+  if(!on&&!m.placement_info?.custom_properties)
     addFieldReset(editorForm.querySelector('[data-placement-mode]'),'execution mode and device selection','placement',()=>readPlacement.reset(
       modelDefaults.placement||{mode:'auto',devices:[editorForm.elements.device.value||m.device]}));
   const genLabels={max_tokens:'Output token budget',temperature:'Temperature',top_p:'Top P',top_k:'Top K',
@@ -1060,16 +1505,40 @@ function editModel(id,initialTab='general'){
   }
   if(isText){
     const f=$('#model-form');
-    f.elements.gen_max_tokens.placeholder=String(m.default_output_tokens);
-    for(const key of ['temperature','top_p','top_k','min_p','presence_penalty','frequency_penalty','repetition_penalty']){
-      const isQwen4Sampling=qwenFamily==='qwen4'&&!m.mtp?.enabled;
-      const nonThinking=m.template_context?.enable_thinking===false||['none','off'].includes(m.template_context?.reasoning_effort);
-      const automatic=isQwen4Sampling?samplingPresets.find(p=>p.id===(nonThinking?'qwen4-instruct':'qwen4-thinking'))?.generation[key]:undefined;
-      f.elements['gen_'+key].placeholder=automatic!==undefined?'Qwen4 default · '+automatic:
-        key==='temperature'?(m.mtp?.enabled?'Default · 0 (MTP)':'Default · 0.7'):'Model / runtime default';
-    }
-    if($('#sampling-preset'))$('#sampling-preset').onchange=e=>{
-      const preset=(state.sampling_presets||[]).find(p=>p.id===e.target.value);if(!preset)return;
+    f.elements.context_limit.addEventListener('input',updateOutputHint);
+    updateOutputHint();
+    const samplingSelect=f.querySelector('#sampling-preset');
+    const greedy=f.querySelector('#qwen4-greedy');
+    const syncSampling=()=>{
+      const fields=f.elements,mtp=fields.mtp_enabled.value==='true';
+      if(greedy)greedy.hidden=mtp||fields.gen_temperature.valueAsNumber!==0;
+      if(samplingSelect)samplingSelect.value='';
+      let context;
+      try{context=JSON.parse(fields.template_context.value);}catch{} // Incomplete template edit.
+      const valid=context&&typeof context==='object'&&!Array.isArray(context);
+      const thinking=valid&&context.enable_thinking!==false&&!['none','off'].includes(context.reasoning_effort);
+      const recipe=valid&&!mtp&&samplingPresets.find(p=>p.template_context.enable_thinking===thinking);
+      const automatic=qwenFamily==='qwen4'&&recipe?.generation;
+      for(const key of ['temperature','top_p','top_k','min_p','presence_penalty','frequency_penalty','repetition_penalty']){
+        fields['gen_'+key].placeholder=automatic&&key in automatic?'Qwen4 default · '+automatic[key]:
+          key==='temperature'?(mtp?'Default · 0 (MTP)':'Default · 0.7'):'Model / runtime default';
+      }
+      if(!samplingSelect||!recipe)return;
+      const matches=Object.entries({...recipe.generation,frequency_penalty:0}).every(([key,want])=>{
+        const input=fields['gen_'+key];
+        if(input.validity.badInput)return false;
+        if(input.value!=='')return input.valueAsNumber===want;
+        // Only Qwen4 inherits the model-card recipe when fields are blank.
+        return key==='frequency_penalty'||automatic?.[key]===want;
+      });
+      if(matches)samplingSelect.value=recipe.id;
+    };
+    syncSampling();
+    for(const event of ['input','change'])f.addEventListener(event,e=>{
+      if(e.target.name?.startsWith('gen_')||['template_context','mtp_enabled'].includes(e.target.name))syncSampling();
+    });
+    const applySampling=id=>{
+      const preset=samplingPresets.find(p=>p.id===id);if(!preset)return syncSampling();
       try{
         const context=JSON.parse(f.elements.template_context.value);
         if(!context||typeof context!=='object'||Array.isArray(context))throw new Error('Chat template settings must be a JSON object');
@@ -1078,16 +1547,17 @@ function editModel(id,initialTab='general'){
         f.elements.template_context.value=JSON.stringify(merged,null,2);
         for(const [key,value] of Object.entries(preset.generation))f.elements['gen_'+key].value=String(value);
         f.elements.gen_frequency_penalty.value='0';
-        toast(f.elements.mtp_enabled.value==='true'?'Preset filled. Disable MTP to use sampled decoding, or keep MTP and set temperature to 0.':'Preset filled. Save model settings to apply.');
-      }catch(error){toast(error.message);}
+        f.dispatchEvent(new Event('recipe-applied'));
+        syncSampling();
+        toast(!on&&f.elements.mtp_enabled.value==='true'?'Preset filled. Disable MTP to use sampled decoding, or keep MTP and set temperature to 0.':'Preset filled. Save model settings to apply.');
+      }catch(error){syncSampling();toast(error.message);}
+    };
+    if(samplingSelect)samplingSelect.onchange=e=>applySampling(e.target.value);
+    if(greedy)greedy.querySelector('button').onclick=()=>applySampling('qwen4-thinking');
+    f.elements.mtp_enabled.onchange=()=>{
+      if(!on&&f.elements.mtp_enabled.value==='true')f.elements.gen_temperature.value=0;
     };
   }
-  if(isText)$('#model-form').elements.mtp_enabled.onchange=()=>{
-    const f=$('#model-form');if(f.elements.mtp_enabled.value==='true'){
-      f.elements.gen_temperature.value=0;
-      f.elements.gen_temperature.placeholder='Default · 0 (MTP)';
-    }else f.elements.gen_temperature.placeholder='Default · 0.7';
-  };
   if(!isText){
     const f=$('#model-form');
     bindImageScheduler(f,m);
@@ -1103,8 +1573,16 @@ function editModel(id,initialTab='general'){
       negative.onchange();
     }
     if(presets.length){
-      $('#image-size-preset').onchange=e=>{
-        const preset=presets.find(p=>`${p.width}x${p.height}`===e.target.value);if(!preset)return;
+      const size=f.querySelector('#image-size-preset');
+      const syncSize=()=>{
+        const choice=presets.find(p=>p.width===f.elements.gen_width.valueAsNumber&&p.height===f.elements.gen_height.valueAsNumber);
+        size.value=choice?choice.width+'x'+choice.height:'';
+      };
+      syncSize();
+      for(const axis of ['width','height'])for(const type of ['input','change'])
+        f.elements['gen_'+axis].addEventListener(type,syncSize);
+      size.onchange=e=>{
+        const preset=presets.find(p=>`${p.width}x${p.height}`===e.target.value);if(!preset)return syncSize();
         for(const axis of ['width','height']){
           f.elements['gen_'+axis].value=String(preset[axis]);
           f.elements['max_'+axis].value=String(Math.max(Number(f.elements['max_'+axis].value),preset[axis]));
@@ -1115,33 +1593,33 @@ function editModel(id,initialTab='general'){
       };
     }
   }
-  $('#model-form').onsubmit=async e=>{
-    e.preventDefault();
-    try{
-      const raw=formObject(e.target),body={model:id,generation:{...g},enabled:e.target.elements.enabled.checked};
+  // The preset editor and ordinary Save project the same controls. Building
+  // a snapshot never calls the settings endpoint or changes active workers.
+  function readForm(parse=UI.parseJSON){
+      if(on)return experimentalBody(editorForm,m,true,parse);
+      const raw=formObject(editorForm),body={model:id,generation:{...g},enabled:editorForm.elements.enabled.checked};
+      if(switchStock)Object.assign(body,{experimental_long_context:false,restore_stock_settings:true});
       for(const[k,v]of Object.entries(raw)){
         if(k.startsWith('runtime_')||k.startsWith('mtp_')||k.startsWith('image_')||k.startsWith('placement_'))continue;
         if(k==='gen_negative_prompt')body.generation.negative_prompt=v;
         else if(k==='gen_max_sequence_length'&&v.trim()==='')delete body.generation.max_sequence_length;
         else if(k.startsWith('gen_')){if(v.trim()==='')delete body.generation[k.slice(4)];else body.generation[k.slice(4)]=Number(v);}
-        else if(['plugin_config','scheduler_config','template_context'].includes(k))body[k]=UI.parseJSON(e.target,k);
+        else if(['plugin_config','scheduler_config','template_context'].includes(k))body[k]=parse(editorForm,k);
         else if(k!=='enabled'&&k!=='default_image_tool'&&k!=='klein_multi_reference')body[k]=v;
       }
       const placement=readPlacement();if(placement){body.placement=placement;body.device=placement.devices[0];}
-      if(!isText)body.default_image_tool=e.target.elements.default_image_tool.checked;
-      if(e.target.elements.klein_multi_reference)body.klein_multi_reference=e.target.elements.klein_multi_reference.checked;
+      if(!isText)body.default_image_tool=editorForm.elements.default_image_tool.checked;
+      if(editorForm.elements.klein_multi_reference)body.klein_multi_reference=editorForm.elements.klein_multi_reference.checked;
       if(isText){
-        const fields=e.target.elements;
+        const fields=editorForm.elements;
         body.mtp={enabled:fields.mtp_enabled.value==='true',num_assistant_tokens:fields.mtp_num_assistant_tokens.value===''?2:Number(fields.mtp_num_assistant_tokens.value)};
         if(fields.mtp_device.value)body.mtp.device=fields.mtp_device.value;
       }
-      else {body.diffusion_scheduler={type:raw.image_scheduler_type,config:UI.parseJSON(e.target,'image_scheduler_json')};body.keep_image_model_loaded=raw.keep_image_model_loaded==='auto'?'auto':raw.keep_image_model_loaded==='true';body.restore_text_after_image=raw.restore_text_after_image==='true';if(!e.target.elements.image_negative_prompt_enabled?.checked)delete body.generation.negative_prompt;}
-      if(isText && (body.device && body.device!==m.device || raw.path!==m.path))defaultsReady=refreshQwenDefaults();
-      await defaultsReady;
+      else {body.diffusion_scheduler={type:raw.image_scheduler_type,config:parse(editorForm,'image_scheduler_json')};body.keep_image_model_loaded=raw.keep_image_model_loaded==='auto'?'auto':raw.keep_image_model_loaded==='true';body.restore_text_after_image=raw.restore_text_after_image==='true';if(!editorForm.elements.image_negative_prompt_enabled?.checked)delete body.generation.negative_prompt;}
       if(isQwen4&&modelDefaults.context_limit!==undefined){
         const resets=new Set();
         if(raw.context_limit.trim()===''){delete body.context_limit;resets.add('context_limit');}
-        if(raw.gen_max_tokens.trim()==='')resets.add('generation.max_tokens');
+        if(raw.gen_max_tokens.trim()===''&&Object.hasOwn(g,'max_tokens'))resets.add('generation.max_tokens');
         for(const field of resettable){
           const [scope,key]=field.split('.');
           if(!Object.hasOwn(body[scope]||{},key)&&(presetResets.has(field)||Object.hasOwn(m[scope]||{},key)))resets.add(field);
@@ -1162,15 +1640,50 @@ function editModel(id,initialTab='general'){
       if(m.lora&&(raw.image_lora_path.trim()!==m.lora.path||Number(raw.image_lora_strength)!==m.lora.strength))
         body.lora={path:raw.image_lora_path.trim(),strength:Number(raw.image_lora_strength)};
       if(body.path===m.path)delete body.path;
-      const result=await api('/api/settings',body);UI.close($('#model-editor'));
+      return body;
+
+  }
+  function snapshot(switching=false){
+    const body=readForm((form,key)=>JSON.parse(form.elements[key].value));
+    if(on)body.pipeline=editorForm.elements.pipeline.value;
+    if(!switching&&(editorForm.elements.path.value.trim()!==registered.path||body.lora&&body.lora.path!==m.lora.path))
+      throw new Error('Save the new model or adapter location before using presets.');
+    if(m.lora)body.lora_strength=editorForm.elements.image_lora_strength.valueAsNumber;
+    for(const key of ['model','path','lora','restore_stock_settings'])delete body[key];
+    if(!on)delete body.experimental_long_context;
+    for(const field of body.reset_qwen4_defaults||[]){
+      const [scope,key]=field.split('.');
+      if(key&&modelDefaults[scope]?.[key]!==undefined)body[scope][key]=modelDefaults[scope][key];
+      else if(!key)body[scope]=modelDefaults[scope];
+    }
+    delete body.reset_qwen4_defaults;
+    return body;
+  }
+  editorForm.onsubmit=async e=>{
+    e.preventDefault();
+    try{
+      if(on)return await saveExperimental(editorForm,m,registered,lc);
+      if(isText&&(editorForm.elements.device.value!==m.device||editorForm.elements.path.value!==m.path))defaultsReady=refreshQwenDefaults();
+      await defaultsReady;
+      if(!editorForm.isConnected)return;
+      const body=readForm();
+      if(switchStock){
+        const edit=registrationEdit(editorForm,registered);
+        if(edit)body.registration_edit=edit;
+        delete body.path;
+      }
+      const result=await saveModelSettings(body);UI.close($('#model-editor'));
       await refresh(true);toast(settingsNotice(result));
       $$('[data-edit]').find(button=>button.dataset.edit===id)?.focus({preventScroll:true});
     }catch(e){toast(e.message);}
   };
   $('#remove-model').onclick=async()=>{
-    if(!confirm(`Remove ${id} from the registry? Model files will remain on disk.`))return;
+    if(!await ModelPresets.confirm('Remove model?',`Remove ${id} and its saved presets from the registry? Files stay on disk.`,'Remove'))return;
     try{const result=await api(`/api/models/${id}/remove`,{});selectedModel=null;UI.close($('#model-editor'));await refresh(true);if(result.warning)toast(result.warning);}catch(e){toast(e.message);}
   };
+  bindExperimental(editorForm,id,lc,on);
+  if(on&&!lc.blocked)bindExportInspection(editorForm,registered,lc);
+  ModelPresets.bind(editorForm,registered,on,snapshot,()=>defaultsReady,preview);
   window.Help.install();UI.open($('#model-editor'));syncModelEditorTriggers();
 }
 function workerBytes(bytes) {
@@ -1254,10 +1767,13 @@ function editDevice(id){
     <div class="grid two"><label>Planning budget (GiB)<input name="budget_gib" type="number" min="0.1" step="0.1" value="${d.budget_gib}"></label>
       <label>Model residency<select name="policy"><option value="exclusive" ${d.policy==='exclusive'?'selected':''}>Unload on switch</option><option value="budget" ${d.policy==='budget'?'selected':''}>Keep within memory budget (default)</option></select></label>
       ${d.device_type==='cpu'||d.id.split('.')[0]==='CPU'?`<div class="device-threads"><label>CPU inference threads<div class="input-action"><input name="inference_threads" type="number" min="1" max="2147483647" step="1" value="${esc(d.inference_threads??'')}" placeholder="Auto" aria-describedby="cpu-threads-note-${esc(d.id)}"><button type="button" class="secondary" data-cpu-threads-auto aria-label="Use automatic CPU thread count">Auto</button></div></label><p class="fine" id="cpu-threads-note-${esc(d.id)}">Auto lets the runtime choose. Applies to CPU inference and CPU offload unless a model overrides it.</p></div>`:''}</div>
+    ${d.detected&&Number.isFinite(d.default_budget_gib)?`<button type="button" class="secondary" data-budget-default>Use device default (${d.default_budget_gib} GiB)</button><p class="fine">Save device settings to apply this value.</p>`:''}
     <p class="fine">This budget plans model residency and screens full-GPU loads. It is not a hard memory limit and is not passed to the splitter as a partition size. A budget above dedicated VRAM permits a native shared-memory attempt when the driver supports it.</p><p class="fine">Scheduling reservation is the estimate used for model admission. The Devices gauge shows measured worker memory when available.</p>
     </div><div class="settings-footer"><button type="button" class="secondary" data-modal-close>Cancel</button><button class="primary">${UI.icon('check')} Save device settings</button></div></form>`;
   $$('[data-width]').forEach(el=>el.style.width=el.dataset.width+'%');
   $$('.device-form').forEach(f=>{
+    const reset=f.querySelector('[data-budget-default]');
+    if(reset)reset.onclick=()=>{f.elements.budget_gib.value=String(d.default_budget_gib);f.elements.budget_gib.focus();};
     const threads=f.elements.inference_threads;
     if(threads)f.querySelector('[data-cpu-threads-auto]').onclick=()=>{threads.value='';threads.focus();};
     f.onsubmit=async e=>{
@@ -1265,7 +1781,9 @@ function editDevice(id){
       try{
         const body={device:f.dataset.device,...numbers(formObject(f),['budget_gib'])};
         if(threads)body.inference_threads=threads.value.trim()===''?null:Number(threads.value);
-        const result=await api('/api/settings',body);UI.close($('#device-settings-dialog'));await refresh(true);toast(settingsNotice(result));
+        const result=await api('/api/settings',body);UI.close($('#device-settings-dialog'));await refresh(true);
+        $('#model-form')?.dispatchEvent(new Event('device-budgets-changed'));
+        toast(settingsNotice(result));
       }catch(e){toast(e.message);}
     };
   });
@@ -1315,12 +1833,21 @@ function imageTimingsHTML(t,id='',open=false){
   return `<details class="image-timings" data-timing-id="${esc(id)}" ${open?'open':''}><summary>Image timings · ${duration(t.total_ms)}</summary>
     <dl>${rows.map(([label,value])=>`<div><dt>${label}</dt><dd>${value}</dd></div>`).join('')}</dl></details>`;
 }
-function renderActivity(){const timingOpen=new Set($$('#activity-list [data-timing-id][open]').map(el=>el.dataset.timingId));const opened=new Set($$('[data-tool-log][open]').map(el=>el.dataset.toolLog)),loads=new Set($$('[data-load-log][open]').map(el=>el.dataset.loadLog));$('#activity-list').innerHTML=state.jobs.slice(0,10).map(j=>`<div class="activity-row"><time>${new Date(j.created*1000).toLocaleTimeString([],{hour12:false})}</time><div><strong>${esc(j.model)}</strong> · ${esc(j.phase||j.status)}<p class="${j.error?'error':''}">${esc(j.error||j.prompt.slice(0,160))}</p>${j.context?`<p>Input ${fmt(j.context.input_tokens)} · output ${fmt(j.context.generated_tokens)} · context ${fmt(j.context.used_tokens)}/${fmt(j.context.context_limit)} · ${esc(j.context.accuracy)}</p>`:''}${imageTimingsHTML(j.artifacts?.[0]?.inference?.timings,j.id,timingOpen.has(j.id))}${loadAttemptsHTML(j,loads.has(j.id))}${j.tool_attempts?.length?`<details data-tool-log="${esc(j.id)}" ${opened.has(j.id)?'open':''}><summary>LLM image handoff · ${j.tool_attempts.length} attempt(s)</summary><pre>${esc(JSON.stringify(j.tool_attempts,null,2))}</pre></details>`:''}</div><div>${status(j.status)}${j.request?.max_tokens||j.request?.width?`<button class="text-button" data-view-job="${esc(j.id)}">${done(j.status)?'View result':'View progress'}</button>`:''}${!done(j.status)?`<button class="text-button" data-cancel-job="${j.id}">Cancel</button>`:''}</div></div>`).join('')||'';$$('[data-copy-load]').forEach(b=>b.onclick=async()=>{try{const job=await api('/api/jobs/'+b.dataset.copyLoad);await copy(JSON.stringify({model:job.model,plan:job.placement_plan,attempts:job.placement_attempts,error:job.error},null,2));}catch(error){toast(error.message);}});$$('[data-view-job]').forEach(b=>b.onclick=()=>{show('chat');window.Chat.recover(b.dataset.viewJob);});$$('[data-cancel-job]').forEach(b=>b.onclick=async()=>{try{await api('/api/jobs/'+b.dataset.cancelJob+'/cancel',{});await refresh();}catch(e){toast(e.message);}});}
+function loadSupportDetails(job){
+  const select=(source,fields)=>Object.fromEntries(fields.filter(k=>source?.[k]!==undefined).map(k=>[k,source[k]]));
+  const plan=select(job.placement_plan,['mode','preferred_reused','unavailable_devices','plan_id']);
+  const attempts=(job.placement_attempts||[]).map(a=>
+    select(a,['attempt','target','label','status','reason_code','reason','stage']));
+  const cache=select(job.cache_settings,['context_limit','kv_ram_offload_banks','recurrent_rows',
+    'cache_size','num_linear_attention_blocks','max_num_seqs','enable_prefix_caching']);
+  return {model:job.model,plan,attempts,error_code:job.error_code||null,error:job.error,cache_settings:cache};
+}
+function renderActivity(){const timingOpen=new Set($$('#activity-list [data-timing-id][open]').map(el=>el.dataset.timingId));const opened=new Set($$('[data-tool-log][open]').map(el=>el.dataset.toolLog)),loads=new Set($$('[data-load-log][open]').map(el=>el.dataset.loadLog));$('#activity-list').innerHTML=state.jobs.slice(0,10).map(j=>`<div class="activity-row"><time>${new Date(j.created*1000).toLocaleTimeString([],{hour12:false})}</time><div><strong>${esc(j.model)}</strong> · ${esc(j.phase||j.status)}${j.error_code?' · <code>'+esc(j.error_code)+'</code>':''}<p class="${j.error?'error':''}">${esc(j.error||j.prompt.slice(0,160))}</p>${j.context?`<p>Input ${fmt(j.context.input_tokens)} · output ${fmt(j.context.generated_tokens)} · context ${fmt(j.context.used_tokens)}/${fmt(j.context.context_limit)} · ${esc(j.context.accuracy)}</p>`:''}${imageTimingsHTML(j.artifacts?.[0]?.inference?.timings,j.id,timingOpen.has(j.id))}${loadAttemptsHTML(j,loads.has(j.id))}${j.tool_attempts?.length?`<details data-tool-log="${esc(j.id)}" ${opened.has(j.id)?'open':''}><summary>LLM image handoff · ${j.tool_attempts.length} attempt(s)</summary><pre>${esc(JSON.stringify(j.tool_attempts,null,2))}</pre></details>`:''}</div><div>${status(j.status)}${j.request?.max_tokens||j.request?.width?`<button class="text-button" data-view-job="${esc(j.id)}">${done(j.status)?'View result':'View progress'}</button>`:''}${!done(j.status)?`<button class="text-button" data-cancel-job="${j.id}">Cancel</button>`:''}</div></div>`).join('')||'';$$('[data-copy-load]').forEach(b=>b.onclick=async()=>{try{const job=await api('/api/jobs/'+b.dataset.copyLoad);await copy(JSON.stringify(loadSupportDetails(job),null,2));}catch(error){toast(error.message);}});$$('[data-view-job]').forEach(b=>b.onclick=()=>{show('chat');window.Chat.recover(b.dataset.viewJob);});$$('[data-cancel-job]').forEach(b=>b.onclick=async()=>{try{await api('/api/jobs/'+b.dataset.cancelJob+'/cancel',{});await refresh();}catch(e){toast(e.message);}});}
 function loadAttemptsHTML(job,open){
   if(!job.placement_plan)return '';
   const names={not_attempted:'Not attempted',skipped:'Skipped before loading',loading:'Loading',failed:'Failed',succeeded:'Loaded',cancelled:'Cancelled'},plan=job.placement_plan;
-  const reasons={weight_budget:'Stored weights exceed planning budget',reservation_budget:'Reservation exceeds planning budget',gpu_kernel_build_failed:'GPU compilation failure',gpu_sparse_layout_unavailable:'GPU PagedAttention layout unavailable',split_inference_failed:'Inference probe failure',host_memory_pressure:'System RAM guard',cleanup_failed:'Worker cleanup failure',native_load_rejected:'Native load failure',load_timeout:'Load deadline exceeded'};
-  return `<details class="load-attempts" data-load-log="${esc(job.id)}" ${open?'open':''}><summary>Load plan & attempts</summary><p>${esc({auto:'Automatic',single:'Single device',split:'Split across selected devices',manual:'Legacy manual split'}[plan.mode]||plan.mode)}${plan.preferred_reused?' · Reusing the last successful placement':''}</p><p>${esc(plan.split?.reason||'')}</p>${plan.unavailable_devices?.length?`<p>Not attempted · not detected: ${esc(plan.unavailable_devices.join(', '))}</p>`:''}<ol>${(job.placement_attempts||[]).map(a=>`<li><div><strong>${esc(a.target)}</strong><span>${esc(names[a.status]||a.status)}</span></div><p>${esc(a.label)}${a.sparse_kv_warning||a.worker_diagnostics?.sparse_kv_warning?' · '+esc(a.sparse_kv_warning||a.worker_diagnostics.sparse_kv_warning):''}${a.reason_code?' · '+esc(reasons[a.reason_code]||a.reason_code):''}</p>${a.reason?`<pre>${esc(a.reason)}</pre>`:''}</li>`).join('')}</ol><button type="button" class="secondary load-copy" data-copy-load="${esc(job.id)}">${UI.icon('copy')} Copy load details</button></details>`;
+  const reasons={attention_cache_budget_exceeded:'Insufficient memory for the configured cache',weight_budget:'Stored weights exceed planning budget',reservation_budget:'Reservation exceeds planning budget',gpu_kernel_build_failed:'GPU compilation failure',gpu_sparse_layout_unavailable:'GPU PagedAttention layout unavailable',split_inference_failed:'Inference probe failure',host_memory_pressure:'System RAM guard',cleanup_failed:'Worker cleanup failure',native_load_rejected:'Native load failure',load_timeout:'Load deadline exceeded'};
+  return `<details class="load-attempts" data-load-log="${esc(job.id)}" ${open?'open':''}><summary>Load plan & attempts</summary><p>${esc({auto:'Automatic',single:'Single device',split:'Split across selected devices',manual:'Legacy manual split'}[plan.mode]||plan.mode)}${plan.preferred_reused?' · Reusing the last successful placement':''}</p><p>${esc(plan.split?.reason||'')}</p>${plan.unavailable_devices?.length?`<p>Not attempted · not detected: ${esc(plan.unavailable_devices.join(', '))}</p>`:''}<ol>${(job.placement_attempts||[]).map(a=>`<li><div><strong>${esc(a.target)}</strong><span>${esc(names[a.status]||a.status)}</span></div><p>${esc(a.label)}${a.sparse_kv_warning||a.worker_diagnostics?.sparse_kv_warning?' · '+esc(a.sparse_kv_warning||a.worker_diagnostics.sparse_kv_warning):''}${a.reason_code?' · '+esc(reasons[a.reason_code]||a.reason_code):''}</p>${a.reason&&a.reason!==job.error?`<pre>${esc(a.reason)}</pre>`:''}</li>`).join('')}</ol><button type="button" class="secondary load-copy" data-copy-load="${esc(job.id)}">${UI.icon('copy')} Copy load details</button></details>`;
 }
 function openRegister(path=''){$('#register-form').reset();regContextEdited=false;resetRegistrationSource();$('#register-options').open=false;$('#register-device').innerHTML=deviceOptions();bindMemoryDefault($('#register-form'),true);$('#register-path').value=path;$('#inspection-result').textContent='';if(path&&!/^https?:/.test(path)){const name=path.split(/[\\/]/).filter(Boolean).pop();$('#register-id').value=name.replace(/[^A-Za-z0-9_.-]/g,'-').slice(0,80);$('#register-name').value=name;}$('#register-dialog').showModal();if(path)inspectRegistration().catch(e=>toast(e.message));}
 let folderRequest = 0;
@@ -1530,7 +2057,7 @@ function renderRuntimeVersions(result){
   // Retain an explicit choice across checks as long as the channel still offers it.
   if(!choices.some(choice=>choice.version===runtimeSelectedVersion))runtimeSelectedVersion='';
   const installed=choices.find(choice=>runtimeChoiceInstalled(choice,result));
-  const selected=runtimeSelectedVersion||installed?.version||(result.can_update?result.target:'');
+  const selected=runtimeSelectedVersion||(result.can_update?result.target:'')||installed?.version||'';
   select.replaceChildren();
   if(!choices.some(choice=>choice.version===selected)){
     const placeholder=new Option('Choose a version','');
@@ -1543,7 +2070,7 @@ function renderRuntimeVersions(result){
     for(const choice of choices.filter(item=>item.channel===channel)){
       const current=runtimeChoiceInstalled(choice,result)?' · Installed':'';
       const label=channel==='stable'?'Stable':'Nightly';
-      group.append(new Option(`${choice.version} · ${label}${current}`,choice.version));
+      group.append(new Option(choice.version+' · '+label+current,choice.version));
     }
     if(group.children.length)select.append(group);
   }
@@ -1558,6 +2085,8 @@ function renderRuntimeActions(result){
   const choice=choices?.find(item=>item.version===select.value);
   const installed=choice&&runtimeChoiceInstalled(choice,result);
   const canInstall=choices?result.can_select&&choice&&!installed:result.can_update;
+  $('#runtime-local-only').disabled=busy;
+  $('#runtime-restore-verified').disabled=busy||!result.can_restore_verified;
   $('#runtime-update-install').disabled=busy||!canInstall;
   $('#runtime-update-revert').disabled=busy||!result.can_revert;
   $('#runtime-update-check').disabled=busy;
@@ -1578,19 +2107,39 @@ function renderRuntimeActions(result){
 }
 function renderRuntimeUpdate(result){
   runtimeUpdateState=result;
-  $('#runtime-build').textContent=result.build?'LazyRig v'+(state?.version||'0.42')+' · Development build '+result.build:'';
+  $('#runtime-build').textContent=result.build?'LazyRig'+(state?.version?' v'+state.version:'')+' · Build '+result.build:'';
   const names={'openvino':'OpenVINO™','openvino-genai':'OpenVINO GenAI','openvino-tokenizers':'OpenVINO Tokenizers'};
   const versions=Object.entries(result.installed||{}).map(([name,value])=>`<dt>${esc(names[name]||name)}</dt><dd><code>${esc(result.installed_builds?.[name]||value||'Not installed')}</code></dd>`);
   if(result.latest_release&&!result.choices?.some(choice=>choice.version===result.latest_release))versions.push(`<dt>Latest stable OpenVINO GenAI</dt><dd><code>${esc(result.latest_release)}</code></dd>`);
   $('#runtime-allow-nightly').checked=result.allow_nightly===true;
   if(!Array.isArray(result.choices)&&result.target)versions.push(`<dt>Selected GenAI (${esc(result.target_channel||'stable')})</dt><dd><code>${esc(result.target)}</code></dd>`);
+  const info=result.pair||{}, d=info.d11||{}, good=info.last_good;
+  const description=$('#runtime-d11-state');
+  description.hidden=!info.supported;
+  if(info.supported){
+    const label=d.status||'Unverified', ids=d.replacements||{};
+    versions.push('<dt>K/V offload (Experimental)</dt><dd><code>'+esc(label)+'</code></dd>');
+    if(d.custom_builds){
+      for(const [title,key,file] of [['GenAI','genai','openvino_genai.dll'],['Intel GPU','gpu','openvino_intel_gpu_plugin.dll']]){
+        const hash=ids[file]||'';
+        versions.push('<dt>Bundled '+title+'</dt><dd><code title="'+esc(hash)+'">'+esc(d.custom_builds[key]+' · '+hash.slice(0,12))+'</code></dd>');
+      }
+    }
+    description.textContent=[d.reference,d.message,'Runtime updates change the shared dependencies. The two bundled components keep their own versions.'].filter(Boolean).join(' ');
+  }
   $('#runtime-update-versions').innerHTML=versions.join('');
   renderRuntimeVersions(result);
   $('#runtime-recovery').hidden=!result.previous_version;
+  $('#runtime-revert-label').textContent='Previous stock runtime';
   $('#runtime-previous-version').textContent=result.previous_version||'';
+  const restore=$('#runtime-restore-verified');
+  restore.hidden=!good||!result.can_restore_verified||result.verified_is_previous;
+  if(!restore.hidden)restore.textContent='Restore verified base '+good.version+' and restart';
   const note=$('#runtime-recovery-note');
   const recoveryNotes=[];
-  if(result.previous_requires_nightly&&!result.allow_nightly)recoveryNotes.push('Enable Allow nightly builds to restore this version.');
+  if(result.can_revert)recoveryNotes.push(result.previous_requires_nightly
+    ?'Revert restores the saved nightly runtime offline and keeps model settings.'
+    :'Revert restores all three saved packages offline and keeps model settings.');
   if(result.previous_qwen_multi_ready===false&&result.qwen_profile?.ready)recoveryNotes.push('Restoring this version disables Qwen multi-image editing.');
   note.textContent=recoveryNotes.join(' ');
   note.hidden=!recoveryNotes.length;
@@ -1616,7 +2165,7 @@ async function pollRuntimeUpdate(){
     }
     if(runtimeUpdatePending&&result.status==='ready'&&result.check_id===runtimeUpdatePending&&last?.id!==runtimeUpdatePending){
       runtimeUpdatePending='';sessionStorage.removeItem('lazyrig.runtime-update');
-      result.can_update=result.can_select=result.can_revert=false;result.message='The update was not accepted by the server. Check again before retrying.';
+      result.can_update=result.can_select=result.can_revert=result.can_restore_verified=false;result.message='The update was not accepted by the server. Check again before retrying.';
     }
     if(runtimeUpdatePending&&result.status!=='updating')result.message='Runtime update is in progress. Waiting for the server to restart…';
     renderRuntimeUpdate(result);
@@ -1633,11 +2182,13 @@ async function pollRuntimeUpdate(){
 async function checkRuntimeUpdate(allowNightly){
   const sequence=++runtimeCheckSequence;
   clearTimeout(runtimeUpdateTimer);
-  $('#runtime-update-install').disabled=$('#runtime-update-revert').disabled=true;
+  $('#runtime-update-install').disabled=$('#runtime-update-revert').disabled=$('#runtime-restore-verified').disabled=true;
   $('#runtime-update-check').disabled=$('#runtime-version-select').disabled=$('#runtime-allow-nightly').disabled=true;
   $('#runtime-update-message').textContent='Checking compatible runtime builds…';
   try{
-    const result=await api('/api/runtime/check',typeof allowNightly==='boolean'?{allow_nightly:allowNightly}:{},10000);
+    const query={offline:$('#runtime-local-only').checked};
+    if(typeof allowNightly==='boolean')query.allow_nightly=allowNightly;
+    const result=await api('/api/runtime/check',query,10000);
     if(sequence!==runtimeCheckSequence)return;
     renderRuntimeUpdate(result);
     if(result.status==='checking'||runtimeUpdatePending)scheduleRuntimeUpdatePoll();
@@ -1654,16 +2205,18 @@ $('#runtime-update-open').onclick=()=>{
 };
 $('#runtime-update-check').onclick=()=>checkRuntimeUpdate();
 $('#runtime-allow-nightly').onchange=e=>checkRuntimeUpdate(e.target.checked);
+$('#runtime-local-only').onchange=()=>checkRuntimeUpdate();
 $('#chat-qwen-settings').onclick=()=>$('#runtime-update-open').click();
 $('#runtime-version-select').onchange=event=>{
   runtimeSelectedVersion=event.target.value;
   renderRuntimeActions(runtimeUpdateState);
 };
-async function applyRuntimeVersion(revert){
-  const button=$(revert?'#runtime-update-revert':'#runtime-update-install');
+async function applyRuntimeVersion(revert,restoreVerified=false){
+  const button=$(restoreVerified?'#runtime-restore-verified':revert?'#runtime-update-revert':'#runtime-update-install');
   if(button.disabled||runtimeUpdatePending||!runtimeUpdateState?.check_id)return;
   const request={check_id:runtimeUpdateState.check_id};
-  if(revert)request.revert=true;
+  if(restoreVerified)request.restore_verified=true;
+  else if(revert)request.revert=true;
   else if(Array.isArray(runtimeUpdateState.choices))request.target=$('#runtime-version-select').value;
   ++runtimeCheckSequence;
   clearTimeout(runtimeUpdateTimer);
@@ -1684,6 +2237,7 @@ async function applyRuntimeVersion(revert){
 }
 $('#runtime-update-install').onclick=()=>applyRuntimeVersion(false);
 $('#runtime-update-revert').onclick=()=>applyRuntimeVersion(true);
+$('#runtime-restore-verified').onclick=()=>applyRuntimeVersion(false,true);
 if(runtimeUpdatePending)pollRuntimeUpdate();
 
 $('#server-settings-open').onclick=()=>{renderServer();window.Help.install();UI.open($('#server-settings-dialog'));};

@@ -8,6 +8,8 @@
 
 [Qwen4 support in OpenVINO GenAI](https://github.com/openvinotoolkit/openvino.genai/pull/5139)
 
+On Arc Pro B60, the 128K default in Model Settings uses the stock 4-bit settings below for recognized INT4, INT4M and INT4XL exports. A qualifying Windows export also offers [512K with K/V offload (Experimental)](KV-OFFLOAD.md#arc-pro-b60-preset). Both presets enable prompt reuse and disable MTP. They preserve Expert offload and sampling. You can edit the values before saving.
+
 ## Starting profiles: Arc Pro B60 with 24 GB
 
 | Setting | Intel INT4 | LazyRig symmetric INT8 |
@@ -45,6 +47,10 @@ set a fixed size if you need to tune for a specific machine.
 In **Models → Settings → Devices**, choose **Expert offload** under **Execution mode**, set the percentage, click **Use selection**, then **Save model settings**. The mode is also available for compatible OpenVINO MoE exports outside Qwen4. LazyRig checks that the language graph contains compatible packed experts and that the required model files are present. The GPU runtime still decides whether it can load the export. It requires a discrete Intel GPU with runtime support and enough host memory. It is not available for dense models or guaranteed for every MoE. The GPU runs the experts; the runtime stages their weights from host memory as needed. This is not a CPU/GPU compute split and does not fall back to CPU. Do not combine it with MTP, sparse prefill, a shared-memory override or whole-model fallback. If LazyRig reports that a planning budget is too small, use the number in its message; a reservation is not measured memory usage.
 
 ## Sampling
+
+New Qwen4 4-bit registrations start in **Qwen4 · Thinking** with temperature 1.0, top P 0.95 and top K 20. Blank fields inherit the active mode. The 128K and 512K context presets change the output budget independently of sampling. Changing context leaves a custom temperature or Non-thinking selection in place.
+
+An older preview saved temperature 0 when applying 512K. LazyRig preserves that value because it is indistinguishable from a deliberate greedy setting. To switch, open **Models → Settings → Generation**, click **Use Qwen4 Thinking** and save. You can also select **Qwen4 · Thinking** in the sampling menu. If a specific conversation still uses zero, clear its Chat temperature override to inherit the model settings. API requests can still set temperature explicitly.
 
 For Qwen4, LazyRig fills unset sampling fields using [Qwen's published recommendations](https://huggingface.co/Qwen/Qwen4-35B-A3B#best-practices) for the active thinking mode. Saved settings and per-request overrides still take precedence. Greedy MTP does not use these sampling presets. Both rows are also available as explicit presets in Model Settings → Generation:
 

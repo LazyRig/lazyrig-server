@@ -255,6 +255,8 @@ def validate(config, *, from_disk=False):
         validate_diffusion_settings(m)
         validate_mtp(m, config)
         validate_placement(m, config)
+        from .long_context_dev import validate_registration
+        validate_registration(m, allow_blocked=True)
     if sum(m.get('default_image_tool') is True for m in config['models']) > 1:
         raise ValueError('Choose only one default image tool')
     return config

@@ -6,7 +6,7 @@ window.InferenceClient = (() => {
   const terminal = status => ['completed', 'failed', 'cancelled', 'interrupted'].includes(status);
   const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
   const object = x => x && typeof x === 'object' && !Array.isArray(x);
-  const vision = model => ['vlm', 'vlm-text'].includes(model?.pipeline);
+  const vision = model => model?.capabilities?.vision ?? ['vlm', 'vlm-text'].includes(model?.pipeline);
   const referenceLimit = model => model?.image_editing?.max_input_images || 1;
   // Factory reset values and the snapshot for older turns already in flight.
   // Every new turn takes its effective policy from the server.
@@ -219,6 +219,14 @@ window.InferenceClient = (() => {
       next: task === 'chat' ? 'chat' : 'prepare_image', rounds: 0, repairs: 0, completed: [], callQueue: [], step: null};
   }
 
+  // Omit absent text. The vision template inserts the image position itself.
+  function userContent(text, attachments) {
+    if (!attachments?.length) return text;
+    const content = text?.trim() ? [{type: 'text', text}] : [];
+    for (const item of attachments) content.push({type: 'image_url', image_url: {url: item.url}});
+    return content;
+  }
+
   function applySteering(m, f) {
     // A frozen request or a partly handled call batch cannot accept new input.
     if (f.task !== 'chat' || !f.chatBody || f.step || f.callQueue.length ||
@@ -227,9 +235,7 @@ window.InferenceClient = (() => {
     const note = m.steering?.find(item => item.status === 'queued');
     if (!note) return;
 
-    const turn = {role: 'user', content: note.attachments.length
-      ? [{type: 'text', text: note.text}, ...note.attachments.map(item => ({type: 'image_url', image_url: {url: item.url}}))]
-      : note.text};
+    const turn = {role: 'user', content: userContent(note.text, note.attachments)};
     if (f.next === 'done') note.previousReply = m.content || '';
     note.status = 'dispatching';
     note.requestId = nextRequestId(f);
@@ -864,5 +870,5 @@ window.InferenceClient = (() => {
     if (!tools?.length) return text;
     return text.trimStart().startsWith('{') ? '' : text.split('<tool_call')[0];
   }
-  return {create, run, toolLimitDefaults, imageTools, referenceLimit, dimensions, exactSize, nearestSize, resolveImageSize, settingsSize, parseEnhancement};
+  return {create, run, userContent, vision, toolLimitDefaults, imageTools, referenceLimit, dimensions, exactSize, nearestSize, resolveImageSize, settingsSize, parseEnhancement};
 })();

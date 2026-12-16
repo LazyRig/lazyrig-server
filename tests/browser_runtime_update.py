@@ -15,10 +15,19 @@ from playwright.sync_api import sync_playwright, expect
 from support import DEFAULT, Service
 from lazyrig.server import handler
 from lazyrig import runtime_update as update
-from test_runtime_update import ready, CURRENT
+from test_runtime_update import ready as base_ready, CURRENT
 from test_image_edits import export_fixture
 from test_chat_image_tools import source_image
 from lazyrig import __build__
+
+
+def ready():
+    response = base_ready()
+    # Simulate the full selector schema returned by the runtime catalog.
+    return dict(response, can_select=True, choices=[
+        {'version': response['target'], 'channel': 'stable', 'installed': False},
+        {'version': CURRENT['openvino-genai'], 'channel': 'stable', 'installed': True},
+    ])
 
 
 def check_nightly_label_alignment(switch):
@@ -57,6 +66,7 @@ def main():
                  patch.object(update, 'prepare_qwen_export_tools') as setup, \
                  patch.object(update, 'managed_environment', return_value=True), \
                  patch.object(update, 'installed_versions', return_value=CURRENT), \
+                 patch.object(update, 'installed_build_versions', return_value=CURRENT), \
                  patch.object(update, 'launch_helper') as launch, sync_playwright() as pw:
                 browser = pw.chromium.launch(executable_path=args.browser, args=['--no-sandbox'])
                 page = browser.new_page(viewport={'width': 1280, 'height': 900})
@@ -96,7 +106,8 @@ def main():
                     expect(pictures.nth(index)).to_have_attribute('alt', reference['name'])
                 page.locator('#chat-qwen-settings').click()
                 expect(page.locator('#runtime-update-install')).to_be_enabled()
-                expect(page.locator('#runtime-update-versions')).to_contain_text('2026.4.1.0')
+                expect(page.locator('#runtime-update-versions')).to_contain_text(CURRENT['openvino-genai'])
+                expect(page.locator('#runtime-version-select')).to_have_value('2026.4.1.0')
                 expect(page.locator('#runtime-build')).to_contain_text(__build__)
                 switch = page.get_by_role('switch',name='Allow nightly builds')
                 expect(switch).not_to_be_checked()
@@ -142,7 +153,7 @@ def main():
                 expect(page.locator('#runtime-update-check')).to_be_enabled()
                 outcomes.append('install receipt and simulated restart completion')
 
-                check.return_value = {**ready(), 'can_update': False, 'message': 'Experimental/nightly runtime detected.'}
+                check.return_value = {**ready(), 'can_update': False, 'can_select': False, 'message': 'Experimental/nightly runtime detected.'}
                 page.locator('#runtime-update-check').click()
                 expect(page.locator('#runtime-update-message')).to_contain_text('Experimental/nightly')
                 expect(page.locator('#runtime-update-install')).to_be_disabled()

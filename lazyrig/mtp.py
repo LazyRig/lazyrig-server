@@ -2,6 +2,8 @@
 from pathlib import Path
 import re
 
+MAX_DRAFT_TOKENS = 64
+
 
 def available(model):
     path = Path(model.get("path") or "__no_model__")
@@ -77,6 +79,11 @@ def ensure_export(model):
         raise ValueError("MTP requires openvino_mtp_model.xml and openvino_mtp_model.bin in this export. A model's original MTP layer alone is insufficient; download/export its OpenVINO MTP head.")
 
 
+def supports_sampled_mtp(model):
+    """The pinned experimental worker has tested sampling with prefix reuse off."""
+    return model.get("experimental_long_context") is True
+
+
 def validate_settings(model, config=None):
     options = model.get("mtp", {})
     if not isinstance(options, dict) or set(options) - {"enabled", "num_assistant_tokens", "device", "pause_prefix_caching"}:
@@ -86,8 +93,8 @@ def validate_settings(model, config=None):
     if type(options.get("pause_prefix_caching", False)) is not bool:
         raise ValueError("mtp.pause_prefix_caching must be true or false")
     count = options.get("num_assistant_tokens", 2)
-    if type(count) is not int or not 1 <= count <= 64:
-        raise ValueError("MTP num_assistant_tokens must be an integer from 1 to 64")
+    if type(count) is not int or not 1 <= count <= MAX_DRAFT_TOKENS:
+        raise ValueError(f"MTP num_assistant_tokens must be an integer from 1 to {MAX_DRAFT_TOKENS}")
     selected = options.get('device', '')
     if not isinstance(selected, str) or (selected and not re.fullmatch(r'(?:CPU|GPU)(?:\.\d+)*', selected)):
         raise ValueError('MTP device must be a CPU or GPU device, or blank for Same as model')
@@ -100,7 +107,7 @@ def validate_settings(model, config=None):
     if enabled(model):
         if model["pipeline"] == "image":
             raise ValueError("MTP is for LLM/VLM text generation")
-        if model.get("generation", {}).get("temperature", 0) != 0:
+        if not supports_sampled_mtp(model) and model.get("generation", {}).get("temperature", 0) != 0:
             raise ValueError("MTP requires greedy decoding: set the model temperature to 0")
         if model.get("plugin_config", {}).get("prompt_lookup"):
             raise ValueError("MTP and prompt_lookup are mutually exclusive")
@@ -109,13 +116,16 @@ def validate_settings(model, config=None):
 def request_options(model, body):
     active = enabled(model)
     temperature = body.get("temperature", model.get("generation", {}).get("temperature", 0 if active else .7))
-    if active and float(temperature) != 0:
+    if active and not supports_sampled_mtp(model) and float(temperature) != 0:
         raise ValueError("MTP requires temperature=0 (greedy decoding); change the frontend temperature or disable MTP for this model")
     count = body.get("num_assistant_tokens", model.get("mtp", {}).get("num_assistant_tokens", 2))
     if "num_assistant_tokens" in body and not active:
         raise ValueError("Enable MTP in Model Settings before using num_assistant_tokens")
-    if active and (type(count) is not int or not 1 <= count <= 64):
-        raise ValueError("num_assistant_tokens must be an integer from 1 to 64")
+    if active and model.get("experimental_long_context"):
+        from .long_context_dev import validate_request_draft_count
+        validate_request_draft_count(model, count)
+    if active and (type(count) is not int or not 1 <= count <= MAX_DRAFT_TOKENS):
+        raise ValueError(f"num_assistant_tokens must be an integer from 1 to {MAX_DRAFT_TOKENS}")
     return {"enabled": active, **({"num_assistant_tokens": count} if active else {})}
 
 
@@ -124,23 +134,34 @@ def configure_generation(config, model, request):
     if settings["enabled"]:
         config.num_assistant_tokens = settings["num_assistant_tokens"]
         config.assistant_confidence_threshold = 0.0
-        config.do_sample = False
+        if not supports_sampled_mtp(model):
+            config.do_sample = False
+    elif model.get("experimental_long_context"):
+        # Export defaults can advertise draft tokens even without a loaded
+        # draft. Respect the experimental scheduler's non-speculative plan.
+        # An explicit zero also overrides an inherited native JSON value.
+        config.num_assistant_tokens = 0
+        config.assistant_confidence_threshold = 0.0
+        config.max_ngram_size = 0
+        config.tree_depth = 0
+        config.branching_factor = 1
 
 
 def model_capabilities(model):
-    from .vision import is_vlm
+    from .long_context_dev import supports_images
     from .image_lora import public_preset
     from .image_edit import capabilities as edit_capabilities
     from .image_sizes import constraints as image_size_constraints
     from .diffusion_settings import describe as diffusion_scheduler_info
     text = model["task"] == "text-generation"
+    vision = text and supports_images(model)
     edit = edit_capabilities(model)
-    return {"input_modalities": ["text", "image"] if text and is_vlm(model) or edit['available'] else ["text"],
+    return {"input_modalities": ["text", "image"] if vision or edit['available'] else ["text"],
             "output_modalities": ["text"] if text else ["image"],
             **({'lora_preset': public_preset(model)} if 'lora' in model else {}),
             **({'image_editing': edit, 'image_size_constraints': image_size_constraints(model),
                 'diffusion_scheduler_info': diffusion_scheduler_info(model)} if not text else {}),
-            "capabilities": {"vision": text and is_vlm(model), "image_input": text and is_vlm(model) or edit['available'],
+            "capabilities": {"vision": vision, "image_input": vision or edit['available'],
                              'image_editing': edit['available'],
                              "mtp_available": available(model) if text else False,
                              "mtp_enabled": enabled(model) if text else False}}

@@ -520,6 +520,13 @@ def _ratios(selected, shares):
     return {'DEVICE_PROPERTIES': properties}
 
 
+def expert_properties(model, weights):
+    """Exact native keys for this decoder only, shared by planner and worker."""
+    values = {'OFFLOAD_RATIO': str(model['placement']['expert_offload_percent']),
+              'WEIGHTS_PATH': str(weights.resolve(strict=True)), 'NUM_STREAMS': '1'}
+    return values if model['pipeline'] == 'llm' else {'MODEL_PROPERTIES': {'language_model': values}}
+
+
 def prepare(model, config):
     """Ordered, bounded load attempts. Caller leases the whole candidate pool."""
     if 'placement' not in model:
@@ -560,10 +567,7 @@ def prepare(model, config):
         host_reservation = math.ceil(language + ngram)
         if host_reservation > hardware['CPU']['budget_gib']:
             raise ValueError(f'Expert offload requires a host planning budget of at least {host_reservation} GiB for these weight files')
-        values = {'OFFLOAD_RATIO': str(percent), 'WEIGHTS_PATH': str(weights.resolve()), 'NUM_STREAMS': '1'}
-        # LLMPipeline passes plugin properties directly. VLMPipeline has
-        # several components; only its language model owns the routed experts.
-        props = values if model['pipeline'] == 'llm' else {'MODEL_PROPERTIES': {'language_model': values}}
+        props = expert_properties(model, weights)
         host_note = ('Host memory is reserved for mapped weights and n-gram lookup.' if ngram_weights else
                      'Host memory is reserved for mapped weights.')
         result = _plan(model, config, [primary], f'Expert offload ({percent}%)', props,
@@ -571,6 +575,9 @@ def prepare(model, config):
                         'Reservations are planning figures, not measured GPU or RAM usage.'])
         result['_placement']['devices'].append('CPU')
         result['_placement']['reservations'].update({primary: gpu_reservation, 'CPU': host_reservation})
+        if model.get('experimental_long_context'):
+            from .d11_experts import reserve
+            reserve(result, hardware, files)
         return [result]
     if p['mode'] == 'manual':
         active = [d for d in selected if p['shares'][d] > 0]

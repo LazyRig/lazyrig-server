@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 import math
 import os
+import re
 from pathlib import Path, PurePosixPath
 import time
 
@@ -193,8 +194,24 @@ def system_memory_gib():
         return None
 
 
+B60_DEFAULT_GIB = 22.5
+
+
+def _physical_b60(core, device_id):
+    """Use freshly reported properties, never the saved label or device ordinal."""
+    if not re.fullmatch(r'GPU(?:[.]\d+)?', device_id):
+        return False
+    try:
+        kind = core.get_property(device_id, 'DEVICE_TYPE')
+        name = str(core.get_property(device_id, 'FULL_DEVICE_NAME'))
+    except Exception:
+        return False
+    discrete = str(getattr(kind, 'name', kind)).rsplit('.', 1)[-1].upper() == 'DISCRETE'
+    return discrete and bool(re.search(r'\bIntel\b.*\bArc(?:\(TM\)|™)?\s+Pro\s+B60\b', name, re.I))
+
+
 def detected_budget(core, device_id):
-    """Leave 15% headroom when discovering a device for the first time."""
+    """First discovery and explicit reset only. Never change a saved budget."""
     if device_id == 'CPU':
         total = system_memory_gib()
     else:
@@ -203,6 +220,8 @@ def detected_budget(core, device_id):
         except Exception:
             total = None
     if total and math.isfinite(total) and total > 0:
+        if total >= B60_DEFAULT_GIB and _physical_b60(core, device_id):
+            return B60_DEFAULT_GIB
         return max(.1, min(9999, math.floor(total * .85 * 10) / 10))
     return 8 if device_id == 'CPU' else 2
 

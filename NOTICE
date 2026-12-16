@@ -1,0 +1,53 @@
+LazyRig Server v0.43
+Copyright 2026 LazyRig contributors
+
+Original LazyRig code and documentation use the Apache License, Version 2.0.
+Third-party files and incorporated code keep their own terms. Keep LICENSE,
+THIRD_PARTY_NOTICES.md, the licenses directory and the Intel ITT notice in
+diagnostics/native-source/itt-reference with redistributions.
+
+K/V offload (Experimental) for Windows x64
+These two files are modified by LazyRig. Intel did not issue these builds.
+The matching upstream names and versions identify compatibility.
+
+runtime-packs/seed/openvino_genai.dll
+Derived from OpenVINO GenAI, Intel Corporation and contributors.
+Modified by LazyRig for cache placement and checkpoint handling, embedding
+preparation, draft setup, request validation and activity reporting.
+
+runtime-packs/seed/openvino_intel_gpu_plugin.dll
+Derived from the OpenVINO Intel GPU plugin, Intel Corporation and contributors.
+Modified by LazyRig for sparse selection, packed cache staging, dispatch and
+activity reporting. This includes changes to embedded kernel sources.
+
+The affected upstream paths and source identifiers appear in
+licenses/NATIVE-SOURCES.json. Each replacement carries an explicit modification
+notice in its Windows version resource and retains the upstream copyright.
+
+Additional included software
+The activity observer uses the Intel ITT API header under its BSD-3-Clause
+option. Copyright (C) 2005-2026 Intel Corporation.
+The GPU component includes work from oneDNN, TernOCL and XeTLA.
+Keep the complete upstream TernOCL notice in licenses/native/TernOCL/NOTICE
+and the oneDNN notices in licenses/native/oneDNN/THIRD-PARTY-PROGRAMS.
+The accompanying licenses/COMPONENTS.json maps every archive member to
+its origin, controlling terms and the relevant notices.
+
+JSON header credits
+The two modified components use JSON for Modern C++ headers, including
+Hedley and conversion helpers. The MIT permission text and disclaimer in
+licenses/native/json/LICENSE.MIT accompany these attributions.
+
+Copyright 2008-2009 Björn Hoehrmann <bjoern@hoehrmann.de>
+Copyright 2009 Florian Loitsch <https://florian.loitsch.com/>
+Copyright 2013-2023 Niels Lohmann <https://nlohmann.me>
+Copyright 2016-2021 Evan Nemerson <evan@nemerson.com>
+
+The JSON utility header identifies code from Google Abseil.
+Copyright 2018 The Abseil Authors. Apache License 2.0, see LICENSE.
+https://github.com/abseil/abseil-cpp/blob/10cb35e459f5ecca5b2ff107635da0bfa41011b4/absl/utility/utility.h
+
+The GPU component also uses RapidJSON.
+Copyright (C) 2015 THL A29 Limited, a Tencent company, and Milo Yip.
+All rights reserved. The complete RapidJSON attribution and MIT license
+appear in licenses/native/OpenVINO/licensing/third-party-programs.txt.

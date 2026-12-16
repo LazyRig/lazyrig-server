@@ -5,6 +5,8 @@ from pathlib import Path
 import re
 import sqlite3
 
+from .public_diagnostics import public_job
+
 
 MAX_JOB_BYTES = 8 * 1024 * 1024
 
@@ -30,7 +32,7 @@ def read_report(database, prefix):
                                   (MAX_JOB_BYTES + 1, jid)).fetchone()[0]
         if len(body) > MAX_JOB_BYTES:
             raise ValueError('Saved job is too large for this bounded diagnostic reader')
-        job = json.loads(body)
+        job = public_job(json.loads(body))
     finally:
         connection.close()
     reports = [{'kind': event['kind'], 'target': event.get('target'), 'preflight': event['preflight']}

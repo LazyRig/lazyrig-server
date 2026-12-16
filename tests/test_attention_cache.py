@@ -17,7 +17,7 @@ NATIVE_ERROR = ("Check 'reserved_la_bytes <= budget_in_bytes' failed at cache_or
                 'Requested linear attention cache allocation exceeds the configured cache size.')
 
 
-def _cache_failure_child(conn, mode, model, job_name):
+def _cache_failure_child(conn, mode, model, job_name, activity_words=None):
     if os.name != 'nt':
         os.setsid()
     def fail(*args, **kwargs):

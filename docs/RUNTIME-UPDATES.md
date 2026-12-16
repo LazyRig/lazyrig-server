@@ -1,64 +1,64 @@
-# Update the OpenVINO runtime
+# Runtime updates and recovery
 
-**This does not update LazyRig Server.** For a new LazyRig release, [copy the release ZIP’s files over your existing installation](UPGRADING.md).
+The official runtime is the installed OpenVINO, OpenVINO GenAI and Tokenizers package set. **Update runtime** and **update-runtime.bat** change that set for this installation. The updater does not require a matching experimental build. It preserves the model registry and the experimental preference. It neither loads a model nor builds native code.
 
-LazyRig updates OpenVINO, GenAI and Tokenizers together in its server environment.
-Stable builds come from PyPI. **Allow nightly builds** also checks Intel’s wheel
-index for a matching set compatible with the installed Python, platform and
-LazyRig version. The dashboard saves this preference for future checks.
+The bundled [K/V offload (Experimental)](KV-OFFLOAD.md) components were verified against the December 11 Windows nightly below. Different builds can be tried after local checks. Updating the official packages does not update the two replacement DLLs.
 
-## From the dashboard
+## Updating
 
-1. Select **Update runtime** beside the version under **RUNTIME**.
-2. Choose the version under **Runtime version**. Enable **Allow nightly builds** to include the nightly versions with matching Core, GenAI and Tokenizers wheels for your Python and platform. You can check while models are loaded.
-3. Finish active requests and model imports, then select **Install and restart** to apply your choice. You can select a compatible stable release while a nightly is installed.
-4. Keep the updater console open. LazyRig stops, applies and verifies the update,
-   and starts again with the same address and launch arguments. The dashboard
-   reconnects automatically. Models load again when requested.
+- Choose an official version from the dashboard. Enable **Allow nightly builds** for the Intel nightly index. Use **Check local packages only** to limit discovery to retained files. Wait for the application to finish its maintenance checks, then choose **Install and restart**. Leave the updater window open.
+- On a successful switch the server restarts on the selected official base. Check its displayed OpenVINO, GenAI and Tokenizers builds. The dashboard also identifies the experimental GenAI DLL and Intel GPU plugin separately.
+- A model with experimental mode off still loads the original stock DLLs. A model with experimental mode on checks the experimental components at the next Load. There is no second update choice. The app never substitutes another official version on an experimental load failure.
+- K/V offload (Experimental) requires managed x64 Windows CPython 3.13, local NTFS hard-link support and an Intel GPU exposing the required remote USM capabilities. Allow at least 2 GiB free in addition to downloads, retained wheels and the model's usual requirements. Keep installation paths short. Drivers and weights are separate.
 
-The installer refuses to start while requests, queued jobs or imports are active;
-finish them and retry. There is no scheduled update and no update on startup.
-On Windows, a new console takes over the running server after the update. The
-old launcher may show its usual “press any key” message and can be closed.
+## What changes with an official update
 
-## From Windows
+The experimental worker reuses the installed OpenVINO core, CPU plugin, applicable runtime libraries, Python bindings and Tokenizers. It uses two private replacements for OpenVINO GenAI and the Intel GPU plugin. **Changes inside those two official DLLs do not carry into the private versions.** The replacements keep their recorded builds until a separately qualified patch supersedes them.
 
-1. Stop LazyRig with **Ctrl+C** and close any other tools using its environment.
-2. Double-click **`update-runtime.bat`** in the application folder.
-3. Review the check and enter **y** to install an available update.
-4. When finished, start LazyRig with **`start-server.bat`**.
+On the Dec 11 build, 348 official files are shared through hard links in a private worker view. Each base and patch combination has a separate identity. Do not edit or replace files in that view. A configured experimental compiled cache is scoped to that identity. The stock cache stays separate.
 
-From a terminal, `update-runtime.bat --nightly --check` lists the compatible versions.
-Use `update-runtime.bat --nightly --version 2027.0.0.0.dev20261118` to select that nightly,
-or `update-runtime.bat --stable --version 2026.4.1.0` to return to that stable release
-when it appears in the list. With neither channel flag the command uses the dashboard preference.
-The BAT file requires an existing installation; use `start-server.bat` first
-on a new installation.
+## Status and troubleshooting
 
-On Linux, stop the server and run from the application folder:
+| Status | What to expect |
+| --- | --- |
+| Verified | The installed build and required files match the qualified release. Load checks this machine before opening a model. |
+| Unverified | No qualification matches. Choose experimental mode and Load to try the installed base. Passing local checks leaves it Unverified. Try a short known workload before relying on it. |
+| Incompatible | A specific prerequisite, provenance or startup check failed. Stock continues to be available. Review the error. After a fix, a deliberate Load retries this combination. |
 
-```sh
-.venv/bin/python -m lazyrig.runtime_update
-./start-server.sh
-```
+The parent checks installed wheel identities, file digests and the bundled patch. Disposable processes test standard and experimental execution separately, with bounded startup, module checks, CPU lookup, scheduler checks and GPU capability discovery. A fresh model worker verifies the same identity and its loaded modules again. These checks cannot guarantee numerical equivalence, deep context, safe driver behavior or support for a particular model on a new ABI. Keep important work on a qualified configuration.
 
-Add `--check` for a check only. Custom environments can check for releases but
-must be updated with their own package-management workflow.
+Local reports under `.runtime/paired/trials` are keyed to the installed file inventory, application ABI and worker manifest. They record compatibility results without prompts, model paths or generation data. Updating to a different base starts a different check. Nothing is uploaded. A failure does not change the saved model settings.
 
-## Restore a previous runtime
+The exact Windows stable GenAI 2026.5.1.0 and Dec 4 nightly fixtures both passed stock CPU checks. With the bundled experimental components, Windows reported error 127 loading the GenAI DLL on stable and the GPU plugin on Dec 4. The installed dependencies lack required entry points. Changing settings cannot supply those entry points. Use stock, an eligible different base, or a compatible patch when available.
 
-After the first successful switch with this updater, **Revert and restart**
-restores the three runtime packages from immediately before the switch. The
-updater keeps the wheels for that set and the current set under `.runtime`
-and verifies their integrity on restore. Enable **Allow nightly builds** if
-the saved version is a nightly. You can also choose any older compatible version
-still listed by the package indexes, including versions installed before this
-feature was available.
+## Offline recovery
 
-If the dashboard cannot start, stop the server and run
-`update-runtime.bat --revert` or `update-runtime.bat --nightly --revert` for
-a saved nightly. On Linux use `.venv/bin/python -m lazyrig.runtime_update`
-with the same flags. The saved wheels allow a restore offline.
+**Revert and restart** restores the previous official runtime from retained files. **Restore verified base** is separate. It appears when a previously verified base that passed local checks has been retained and differs from the current one. After Dec 11 → Dec 4 → Stable, Revert returns to Dec 4. The separate restore returns to Dec 11 if that base was retained. No automatic downgrade follows a failed compatibility check. The managed store keeps at most one extra verified set in addition to the current and previous sets after successful cleanup.
+
+Before replacing stock, the installer must have all three exact original recovery wheels. Filenames and SHA-256 hashes matter. Two builds with the same displayed version can contain different native code. Replacing a retained file, even with a wheel carrying the same name, can make recovery unavailable. A failed stock activation attempts a local rollback. After an interruption, the normal launcher runs pending recovery before serving. For a manual repair, close instances using this installation and run the recovery command below. Keep the local wheels and metadata. If repair fails, review `logs/runtime-update.log` and `logs/runtime-update.json`. Preserve your data and use a new folder if required files were externally removed.
+
+After initial setup, an offline first switch can use `.runtime/pair-wheelhouse`. Supply unmodified original wheels for the installed base and destination. The bundled list of known wheel hashes includes the tested Windows x64 CPython 3.13 Stable 2026.5.1.0, Dec 4 and Dec 11 sets. For other builds use the official online updater first. Unrecognized local files alone confer no trust. The Intel index may eventually retire a nightly. Keep the originals separately if you need future recovery.
+
+| Official file | SHA-256 |
+| --- | --- |
+| openvino-2027.0.0.dev20261211-24323-cp313-cp313-win_amd64.whl | 260a6cfce32853200e3d917844222ecbc5a79932a501fa83de84548bf966c39a |
+| openvino_genai-2027.0.0.0.dev20261211-3015-cp313-cp313-win_amd64.whl | f5db9a3c52f3108a16d55c2876670093673c73ffa30829fe3cc834312470566e |
+| openvino_tokenizers-2027.0.0.0.dev20261211-py3-none-win_amd64.whl | 5f06e3780b2268bf35879fe9d86b8d4aec282ebd15c269e397b9f14fdd92416f |
+
+The bundled manifest SHA-256 is `b8255af99ffeb388c1f8227c277371591878bcbd84585c29911ee737af0f5da6`. Compare the ZIP digest with the release receipt before first use. No test keys, online publisher or automatic background updates are enabled.
+
+## Console equivalents
+
+Close the server for installs. The following are independent examples. Choose only the operation you need.
+
+~~~bat
+update-runtime.bat --check --nightly
+update-runtime.bat --nightly --version 2027.0.0.0.dev20261211
+update-runtime.bat --offline --check --nightly
+update-runtime.bat --revert
+update-runtime.bat --restore-verified
+update-runtime.bat --recover
+~~~
 
 ## Qwen-Image-2.1 multi-image editing
 
@@ -82,40 +82,4 @@ Qwen weights, manually prepare the separate export tools with
 `update-runtime.bat --qwen-export-tools`, or on Linux
 `.venv/bin/python -m lazyrig.runtime_update --qwen-export-tools`.
 
-## Compatibility and recovery
-
-Existing installations do not need a dependency reinstall just to start LazyRig.
-The update parser is loaded only when checking or installing an update. If the
-standalone `packaging` helper is absent, the updater can use pip's parser or the
-local pip wheel bundled with standard CPython. A check does not install packages.
-If none of these parser sources is available, only update checks are unavailable;
-the server continues to run.
-
-- Stable choices are non-yanked GenAI wheels compatible with your Python,
-  platform and this LazyRig version's declared runtime range. Pip checks the
-  installed package constraints before changing the runtime.
-- GenAI selects the matching Runtime and Tokenizers dependencies. Existing
-  non-runtime package versions are preserved; required new dependencies may be
-  added. Installing an older version requires an explicit selection or revert.
-- With nightlies enabled, LazyRig considers a development version only when Intel
-  lists compatible wheels for all three packages. Stable and nightly candidates
-  are compared by version. Custom, local and VCS installations keep their original
-  update workflow.
-- Wheels are downloaded before installation, including the previous runtime
-  versions for recovery. A download or dependency-resolution failure leaves the
-  runtime unchanged. If installation or validation fails, the updater attempts
-  to restore the previous three runtime packages and verifies them again.
-- This updates Python runtime packages only. It does not update LazyRig itself,
-  GPU drivers, model exports, prompts, settings or saved conversations.
-
-Progress is saved in **`logs/runtime-update.log`**; the last outcome is in
-**`logs/runtime-update.json`** and the dashboard update dialog. A temporary
-disconnection during an update is expected. If recovery also fails, the updater
-leaves the server stopped: follow the [Windows repair steps](WINDOWS-SETUP.md) (or run `setup.sh` on Linux) to repair a
-stable environment, or use the original profile for a custom environment.
-
-Validation checks package consistency, runtime imports and device discovery.
-Test your usual models after an update; this is not a full inference-quality test.
-
-See the official [OpenVINO GenAI dependency guidance](https://docs.openvino.ai/nightly/get-started/install-openvino/configurations/genai-dependencies.html)
-for why these runtime packages need compatible versions.
+The optional signed patch contract is in the source archive under `docs/RUNTIME-PACKAGING.md`.

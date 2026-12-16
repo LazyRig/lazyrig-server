@@ -52,6 +52,69 @@ class HardwareBudgetTests(unittest.TestCase):
             self.assertEqual(memory.detected_budget(core, 'GPU.0'), 2)
 
 
+class Qwen38PrefillTests(unittest.TestCase):
+    def setUp(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.root = Path(root.name)
+        self.target = 'GPU.2'
+        cfg = copy.deepcopy(DEFAULT)
+        cfg['data_dir'] = str(self.root / 'data')
+        cfg['devices'].append(dict(id=self.target, name='Intel(R) Arc(TM) Pro B60 Graphics (dGPU)',
+                                   device_type='discrete', total_memory_gib=23.33, detected=True,
+                                   budget_gib=22.5, policy='budget'))
+        self.svc = Service(cfg)
+        self.addCleanup(self.svc.close)
+        self.folder = self.root / 'Qwen3.8-27B'
+        fixture_export(self.folder)
+        for ext in ('.xml', '.bin'):
+            (self.folder / ('openvino_language_model' + ext)).write_bytes(b'fixture')
+        self.body = dict(path=str(self.folder), device=self.target)
+        self.export()
+
+    def export(self, *, bits=4, layers=64):
+        text = dict(hidden_size=5120, num_hidden_layers=layers, num_key_value_heads=4,
+                    head_dim=256, model_type='qwen3_5_text', max_position_embeddings=393216)
+        (self.folder / 'config.json').write_text(json.dumps(dict(model_type='qwen3_5', text_config=text)))
+        metadata = dict(quantization_config=dict(quantization_configs=dict(lm_model=dict(bits=bits))))
+        (self.folder / 'openvino_config.json').write_text(json.dumps(metadata))
+
+    def test_new_import_limits_one_step_and_preserves_inheritance(self):
+        expected = {'max_num_batched_tokens': 256}
+        preview = self.svc.inspect_model_source(dict(self.body, id='new'))
+        self.assertEqual(preview['settings_defaults']['scheduler_config'], expected)
+        self.assertEqual(preview['settings_defaults']['generation']['max_tokens'], 32768)
+        model = self.svc.register(dict(self.body, id='new'))
+        self.assertEqual(model['context_limit'], 65536)
+        self.assertEqual(model['scheduler_config'], expected)
+        self.assertEqual(model['generation'], {})
+        self.assertEqual(model['plugin_config'], {})
+        self.assertFalse(model.get('experimental_long_context'))
+        self.svc.settings({'model': 'new', 'scheduler_config': {}})
+        self.assertEqual(self.svc.model('new')['scheduler_config'], {})
+
+    def test_explicit_runtime_and_other_hardware_are_unchanged(self):
+        for idx, extra in enumerate([{'scheduler_config': {}}, {'scheduler_config': {'max_num_batched_tokens': 768}},
+                                     {'plugin_config': {}}, {'mtp': {'enabled': False}}, {'device': 'TEST.CPU'},
+                                     {'placement': {'mode': 'single', 'devices': [self.target]}}]):
+            with self.subTest(extra=extra):
+                m = self.svc.register({**self.body, 'id': 'custom' + str(idx), **extra})
+                self.assertEqual(m['scheduler_config'], extra.get('scheduler_config', {}))
+        gpu = next(d for d in self.svc.config['devices'] if d['id'] == self.target)
+        for other in [dict(detected=False), dict(device_type='integrated'), dict(name='Other GPU'),
+                      dict(total_memory_gib=15.75)]:
+            with self.subTest(other=other), patch.dict(gpu, other):
+                self.assertEqual(self.svc.inspect_model_source(self.body)['settings_defaults']['scheduler_config'], {})
+
+    def test_decoder_geometry_and_weight_metadata_are_required(self):
+        for bits, layers in [(8, 64), (4, 32)]:
+            self.export(bits=bits, layers=layers)
+            self.assertEqual(self.svc.inspect_model_source(self.body)['settings_defaults']['scheduler_config'], {})
+        self.export()
+        (self.folder / 'openvino_config.json').unlink()
+        self.assertEqual(self.svc.inspect_model_source(self.body)['settings_defaults']['scheduler_config'], {})
+
+
 class ReservationDefaultsTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

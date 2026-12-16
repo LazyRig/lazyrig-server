@@ -92,7 +92,11 @@ class RuntimeCatalogTests(unittest.TestCase):
         off = self.check(False)
         self.assertEqual(off['choices'], [])
         self.assertTrue(off['previous_requires_nightly'])
-        self.assertFalse(off['can_revert'])
+        # Explicit offline restore is independent of discovering or installing new nightlies.
+        self.assertTrue(off['can_revert'])
+        self.assertFalse(off['can_update'])
+        self.assertIn('saved nightly', off['message'])
+        self.assertEqual(update.selected_runtime_target(off, revert=True), MULTI)
         on = self.check(True)
         self.assertFalse(on['can_select'])
         self.assertTrue(on['can_revert'])

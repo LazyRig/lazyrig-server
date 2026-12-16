@@ -634,6 +634,10 @@ body.chat-open{height:100dvh;overflow:hidden}
 #runtime-recovery span,#runtime-recovery small{color:var(--muted);font-size:13px}
 #runtime-previous-version{font-size:13px;overflow-wrap:anywhere}
 #runtime-update-dialog button:disabled{cursor:default}
+@media(max-width:560px) and (min-height:500px){
+  #runtime-update-dialog{scroll-padding-bottom:126px}
+  #runtime-update-dialog .runtime-update-actions{position:sticky;bottom:0;z-index:1;background:var(--panel);padding-top:8px;border-top:1px solid var(--line)}
+}
 
 img[data-image-preview]{cursor:zoom-in}
 img[data-image-preview]:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
@@ -812,3 +816,87 @@ img[data-image-preview]:focus-visible{outline:2px solid var(--amber);outline-off
 .model-checkbox-with-reset>.model-field-reset{position:static;flex:0 0 24px}
 .model-field-reset:hover,.model-field-reset:focus-visible{opacity:1;background:var(--surface-2,#232a2e)}
 .model-field-reset>svg{width:14px;height:14px;pointer-events:none}
+
+/* Only eligible R4B registrations add this group to the existing General tab. */
+.model-settings-dialog .r4b-control {
+  padding: 14px 16px;
+  margin-bottom: 18px;
+  border: 1px solid color-mix(in srgb,currentColor 22%,transparent);
+  border-radius: 12px;
+}
+.r4b-control :is(input,select):focus-visible { outline:2px solid currentColor; outline-offset:3px; }
+.r4b-control .fine, .model-settings-dialog .r4b-note { margin:8px 0; line-height:1.5; }
+
+/* Explicit D10 locks use the same disabled treatment as the normal settings. */
+#model-form :is(input,select,textarea,button)[data-d10-lock]:disabled {
+  background-color: var(--panel);
+  border-color: var(--line);
+  color: var(--text);
+  -webkit-text-fill-color: currentColor;
+  opacity: .43;
+  cursor: not-allowed;
+}
+#model-form .field:has([data-d10-lock]:disabled) .field-label { color: var(--dim); }
+#model-form .d10-context-note { grid-column: 1 / -1; margin: 0; }
+
+/* Paint the rail on the input itself. Blink can defer painting the
+   native slider track when the form is rebuilt on a mode switch. */
+#model-form input.d10-bank-slider {
+  --bank-fill:var(--amber); --bank-rail:var(--line);
+  appearance:none; box-sizing:border-box; width:100%; min-height:28px; padding:0; border:0;
+  background:linear-gradient(to right,var(--bank-fill) var(--bank-share,0%),var(--bank-rail) var(--bank-share,0%)) center / 100% 6px no-repeat;
+  cursor:pointer;
+}
+#model-form input.d10-bank-slider:disabled {
+  --bank-fill:#707a80; --bank-rail:#434b50;
+  opacity:1; cursor:not-allowed;
+}
+#model-form .d10-bank-slider::-webkit-slider-runnable-track { height:6px; background:transparent; }
+#model-form .d10-bank-slider::-moz-range-track { height:6px; background:transparent; }
+#model-form .d10-bank-slider::-webkit-slider-thumb {
+  appearance:none; box-sizing:border-box; width:18px; height:18px; margin-top:-6px;
+  border-radius:50%; border:1px solid var(--panel); background:var(--bank-fill);
+}
+#model-form .d10-bank-slider::-moz-range-thumb {
+  box-sizing:border-box; width:18px; height:18px;
+  border-radius:50%; border:1px solid var(--panel); background:var(--bank-fill);
+}
+@media (forced-colors:active) {
+  #model-form input.d10-bank-slider { forced-color-adjust:none; --bank-fill:Highlight; --bank-rail:GrayText; }
+  #model-form input.d10-bank-slider:disabled { --bank-fill:GrayText; --bank-rail:CanvasText; }
+}
+#model-form .d10-bank-scale { display:flex; justify-content:space-between; color:var(--muted); font-size:.8rem; }
+#model-form .d10-bank-scale output { font-weight:600; color:var(--text); font-variant-numeric:tabular-nums; }
+
+/* The editor wraps a labelled select in .field. Align the action group
+   to its control, and move the group together when the column is narrow. */
+#model-form[data-export-draft] :is(#d11-allocation,#d11-budget-note,#d11-budget-edit,#d10-context-note,#d11-expert-state,[data-reservation-warning]) { display:none; }
+#model-form .model-recipes {
+  display:flex; flex-wrap:wrap; align-items:flex-end; gap:10px;
+  margin-block:0 16px; container-type:inline-size;
+}
+#model-form .model-recipes > :is(.field,label) { flex:1 1 268px; min-width:0; margin:0; }
+#model-form .model-recipe-choice { display:block; position:relative; min-width:0; }
+#model-preset-custom:not([hidden]) {
+  display:flex; align-items:center; position:absolute; inset:0 34px 0 13px; pointer-events:none;
+  color:var(--text); font:inherit;
+}
+#model-form .model-recipes select { width:100%; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#model-form .model-recipes select > button { display:contents; }
+#model-form .model-recipes selectedcontent { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+#model-form .model-recipe-actions { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+#model-form .model-recipe-actions button { min-height:42px; white-space:nowrap; }
+@container (max-width:510px) {
+  #model-form .model-recipes > :is(.field,label,.model-recipe-actions) { flex:1 1 100%; }
+  #model-form .model-recipe-actions button { flex:1 1 112px; }
+}
+dialog.model-preset-dialog { width:min(445px, calc(100vw - 30px)); padding:0; }
+.model-preset-dialog .modal-heading { display:flex; align-items:center; gap:12px; padding:20px 22px 14px; }
+.model-preset-dialog .modal-heading h2 { margin:0; font-size:1.12rem; }
+.model-preset-dialog .recipe-body { display:grid; padding:4px 22px 22px; gap:14px; overflow-wrap:anywhere; }
+.model-preset-dialog .recipe-body p { margin:0; line-height:1.5; }
+.model-preset-dialog.center-recipe-message .recipe-body { padding:13px 22px; }
+.model-preset-dialog.center-recipe-message .recipe-body > p:first-child { text-align:center; text-wrap:balance; }
+.model-preset-dialog label { display:grid; gap:6px; min-width:0; }
+.model-preset-dialog [role=alert] { color:var(--danger); }
+.model-preset-dialog .settings-footer { padding:14px 22px; display:flex; justify-content:flex-end; gap:10px; }

@@ -25,7 +25,7 @@ LAYOUT_ERROR = ('Exception from src\\plugins\\intel_gpu\\src\\graph\\graph_optim
                 '[GPU] No layout format available for pagedattentionextension:PagedAttentionExtension_157430, impl_type: any')
 
 
-def _gpu_error_child(conn, mode, model, job_name):
+def _gpu_error_child(conn, mode, model, job_name, activity_words=None):
     if os.name != 'nt':
         os.setsid()
     def fail(*args, **kwargs):

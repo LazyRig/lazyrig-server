@@ -7,9 +7,10 @@ import threading
 import time
 from contextlib import suppress
 from pathlib import Path
-from . import __build__, __version__
+from . import __build__, __version__, model_presets
 from .config import chat_tool_limits, restore_settings, validate
-from .context import TokenizerService, context_info, default_output_tokens, output_token_budget
+from .context import (QWEN38_CONTEXT, QWEN38_OUTPUT, TokenizerService, context_info,
+                      default_output_tokens, inherited_output_limit, output_token_budget)
 from .compaction import (ContextCompactor, CompactionError, ContextOverflow, checkpoint_ids, settings as compaction_settings,
                          enabled as compaction_enabled, is_context_overflow, is_scheduler_cache_drop)
 from .chat_images import capture_sources, edit_selection, image_tools, parse_action
@@ -21,7 +22,7 @@ from .worker import Cancelled, NativeWorkerError
 from .runtime_update import QwenRuntimeRequired, RuntimeUpdater
 from .worker_status import WorkerProcessError
 from .terminal import Reporter
-from .catalog import inspect_export, is_qwen4_export
+from .catalog import inspect_export, is_qwen4_export, is_qwen38_export
 from .memory import detected_budget, device_reservation, MemoryPressureError
 from .downloads import DownloadManager
 from .tool_calls import ToolCallError, parse_tool_calls
@@ -30,7 +31,7 @@ from .reasoning import split_reasoning, assistant_message
 from .response_format import ResponseFormatError, check_json_output, is_json
 from .mtp import supports_prefix_caching as mtp_supports_prefix_caching
 from .runtime_settings import CONTROLS, scheduler_defaults, sparse_prefill_defaults, xattention_int4_limited
-from .vision import ImageStore, is_vlm
+from .vision import ImageStore, check_content, is_vlm
 from .image_edit import worker_operation
 from .image_edit import capabilities as edit_capabilities, prepare as prepare_image_edit, source_hashes
 from .idempotency import IdempotencyConflict
@@ -39,12 +40,14 @@ from .image_sizes import validate_dimensions, is_qwen_image_21
 from .diffusion_settings import klein_generation_defaults, qwen_generation_defaults
 from .image_options import NATIVE_OPTIONS, compatible_defaults, image_integer, validate_options as validate_image_options
 from .mtp import model_capabilities, request_options as mtp_request, enabled as mtp_enabled, ensure_export as ensure_mtp_export
-from .sampling import QWEN_PRESETS, WORKER_FIELDS as SAMPLING_WORKER_FIELDS, qwen4_defaults, validate as validate_sampling
+from .sampling import (QWEN_PRESETS, QWEN4_THINKING_CONTEXT, WORKER_FIELDS as SAMPLING_WORKER_FIELDS,
+                       qwen4_defaults, validate as validate_sampling)
 from .admission import admission, commit as commit_admission, AdmissionError
 from .deadlines import RequestDeadline, deadline_context
-from .device_info import discover_devices, canonical_device, preferred_device, discrete_vram_tier
-from . import placement
+from .device_info import discover_devices, canonical_device, preferred_device, discrete_vram_tier, arc_pro_series
+from . import placement, long_context_dev
 from .mcp_host import MCPHost
+from .public_diagnostics import public_job
 
 TERMINAL = {"completed", "failed", "cancelled", "interrupted"}
 
@@ -70,6 +73,8 @@ def _record_failure(job, exc):
     elif isinstance(exc, NativeWorkerError) and getattr(exc, 'error_code', None) == 'attention_cache_budget_exceeded':
         job.update(phase='Attention-cache settings rejected', error_code=exc.error_code,
                    cache_settings=copy.deepcopy(exc.cache_settings))
+        if getattr(exc, 'local_cache_error', None):
+            job['_local_cache_error'] = exc.local_cache_error
     elif isinstance(exc, NativeWorkerError) and getattr(exc, 'error_code', None) == 'gpu_kernel_build_failed':
         job.update(phase='GPU kernel compilation failed', error_code=exc.error_code)
     elif isinstance(exc, NativeWorkerError) and getattr(exc, 'error_code', None) == 'gpu_sparse_layout_unavailable':
@@ -148,7 +153,7 @@ class Service:
         # the final database write fails. These snapshots are flushed on recovery.
         with self.lock:
             pending = self._pending_terminal.get(jid)
-            return copy.deepcopy(pending) if pending is not None else self.store.job(jid)
+            return public_job(copy.deepcopy(pending) if pending is not None else self.store.job(jid))
 
     def readiness(self, model_id=None):
         with self.lock:
@@ -196,13 +201,13 @@ class Service:
             for configured in known.values():
                 configured['detected'] = False
             for d in devices:
+                d['default_budget_gib'] = detected_budget(core, d['id'])
                 if d['id'] in known:
                     # Detected capacity is metadata, not permission to overwrite
                     # the operator's usable budget or residency policy.
                     known[d['id']].update(d)
                 else:
-                    budget = detected_budget(core, d['id'])
-                    config["devices"].append({**d, "budget_gib": budget, "policy": "budget"})
+                    config["devices"].append({**d, "budget_gib": d['default_budget_gib'], "policy": "budget"})
             detected = {d['id'] for d in devices}
             for model in config.get('models', []):
                 primary = canonical_device(model['device'], config['devices'])
@@ -224,12 +229,13 @@ class Service:
     def state(self, summary=False, *, include_sessions=True, compact_imports=False, include_device_memory=False):
         with self.lock:
             jobs = self.store.jobs(summary=summary)
-            jobs = [copy.deepcopy(self._pending_terminal.get(job['id'], job)) for job in jobs]
+            jobs = [public_job(copy.deepcopy(self._pending_terminal.get(job['id'], job))) for job in jobs]
             if summary:
                 # Dashboard polling needs status, not entire prompts, prepared
                 # token IDs or conversation histories. Full records stay at /jobs/ID.
                 fields = {'id', 'kind', 'model', 'status', 'phase', 'created', 'updated',
-                          'context', 'timings', 'progress', 'error', 'artifacts', 'durable', 'storage_error',
+                          'context', 'timings', 'progress', 'error', 'error_code', 'cache_settings',
+                          'artifacts', 'durable', 'storage_error',
                           'placement_plan', 'placement_attempts', 'reload_models'}
                 jobs = [{**{k: v for k, v in j.items() if k in fields},
                          'prompt': j.get('prompt', '')[:160],
@@ -246,9 +252,13 @@ class Service:
                                     for mid, (model, worker) in self.scheduler.resident.items())
                 effective = {mid: copy.deepcopy(model.get('_placement'))
                              for mid, (model, _) in self.scheduler.resident.items()}
-            models = [{**copy.deepcopy(m), **model_capabilities(m),
+            models = [{**{k: copy.deepcopy(v) for k, v in m.items() if k != long_context_dev.PREFS},
+                       **model_capabilities(m), **self._context_choices(m),
+                       'presets': model_presets.summary(self.config, m),
                        **({'is_qwen4': True} if is_qwen4_export(m) else {}),
-                       **({'default_output_tokens': default_output_tokens(m['context_limit'])}
+                       **({'is_qwen38': True} if is_qwen38_export(m) else {}),
+                       **({'default_output_limit': (ceiling := inherited_output_limit(m)),
+                           'default_output_tokens': default_output_tokens(m['context_limit'], ceiling)}
                           if m['task'] == 'text-generation' else {}),
                        'placement_info': {**placement.info(m, self.config), 'effective': effective.get(m['id'])},
                        'effective_placement': effective.get(m['id'])} for m in self.config['models']]
@@ -282,6 +292,36 @@ class Service:
             self.detected = detected
             return self.state()
 
+    def model_map(self, mid, *, activity=False):
+        with self.lock:
+            model = next((m for m in self.config['models'] if m['id'] == mid), None)
+            if model is None:
+                raise KeyError('Unknown registered model')
+            if activity:
+                with self.scheduler.condition:
+                    state = self.scheduler.states.get(mid, 'unloaded')
+                    if not model.get('enabled', True):
+                        state = 'disabled'
+                    current = self.scheduler.resident.get(mid) if state == 'loaded' else None
+        if not activity:
+            from .model_activity import model_inventory
+            return model_inventory(model)
+        if current is None or getattr(current[1], '_closed', False):
+            # Keep layout independent of runtime capability. During a load or
+            # teardown there is no active worker to speak for the runtime.
+            return {'resident': False, 'active': False,
+                    'worker_state': state if state in ('loading', 'unloading', 'disabled') else 'unloaded'}
+        worker = current[1]
+        view = getattr(worker, 'activity_view', None)
+        status = getattr(worker, 'activity_status', 'unavailable') if view else 'model'
+        result = {'resident': True, 'active': False, 'gpu_activity_status': status,
+                  'runtime': 'd10_native' if current[0].get('experimental_long_context') else 'stock_native'}
+        if view and status in {'ready', 'embeddings_only'}:
+            result.update(native=True, **view.snapshot())
+        elif view and status == 'request':
+            result.update(request_activity=True, **view.progress)
+        return result
+
     def model(self, mid, task=None):
         m = next((m for m in self.config["models"] if m["id"] == mid), None)
         if not m or not m.get("enabled", True) or (task and m["task"] != task):
@@ -299,7 +339,136 @@ class Service:
             if not status['single_image_ready']:
                 raise QwenRuntimeRequired(status['single_image_message'])
 
+    def model_presets(self, body):
+        with self.lock:
+            if self.draining or self.runtime_maintenance:
+                raise ValueError("Wait for the server to finish maintenance.")
+            candidate, result = model_presets.update(self.config, body)
+            if candidate is not None:
+                # No session/model edits, reconfiguration, unload or reload.
+                self._commit_config(candidate)
+            return result
+
+    @staticmethod
+    def _edited_export(model, edit, config):
+        """Build a new registration on a disposable copy, without carrying any K/V proof."""
+        dev = long_context_dev
+        if (not isinstance(edit, dict) or set(edit) != {"scope", "path", "pipeline"}
+                or edit["scope"] != model_presets.summary(config, model)["scope"]):
+            raise ValueError("Registration changed. Reopen Model Settings before editing the export.")
+        if model.get("task") != "text-generation" or model.get("lora"):
+            raise ValueError("Select a text model to edit K/V offload.")
+        path, pipeline = edit["path"], edit["pipeline"]
+        if not isinstance(path, str) or not path.strip() or "://" in path:
+            raise ValueError("Choose a local OpenVINO export folder.")
+        if pipeline not in ("llm", "vlm"):
+            raise ValueError("This is a text registration. Choose LLM or VLM. Add image generation as a separate model.")
+        try:
+            report = inspect_export(path.strip())
+        except (OSError, RuntimeError, UnicodeError, json.JSONDecodeError) as exc:
+            raise ValueError("Cannot read the selected export. Check its files and directory permissions.") from exc
+        if report["task"] != model["task"]:
+            raise ValueError("Choose a text export. Register an image generation pipeline as a separate model.")
+        if pipeline != report["pipeline"]:
+            expected = report["pipeline"].upper()
+            raise ValueError(f"The selected export uses {expected}. Choose {expected} or a folder matching the selected pipeline.")
+        if dev.active(model):
+            dev.save_dev_settings(model, {"model": model["id"], dev.SWITCH: False}, config)
+        model.pop(dev.PREFS, None)
+        model.update(path=report["path"], pipeline=pipeline, inspection=report,
+                     runtime_profile=report.get("runtime_profile", "default"))
+        return report
+
+    def _inspect_kv_edit(self, body):
+        # A preview can read the new graph and capabilities but never enroll it.
+        dev = long_context_dev
+        with self.lock:
+            config = copy.deepcopy(self.config)
+        model = next((m for m in config["models"] if m["id"] == body.get("model")), None)
+        if not model:
+            raise ValueError("Unknown model.")
+        report = self._edited_export(model, body.get("registration_edit"), config)
+        target = dev._selected_gpu(model, config, body.get("device"))
+        model.update(device=target["id"], placement=dev._fixed_placement(target["id"]))
+        result = dev.profile_ui(model, config)
+        profile = result.get("long_context")
+        if not profile:
+            reason = result.get("kv_layout_hint", {}).get("note")
+            if reason:
+                raise ValueError(reason)
+            # Surface real layout gates, even when no partial inventory exists.
+            dev._check_platform()
+            dev._registered_layout(model["path"], dev._manifest(),
+                                   trusted=dev._trusted_hardware(target), provisional=True)
+            raise ValueError("No supported K/V layout for this export. Choose a compatible export or turn off K/V offload.")
+        # Return public, new-export metadata only, never the registration or a proof.
+        keys = ("bank_total", "bank_kind", "kv_family", "context_limit", "cold_only", "vision_input", "expert_available",
+                "kv_cache_precisions", "planning", "targets", "shares_system_memory", "max_expanded_prompt")
+        return {"pipeline": report["pipeline"], "mtp_available": report["mtp_available"],
+                "layout": {key: profile[key] for key in keys}}
+
     def settings(self, body):
+        # Keep the initial disk hash outside the scheduler/service lock. Reject
+        # a stale save if another editor changed this registration during IO.
+        dev = long_context_dev
+        if dev.PREFS in body:
+            raise ValueError("Experimental preferences are managed by the server.")
+        if {dev.SWITCH, dev.SPLIT, dev.LEGACY_SPLIT, dev.experts.FIELD, dev.TARGET, "restore_stock_settings"} & body.keys():
+            if not body.get("model") or type(body.get(dev.SWITCH)) is not bool:
+                raise ValueError("Select a registered model and a boolean experimental switch.")
+        # New clients send a set of values, never a preset ID. Keep the
+        # old explicit 128K transition for dashboards cached before this build.
+        legacy_stock = "apply_stock_context" in body
+        stock_transition = legacy_stock or "restore_stock_settings" in body
+        if stock_transition and (body.get(dev.SWITCH) is not False or
+                (legacy_stock and body["apply_stock_context"] != "128k") or
+                (not legacy_stock and body["restore_stock_settings"] is not True) or
+                {"path", dev.SPLIT, dev.LEGACY_SPLIT, dev.experts.FIELD, dev.TARGET} & body.keys()):
+            raise ValueError("Restore stock settings in Model Settings.")
+        original = replacement = None
+        if "registration_edit" in body:
+            # A registry location is never part of a portable preset or an
+            # unchecked model override. Accept it only on an explicit Save.
+            if (not (body.get(dev.SWITCH) is True or (stock_transition and not legacy_stock))
+                    or {"path", "expected_experimental_device"} & body.keys()):
+                raise ValueError("Change the export using the full Model Settings form.")
+            body = dict(body)
+            edit = body.pop("registration_edit")
+            with self.lock:
+                if self.running or self._preparing or self.draining or self.runtime_maintenance:
+                    raise ValueError("Wait for active jobs before changing model settings.")
+                config_snapshot = copy.deepcopy(self.config)
+                original = next((m for m in config_snapshot["models"] if m["id"] == body.get("model")), None)
+            if not original:
+                raise ValueError("Unknown model.")
+            replacement = copy.deepcopy(original)
+            self._edited_export(replacement, edit, config_snapshot)
+            if stock_transition and body.get("pipeline") != replacement["pipeline"]:
+                raise ValueError("The selected pipeline changed. Reopen Model Settings.")
+            if (body.get(dev.SWITCH) is True and original["pipeline"] == replacement["pipeline"]
+                    and Path(original["path"]).resolve() == Path(replacement["path"])):
+                # A spelling change must never authorize a new proof in place.
+                replacement = None
+        if body.get(dev.SWITCH) is True:
+            with self.lock:
+                if self.running or self._preparing or self.draining or self.runtime_maintenance:
+                    raise ValueError("Wait for active jobs before changing model settings.")
+                latest = next((m for m in self.config["models"] if m["id"] == body["model"]), None)
+                if not latest:
+                    raise ValueError("Unknown model")
+                if original is not None and original != latest:
+                    raise ValueError("Registration changed during inspection. Refresh and retry.")
+                original = copy.deepcopy(latest)
+                pending = copy.deepcopy(replacement or original)
+                config_snapshot = copy.deepcopy(self.config)
+            if "expected_experimental_device" in body:
+                if (not dev.active(pending) or pending["device"] != body["expected_experimental_device"]
+                        or set(body) != {"model", dev.SWITCH, dev.TARGET, "expected_experimental_device"}):
+                    raise ValueError("The model or device changed. Refresh Models before applying a device.")
+                body = {k: v for k, v in body.items() if k != "expected_experimental_device"}
+            dev.prepare_enrollment(pending, config_snapshot, target=body.get(dev.TARGET))
+            dev.save_dev_settings(pending, body, config_snapshot)
+            dev.verify_export(pending)
         with self.lock:
             if self.running or self._preparing:
                 raise ValueError("Wait for active or queued jobs before changing model settings")
@@ -309,35 +478,63 @@ class Service:
                 m = next((m for m in candidate["models"] if m["id"] == mid), None)
                 if m is None:
                     raise ValueError("Unknown model")
-                previous_device = m['device']
-                for key in ("name", "device", "placement", "path", "pipeline", "memory_gib", "context_limit", "generation", "enabled", "default_image_tool", "plugin_config", "scheduler_config", "template_context", "mtp", "idle_timeout_seconds", "max_width", "max_height", "keep_image_model_loaded", "restore_text_after_image", "diffusion_scheduler", "klein_multi_reference"):
-                    if key in body:
-                        m[key] = body[key]
-                m['device'] = canonical_device(m['device'], candidate['devices'])
-                if body.get('default_image_tool') is True:
-                    for other in candidate['models']:
-                        if other['id'] != mid and other.get('default_image_tool'):
-                            other['default_image_tool'] = False
-                if m['device'] != previous_device and 'memory_gib' not in body:
-                    m['memory_gib'] = device_reservation(candidate['devices'], m['device'])
-                if m['device'] != previous_device and 'placement' not in body:
-                    if placement.has_managed_properties(m):
-                        m.pop('placement', None)
-                    else:
-                        m['placement'] = placement.default_placement(m, candidate)
-                placement.require_automatic_allocation(m)
-                if "path" in body and self.config["mode"] == "openvino":
-                    m["inspection"] = inspect_export(m["path"])
-                    m["runtime_profile"] = m["inspection"].get("runtime_profile", "default")
-                if 'reset_qwen4_defaults' in body:
-                    self._reset_qwen4_fields(m, body['reset_qwen4_defaults'])
-                if 'lora' in body:
-                    if 'lora' not in m:
-                        raise ValueError('Create a named LoRA preset from the base model first')
-                    m['lora'] = copy.deepcopy(body['lora'])
-                if 'lora' in m and ('lora' in body or 'path' in body):
-                    adapter_path = image_lora.check_files(m)
-                    m['lora']['path'] = adapter_path
+                if original is not None and (original != m or self.draining or self.runtime_maintenance):
+                    raise ValueError("Settings changed during verification. Refresh and retry.")
+                if stock_transition:
+                    # Restore inside the same candidate. Normal stock validation and
+                    # a single commit include any edits made after choosing the preset.
+                    if (self.draining or self.runtime_maintenance or not dev.active(m)
+                            or (legacy_stock and not self._stock_context_preset(m))):
+                        raise ValueError("The stock preset is unavailable. Refresh Model Settings.")
+                    if replacement is None:
+                        dev.save_dev_settings(m, {"model": mid, dev.SWITCH: False}, candidate)
+                if replacement is not None:
+                    m.clear()
+                    m.update(replacement)
+                if dev.SWITCH in body and not stock_transition:
+                    if self.draining or self.runtime_maintenance:
+                        raise ValueError("Settings changed during verification. Refresh and retry.")
+                    if original is not None:
+                        dev.verify_export(pending)
+                    dev.save_dev_settings(m, body, candidate)
+                elif dev.active(m):
+                    raise ValueError("Use the experimental settings form or disable the switch first.")
+                else:
+                    if "path" in body and body["path"] != m["path"]:
+                        m.pop(dev.PREFS, None)
+                        # Preset ownership includes the exact registration path.
+                        # Keep previous definitions unavailable until it returns.
+                    previous_device = m['device']
+                    for key in ("name", "device", "placement", "path", "pipeline", "memory_gib", "context_limit", "generation", "enabled", "default_image_tool", "plugin_config", "scheduler_config", "template_context", "mtp", "idle_timeout_seconds", "max_width", "max_height", "keep_image_model_loaded", "restore_text_after_image", "diffusion_scheduler", "klein_multi_reference"):
+                        if key in body:
+                            m[key] = body[key]
+                    m['device'] = canonical_device(m['device'], candidate['devices'])
+                    if body.get('default_image_tool') is True:
+                        for other in candidate['models']:
+                            if other['id'] != mid and other.get('default_image_tool'):
+                                other['default_image_tool'] = False
+                    if m['device'] != previous_device and 'memory_gib' not in body:
+                        m['memory_gib'] = device_reservation(candidate['devices'], m['device'])
+                    if m['device'] != previous_device and 'placement' not in body:
+                        if placement.has_managed_properties(m):
+                            m.pop('placement', None)
+                        else:
+                            m['placement'] = placement.default_placement(m, candidate)
+                    placement.require_automatic_allocation(m)
+                    if "path" in body and self.config["mode"] == "openvino":
+                        m["inspection"] = inspect_export(m["path"])
+                        m["runtime_profile"] = m["inspection"].get("runtime_profile", "default")
+                    if 'reset_qwen4_defaults' in body:
+                        self._reset_qwen4_fields(m, body['reset_qwen4_defaults'])
+                    if 'lora' in body:
+                        if 'lora' not in m:
+                            raise ValueError('Create a named LoRA preset from the base model first')
+                        if body["lora"].get("path") != m["lora"].get("path"):
+                            model_presets.forget(candidate, mid)
+                        m['lora'] = copy.deepcopy(body['lora'])
+                    if 'lora' in m and ('lora' in body or 'path' in body):
+                        adapter_path = image_lora.check_files(m)
+                        m['lora']['path'] = adapter_path
             else:
                 d = next((d for d in candidate["devices"] if d["id"] == body.get("device")), None)
                 if d is None:
@@ -351,12 +548,12 @@ class Service:
             previous_config = self.config
             self._commit_config(candidate)
             self.tokens.tokenizers.clear()
-            effects = self._apply_saved_settings(previous_config)
+            effects = self._apply_saved_settings(previous_config, manual=mid if dev.SWITCH in body else None)
             result = self.state()
             result['settings_effects'] = effects
             return result
 
-    def _apply_saved_settings(self, previous_config):
+    def _apply_saved_settings(self, previous_config, *, manual=None):
         changes = []
         effects = {'reload_job_id': None, 'reloading_models': []}
         previous_residents = {mid: entry[0] for mid, entry in self.scheduler.resident.items()}
@@ -368,6 +565,10 @@ class Service:
             reload_ids = list(dict.fromkeys(data['model'] for kind, data in changes if kind == 'unloaded'
                               and (data.get('reason', '').startswith('load-time settings changed:')
                                    or data.get('reason') == 'CPU device inference threads changed')))
+            if manual is not None:
+                # Explicit user load only after changing this private worker.
+                reload_ids = [key for key in reload_ids if key != manual]
+                effects['manual_load'] = manual not in self.scheduler.resident
             if reload_ids:
                 reload_models = []
                 for key in reload_ids:
@@ -433,6 +634,8 @@ class Service:
         """Classify a local OpenVINO export or a source for the ordinary import flow."""
         from .downloads import source_spec
 
+        if body.get("purpose") == "kv_registration":
+            return self._inspect_kv_edit(body)
         source = body.get('path', body.get('url'))
         if source is None or (isinstance(source, str) and not source.strip()):
             raise ValueError('Choose a model folder first.')
@@ -466,6 +669,9 @@ class Service:
 
     def _registration_token_defaults(self, report, device):
         reported_limit = int(report["declared_context_limit"] or 32768)
+        if report.get('is_qwen38'):
+            context = min(QWEN38_CONTEXT, reported_limit)
+            return context, default_output_tokens(context, QWEN38_OUTPUT)
         if not report.get('is_qwen4'):
             return min(32768, reported_limit), None
         tier = discrete_vram_tier(self._registration_hardware(device))
@@ -477,6 +683,16 @@ class Service:
     def _registration_hardware(self, device):
         return next((d for d in self.config['devices']
                      if d['id'] == device and d.get('detected') is not False), {})
+
+    def _qwen38_scheduler_defaults(self, report, device):
+        # With no explicit scheduler, the stock latency path may prefill the
+        # entire prompt at once. Bound the step, keeping the full context.
+        if report.get("qwen38_27b_int4"):
+            gpu = self._registration_hardware(device)
+            if (gpu.get("detected") is True and arc_pro_series(gpu) == "B60"
+                    and discrete_vram_tier(gpu) == 24):
+                return {"max_num_batched_tokens": 256}
+        return {}
 
     def _apply_qwen4_b60_profile(self, model, body, report):
         """Apply the measured single-GPU profile only to new 24 GiB Qwen4 imports."""
@@ -513,8 +729,13 @@ class Service:
         result = {'pipeline': base['pipeline'], 'context_limit': self._registration_token_defaults(report, device)[0],
                   'memory_gib': device_reservation(self.config['devices'], device) if device else None,
                   'generation': {}, 'plugin_config': {}, 'scheduler_config': {}, **qwen}
+        if report.get('is_qwen38'):
+            result['generation']['max_tokens'] = self._registration_token_defaults(report, device)[1]
+            result['scheduler_config'] = self._qwen38_scheduler_defaults(report, device)
         if device:
             self._apply_qwen4_b60_profile(base, {}, report)
+            if 'mtp' in base:
+                result['mtp'] = copy.deepcopy(base['mtp'])
             result['placement'] = base['placement'] if 'placement' in base else placement.default_placement(base, self.config)
         if base['pipeline'] == 'image':
             qwen_image = is_qwen_image_21(base)
@@ -532,6 +753,32 @@ class Service:
         return {'context_limit': context, 'generation': {'max_tokens': min(output, context // 2)},
                 'plugin_config': profile.get('plugin_config', {}),
                 'scheduler_config': profile.get('scheduler_config', {})}
+
+    def _stock_context_preset(self, model):
+        """Use the same inspected model, device tier and defaults as registration."""
+        report = model.get("inspection")
+        device = model.get("device")
+        if (not isinstance(report, dict) or report.get("is_qwen4") is not True
+                or report.get("weight_bits") != 4 or placement.has_managed_properties(model) or model.get("pipeline") != "vlm"
+                or model.get("task") != "text-generation" or not device
+                or type(report.get("declared_context_limit")) is not int
+                or report["declared_context_limit"] < 131072
+                or discrete_vram_tier(self._registration_hardware(device)) != 24):
+            return None
+        info = {**report, "path": model["path"], "pipeline": model["pipeline"]}
+        defaults = self._model_editor_defaults(info, device)
+        if (defaults["context_limit"] != 131072
+                or defaults["scheduler_config"].get("enable_prefix_caching") is not True):
+            return None
+        return {"label": model_presets.STOCK, "settings": defaults}
+
+    def _context_choices(self, model):
+        # A stock-only model does not acquire an experimental capability.
+        result = long_context_dev.profile_ui(model, self.config)
+        preset = self._stock_context_preset(model)
+        if preset:
+            result["stock_context_preset"] = preset
+        return result
 
     def _reset_qwen4_fields(self, model, fields):
         runtime_fields = {'plugin_config': {'KV_CACHE_PRECISION'},
@@ -567,6 +814,8 @@ class Service:
                     values.pop(field, None)
 
     def register(self, body, from_download=False):
+        if {long_context_dev.SWITCH, long_context_dev.SPLIT, long_context_dev.LEGACY_SPLIT, long_context_dev.PREFS, long_context_dev.experts.FIELD} & body.keys():
+            raise ValueError("Register normally first, then opt in through Model Settings.")
         with self.lock:
             if (self.running or self._preparing) and not from_download:
                 raise ValueError("Wait for current jobs before editing the model registry")
@@ -601,12 +850,17 @@ class Service:
                      "generation": {}, "plugin_config": {}, "template_context": {}, "scheduler_config": {},
                      "enabled": True, "idle_timeout_seconds": 0, "inspection": report}
             model["runtime_profile"] = report.get("runtime_profile", "default")
+            # Register the template mode, not sampler overrides. Unset values follow
+            # the selected mode at request time, including a non-thinking API turn.
+            if report.get('is_qwen4') and report.get('weight_bits') == 4 and report['task'] == 'text-generation':
+                model['template_context'] = dict(QWEN4_THINKING_CONTEXT)
             if is_qwen_image_21(model):
                 model.update(max_width=2752, max_height=2752)
                 defaults = qwen_generation_defaults(model)
             else:
                 defaults = klein_generation_defaults(model) or {}
-            if default_max_tokens is not None:
+            # Leave the 3.8 budget inherited until the user supplies an override.
+            if default_max_tokens is not None and not report.get('is_qwen38'):
                 # Preserve input room when the model declares or the user chooses a smaller window.
                 defaults.setdefault("max_tokens", min(default_max_tokens, int(model["context_limit"]) // 2))
             for key in ("placement", "generation", "plugin_config", "template_context", "scheduler_config", "mtp", "idle_timeout_seconds", "keep_image_model_loaded", "restore_text_after_image", "max_width", "max_height", "diffusion_scheduler", "klein_multi_reference"):
@@ -614,6 +868,9 @@ class Service:
                     model[key] = body[key]
             if defaults and isinstance(model['generation'], dict):
                 model['generation'] = {**defaults, **model['generation']}
+            if (report.get('qwen38_27b_int4') and model['pipeline'] == 'vlm'
+                    and not {'scheduler_config', 'plugin_config', 'mtp', 'placement'}.intersection(body)):
+                model['scheduler_config'] = self._qwen38_scheduler_defaults(report, device)
             self._apply_qwen4_b60_profile(model, body, report)
             if 'placement' not in model and not placement.has_managed_properties(model):
                 model['placement'] = placement.default_placement(model, self.config)
@@ -635,6 +892,7 @@ class Service:
                 raise ValueError("Wait for current jobs before removing a model")
             if any(m["id"] == mid for m in self.config["models"]):
                 candidate = {**self.config, 'models': [m for m in self.config['models'] if m['id'] != mid]}
+                model_presets.forget(candidate, mid)
                 self._commit_config(candidate)
             elif self.scheduler.states.get(mid) != 'cleanup-failed' or mid not in self.scheduler.resident:
                 raise ValueError("Unknown model")
@@ -692,11 +950,19 @@ class Service:
             return {'jobs': 0, 'text_events_removed': 0, 'error': str(exc)}
 
     def control(self, mid, action):
+        # Model selection and job admission must see the same registration.
+        with self.lock:
+            return self._control_locked(mid, action)
+
+    def _control_locked(self, mid, action):
         if action not in {"load", "unload"}:
             raise ValueError("Unknown model action")
         model = self.model(mid)
         if action == "load":
             self._check_image_runtime(model)
+            if long_context_dev.active(model):
+                # Retry permission belongs to this explicit action, never to the registry.
+                model = {**model, "_retry_d11": True}
         job = self._new_job(None, mid, action, {"action": action})
         def run(cancel, emit):
             with self.scheduler.lease_models([model], cancel):
@@ -775,7 +1041,7 @@ class Service:
                 job.update(status='failed', phase='Failed to start job', error=str(exc))
                 self._finish_job(job, cancel, reporter)
                 raise
-            return copy.deepcopy(job)
+            return public_job(copy.deepcopy(job))
 
     def image_parameters(self, model, body):
         generation = {**compatible_defaults(model), **body}
@@ -999,6 +1265,8 @@ class Service:
     def _inspect_context(self, body, origin=''):
         model = template_model(self.model(body["model"], "text-generation"), body)
         budget = output_token_budget(model, body)
+        from .long_context_dev import check_submission
+        check_submission(model, budget)
         if not 1 <= budget <= model["context_limit"]:
             raise ValueError("Invalid output token budget")
         if "messages" in body:
@@ -1008,7 +1276,9 @@ class Service:
         draft = body.get("draft", "")
         if draft:
             history.append({"role": "user", "content": draft})
-        return self.tokens.prepare(model, history, budget, body.get("tools_enabled", True))["context"]
+        prepared = self.tokens.prepare(model, history, budget, body.get("tools_enabled", True))
+        long_context_dev.check_media_room(model, prepared, budget)
+        return prepared["context"]
 
     def submit(self, body, captured=False, background=True, retry_identity=None, request_id=None, *, new_history=None):
         if not captured and 'prepared' in body:
@@ -1028,10 +1298,18 @@ class Service:
     def _submit_reserved(self, body, reservation, captured, background, retry_identity, request_id, sid, new_history):
         compaction_enabled(self.config, body)
         history = self.store.messages(sid) if new_history is None else new_history
+        from .long_context_dev import active as dev_profile_active, check_submission
         prompt = body.get("prompt")
-        if not isinstance(prompt, str) or not 1 <= len(prompt.strip()) <= 500000:
-            raise ValueError("Enter a prompt of 1–500000 characters")
         llm = self.model(body["model"], "text-generation")
+        character_limit = 8_000_000 if dev_profile_active(llm) else 500_000
+        # Only the validated API path can supply a captured image-only turn.
+        # An empty tool result can also legitimately close a tool exchange.
+        incoming = body.get("input_message")
+        allow_empty = (captured and isinstance(incoming, dict) and
+                       (incoming.get("role") == "tool" or
+                        (incoming.get("role") == "user" and check_content([incoming], llm, internal=True))))
+        if not isinstance(prompt, str) or len(prompt.strip()) > character_limit or (not prompt.strip() and not allow_empty):
+            raise ValueError(f"Enter a prompt of 1-{character_limit} characters or attach an image to a vision chat")
         body = {**llm.get("generation", {}), **body}
         validate_sampling(body)
         prompt_model = template_model(llm, body)
@@ -1042,6 +1320,8 @@ class Service:
         if enhance and image is None:
             raise ValueError('Prompt enhancement requires an enabled image tool')
         budget = output_token_budget(llm, body)
+        if dev_profile_active(llm):
+            check_submission(llm, budget, history + [body.get("input_message", {"content": prompt})])
         if not 1 <= budget <= int(llm["context_limit"]):
             raise ValueError("Invalid output token budget")
         image_params = self.image_parameters(image, body) if image else {}
@@ -1065,7 +1345,9 @@ class Service:
         job["external"] = body.get("external", False)
         job["auto_compact"] = body.get("auto_compact", True)
         job["compaction_settings"] = compaction_settings(self.config)
-        job["compaction_settings"]["enabled"] = compaction_enabled(self.config, body)
+        job["compaction_settings"]["enabled"] = not dev_profile_active(llm) and compaction_enabled(self.config, body)
+        if dev_profile_active(llm) and body.get("context_checkpoint_ids"):
+            raise ValueError("Use a full history without compaction checkpoints in this profile.")
         job["context_checkpoint_ids"] = checkpoint_ids(body)
         job["tools"] = body.get("tools")
         job["template_context"] = prompt_model["template_context"]
@@ -1275,6 +1557,7 @@ class Service:
             nonlocal active_model, text_completed
             text_completed = False
             active_model = llm["id"]
+            long_context_dev.check_media_room(llm, prepared, budget)
             worker = self.scheduler.ensure(llm, cancelled, emit)
             job["status"], job["phase"], job["text"] = "running", "Preparing final response" if resuming else "Processing conversation", ""
             job["context"] = prepared["context"]
@@ -1313,6 +1596,8 @@ class Service:
                         job['context']['compaction'] = job['compaction']
                     if prepared.get("images"):
                         job["context"].update(image_count=len(prepared["images"]), visual_tokens_included=item.get("input_tokens") is not None)
+                        if "vision_encoding_ms" in item:
+                            job["context"]["vision_encoding_ms"] = item["vision_encoding_ms"]
                         if item.get("input_tokens") is None:
                             job["context"].update(fits=None if job["context"]["fits"] else False, note=ci.get("note"))
                     if job["timings_per_token"] and item.get("timings") is not None:

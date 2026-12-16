@@ -16,7 +16,7 @@ from lazyrig.worker_status import WorkerProcessError, exit_status
 from lazyrig.worker_diagnostics import create_fault_log, enable_fault_log, read_fault_log, FAULT_LOG_BYTES
 
 
-def _exit_child(conn, mode, model, job_name):
+def _exit_child(conn, mode, model, job_name, activity_words=None):
     if os.name != 'nt':
         os.setsid()
     action = model['test_action']

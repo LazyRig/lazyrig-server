@@ -1,0 +1,1336 @@
+{
+  "build": "20261215.9",
+  "native_build": "20261215.1",
+  "components": {
+    "app": {
+      "origin": "LazyRig contributors, v0.43, build 20261215.9",
+      "retain": [
+        "LICENSE",
+        "NOTICE",
+        "THIRD_PARTY_NOTICES.md"
+      ],
+      "review": "Keep the upstream license and attribution. Mark changed files and preserve relevant notices.",
+      "role": "Application, original documentation, setup scripts, prompts, tests and release tools",
+      "terms": "Apache-2.0"
+    },
+    "asm": {
+      "origin": "https://github.com/herumi/xbyak/tree/431abd865e70a46d56f5aa0e1f87572decb60169",
+      "retain": [
+        "licenses/native/OpenVINO/thirdparty/xbyak/COPYRIGHT"
+      ],
+      "review": "Retain all copyright, permission or condition text and disclaimers in redistributions. No endorsement.",
+      "role": "x86 helper headers. oneDNN also carries its own snapshot.",
+      "terms": "BSD-3-Clause"
+    },
+    "genai": {
+      "origin": "https://github.com/openvinotoolkit/openvino.genai/tree/b5dd304ac5b08c43e2ee59cad53e23b1712c4181",
+      "retain": [
+        "LICENSE",
+        "NOTICE",
+        "THIRD_PARTY_NOTICES.md",
+        "licenses/vendors/openvino_genai-2027.0.0.0.dev20261211.dist-info/LICENSE",
+        "licenses/vendors/openvino_genai-2027.0.0.0.dev20261211.dist-info/third-party-programs.txt",
+        "licenses/NATIVE-SOURCES.json"
+      ],
+      "review": "Keep the upstream license and attribution. Mark changed files and preserve relevant notices.",
+      "role": "Modified Windows GenAI module. See its Details resource for the change notice.",
+      "terms": "Apache-2.0"
+    },
+    "gpu": {
+      "origin": "https://github.com/openvinotoolkit/openvino/tree/50d1f85770d4fd9822018afdaceea00ec3689572",
+      "retain": [
+        "LICENSE",
+        "NOTICE",
+        "THIRD_PARTY_NOTICES.md",
+        "licenses/vendors/openvino-2027.0.0.dev20261211.dist-info/licenses/LICENSE",
+        "licenses/vendors/openvino-2027.0.0.dev20261211.dist-info/licenses/licensing/runtime-third-party-programs.txt",
+        "licenses/native/OpenVINO/licensing/third-party-programs.txt",
+        "licenses/NATIVE-SOURCES.json"
+      ],
+      "review": "Keep the upstream license and attribution. Mark changed files and preserve relevant notices.",
+      "role": "Modified Windows Intel GPU module including kernels and runtime helper objects",
+      "terms": "Apache-2.0"
+    },
+    "gpu-headers": {
+      "origin": "https://github.com/openvinotoolkit/openvino/tree/50d1f85770d4fd9822018afdaceea00ec3689572/src/plugins/intel_gpu",
+      "rapidjson_reference": "https://github.com/openvinotoolkit/openvino/tree/50d1f85770d4fd9822018afdaceea00ec3689572/src/plugins/intel_gpu/thirdparty/rapidjson",
+      "retain": [
+        "licenses/native/OpenVINO/cm-sort-MIT.txt",
+        "licenses/native/OpenVINO/licensing/third-party-programs.txt",
+        "licenses/vendors/openvino-2027.0.0.dev20261211.dist-info/licenses/licensing/runtime-third-party-programs.txt",
+        "NOTICE"
+      ],
+      "review": "Retain all copyright, permission or condition text and disclaimers in redistributions. Keep the upstream license and attribution. Mark changed files and preserve relevant notices.",
+      "role": "Intel CM sort helper, RapidJSON 1.1.0 and reference sources. The preserved toolkit texts include RapidJSON and msinttypes, PIL, Facebook, TensorFlow and Microsoft attributions. The compiler read 24 RapidJSON headers. No JSONChecker or msinttypes input appears in those records.",
+      "terms": "MIT, Apache-2.0 and other retained terms"
+    },
+    "itt-observer": {
+      "matches": {
+        "LICENSES/BSD-3-Clause.txt": "cf48cdd9ed87c2031b68fb1b9f4cfb55d00dcf815b21a30bf8304aa1e5e6f76a",
+        "include/ittnotify.h": "abb1155c0f2b9c338f7452952761cdc553b5e49e4c49d2490d4ac672c7dc54b0"
+      },
+      "origin": "https://github.com/intel/ittapi/tree/0f485ffcdb9a65508de445e7e051a22d85403a52",
+      "retain": [
+        "diagnostics/native-source/itt-reference/LICENSE",
+        "diagnostics/native-source/itt-reference/ittnotify.h"
+      ],
+      "review": "Retain all copyright, permission or condition text and disclaimers in redistributions. No endorsement.",
+      "role": "Header and BSD license included with the observer. Both match the Git objects at this snapshot byte for byte. This identifies matching files, not a unique release tag.",
+      "terms": "BSD-3-Clause option of BSD-3-Clause OR GPL-2.0-only"
+    },
+    "itt-runtime": {
+      "origin": "https://github.com/intel/ittapi/tree/ca45fef1a12cef3316e6ff362a4d36571270e392",
+      "retain": [
+        "diagnostics/native-source/itt-reference/LICENSE"
+      ],
+      "review": "Retain all copyright, permission or condition text and disclaimers in redistributions. No endorsement.",
+      "role": "ITT library in GPU link. Its header revision differs from the observer header.",
+      "terms": "BSD-3-Clause option"
+    },
+    "json": {
+      "abseil_reference": "https://github.com/abseil/abseil-cpp/tree/10cb35e459f5ecca5b2ff107635da0bfa41011b4",
+      "origin": "https://github.com/nlohmann/json/tree/v3.11.3 and https://github.com/nlohmann/json/tree/9cca280a4d0ccf0c08f47a99aa71d1b0e52f8d03",
+      "retain": [
+        "licenses/native/json/LICENSE.MIT",
+        "NOTICE",
+        "LICENSE"
+      ],
+      "review": "Preserve the MIT permission, disclaimer and all header credits. Keep LICENSE for the Abseil portion in detail/meta/cpp_future.hpp.",
+      "role": "JSON for Modern C++ from GenAI and the OpenVINO submodule. Both compile 45 JSON headers. See NOTICE for additional credits.",
+      "terms": "MIT, including Hedley and conversion helpers, with Apache-2.0 Abseil code"
+    },
+    "l0": {
+      "origin": "https://github.com/oneapi-src/level-zero/tree/934714b278f850d164627eeaaa043eee02785a9e",
+      "retain": [
+        "licenses/native/OpenVINO/thirdparty/level_zero/level-zero/LICENSE"
+      ],
+      "review": "Retain all copyright, permission or condition text and disclaimers in redistributions.",
+      "role": "Level Zero headers",
+      "terms": "MIT"
+    },
+    "metadata": {
+      "origin": "LazyRig packaging and upstream notices",
+      "retain": [
+        "LICENSE",
+        "NOTICE",
+        "THIRD_PARTY_NOTICES.md"
+      ],
+      "review": "Retain with the described components. Recompute manifests when repacking.",
+      "role": "Release integrity records, third-party texts and component inventory",
+      "terms": "As associated components"
+    },
+    "minja": {
+      "origin": "https://github.com/google/minja/tree/3e4c61c616eda133cfb1e440fc7a14bf1729bbee",
+      "retain": [
+        "licenses/native/minja/LICENSE"
+      ],
+      "review": "Retain all copyright, permission or condition text and disclaimers in redistributions.",
+      "role": "GenAI template header",
+      "terms": "MIT"
+    },
+    "observer": {
+      "origin": "LazyRig contributors, diagnostics/native-source in Source ZIP",
+      "retain": [
+        "LICENSE",
+        "NOTICE",
+        "THIRD_PARTY_NOTICES.md",
+        "licenses/NATIVE-SOURCES.json"
+      ],
+      "review": "Keep the upstream license and attribution. Mark changed files and preserve relevant notices.",
+      "role": "Windows observer, original source and implementation definitions",
+      "terms": "Apache-2.0"
+    },
+    "ocl": {
+      "origin": "https://github.com/KhronosGroup/OpenCL-Headers/tree/6fe718c31a45fe25151362a72ef041c3a1047cbd and https://github.com/KhronosGroup/OpenCL-CLHPP/tree/5661a0efc215b1e05d3b90315c64f670101fdbde and https://github.com/KhronosGroup/OpenCL-ICD-Loader/tree/b7bd2803acc779c03d96588e9ca9e9568a18698a",
+      "retain": [
+        "licenses/native/OpenCL/cl_headers/LICENSE",
+        "licenses/vendors/openvino-2027.0.0.dev20261211.dist-info/licenses/LICENSE"
+      ],
+      "review": "Keep the upstream license and attribution. Mark changed files and preserve relevant notices.",
+      "role": "OpenCL C/C++ headers and loader build inputs. No device driver is bundled.",
+      "terms": "Apache-2.0"
+    },
+    "onednn": {
+      "origin": "https://github.com/oneapi-src/oneDNN/tree/e9da9c648e494186bf76bb206bbacf02c05a8183",
+      "retain": [
+        "licenses/native/oneDNN/LICENSE",
+        "licenses/native/oneDNN/THIRD-PARTY-PROGRAMS",
+        "licenses/native/oneDNN/third_party/ngen/COPYRIGHT",
+        "licenses/native/oneDNN/third_party/ittnotify/LICENSE.BSD",
+        "licenses/native/oneDNN/third_party/xbyak/COPYRIGHT",
+        "licenses/native/oneDNN/third_party/opencl/LICENSE",
+        "licenses/vendors/openvino-2027.0.0.dev20261211.dist-info/licenses/licensing/onednn_third-party-programs.txt"
+      ],
+      "review": "Keep the upstream license and attribution. Mark changed files and preserve relevant notices. Retain all copyright, permission or condition text and disclaimers in redistributions.",
+      "role": "oneDNN 3.15.0 GPU static library and source-matched dependency texts. These include Intel compute headers, Level Zero, OpenCL, MDAPI, nGEN and Xbyak. Notices cover optional configurations too.",
+      "terms": "Apache-2.0 and included third-party terms"
+    },
+    "safe": {
+      "origin": "https://github.com/hsnyder/safetensors.h/tree/974a85d7dfd6e010558353226638bb26d6b9d756",
+      "retain": [
+        "licenses/native/safetensors-h/LICENSE"
+      ],
+      "review": "Preserve the complete upstream declaration and disclaimer.",
+      "role": "GenAI tensor format header",
+      "terms": "Unlicense"
+    },
+    "tbb": {
+      "origin": "oneTBB 2021.13.3 build headers and matching official runtime wheel inventories",
+      "retain": [
+        "licenses/vendors/openvino-2027.0.0.dev20261211.dist-info/licenses/LICENSE",
+        "licenses/vendors/openvino-2027.0.0.dev20261211.dist-info/licenses/licensing/onetbb_third-party-programs.txt"
+      ],
+      "review": "Keep the upstream license and attribution. Mark changed files and preserve relevant notices.",
+      "role": "Header and dynamic import. Standalone TBB DLLs are supplied by the official base.",
+      "terms": "Apache-2.0 and upstream third-party terms"
+    },
+    "tern": {
+      "origin": "https://github.com/libxsmm/TernOCL/tree/38684a5d5a980d374401a5b6aa8e0023cb94f4df",
+      "retain": [
+        "licenses/native/TernOCL/LICENSE.md",
+        "licenses/native/TernOCL/NOTICE",
+        "licenses/native/TernOCL/LICENSE.xetla"
+      ],
+      "review": "Retain all copyright, permission or condition text and disclaimers in redistributions. Preserve the complete NOTICE. No endorsement.",
+      "role": "TernOCL kernel source inputs, including upstream XeTLA provenance",
+      "terms": "BSD-3-Clause with Apache-2.0 XeTLA attribution"
+    },
+    "vendor-files": {
+      "origin": "Exact three Windows CPython 3.13 wheels, see licenses/NATIVE-SOURCES.json",
+      "retain": [
+        "licenses/vendors/openvino-2027.0.0.dev20261211.dist-info/licenses/LICENSE",
+        "licenses/vendors/openvino_genai-2027.0.0.0.dev20261211.dist-info/LICENSE",
+        "licenses/vendors/openvino_tokenizers-2027.0.0.0.dev20261211.dist-info/LICENSE",
+        "licenses/vendors/openvino_tokenizers-2027.0.0.0.dev20261211.dist-info/third-party-programs.txt"
+      ],
+      "review": "Keep the upstream license and attribution. Mark changed files and preserve relevant notices.",
+      "role": "Runtime and tokenizer wheel notices included for reference. Dependencies themselves are installed separately.",
+      "terms": "Respective upstream terms"
+    },
+    "windows": {
+      "origin": "Visual Studio 2022 v143, Windows SDK 10.0.26100.0",
+      "retain": [
+        "LICENSE",
+        "NOTICE",
+        "THIRD_PARTY_NOTICES.md"
+      ],
+      "review": "Use separately installed components under their respective terms. Check redist rights if bundling a runtime later.",
+      "role": "Windows system APIs and C++ runtime imports. No redistributable installer, driver, compiler or standalone Microsoft DLL is included.",
+      "terms": "Windows SDK, MSVC runtime and device driver terms"
+    },
+    "xetla": {
+      "origin": "https://github.com/openvinotoolkit/openvino/tree/50d1f85770d4fd9822018afdaceea00ec3689572/src/plugins/intel_gpu/thirdparty/xetla",
+      "retain": [
+        "licenses/native/TernOCL/LICENSE.xetla"
+      ],
+      "review": "Keep the upstream license and attribution. Mark changed files and preserve relevant notices.",
+      "role": "GPU kernels and includes",
+      "terms": "Apache-2.0"
+    },
+    "xml": {
+      "origin": "https://github.com/zeux/pugixml/tree/ee86beb30e4973f5feffe3ce63bfa4fbadf72f38",
+      "retain": [
+        "licenses/native/OpenVINO/thirdparty/pugixml/LICENSE.md"
+      ],
+      "review": "Retain all copyright, permission or condition text and disclaimers in redistributions.",
+      "role": "pugixml 1.15 static library",
+      "terms": "MIT"
+    }
+  },
+  "coverage": "Server = shared. Source = shared + source_only. Every file is assigned by exact path, including the generated digest manifest. A native component list includes linked, incorporated and associated build inputs conservatively. It does not imply every optional upstream routine executes.",
+  "review": "Source references for dependency snapshots follow the respective pinned CMake files. Retained source hashes are in NATIVE-SOURCES.json. No independent publisher signature is claimed. Separately installed packages require a new inventory if redistributed.",
+  "schema": 1,
+  "shared": {
+    "CHANGELOG.md": [
+      "app"
+    ],
+    "LICENSE": [
+      "metadata"
+    ],
+    "MANIFEST.sha256.json": [
+      "metadata"
+    ],
+    "NOTICE": [
+      "metadata"
+    ],
+    "README.md": [
+      "app"
+    ],
+    "THIRD_PARTY_NOTICES.md": [
+      "metadata"
+    ],
+    "configs/openvino.example.json": [
+      "app"
+    ],
+    "diagnose-gpu.bat": [
+      "app"
+    ],
+    "diagnostics/lr_live_activity.dll": [
+      "observer",
+      "itt-observer",
+      "windows"
+    ],
+    "diagnostics/native-source/itt-reference/LICENSE": [
+      "itt-observer"
+    ],
+    "diagnostics/native-source/itt-reference/ittnotify.h": [
+      "itt-observer"
+    ],
+    "docs/API.md": [
+      "app"
+    ],
+    "docs/BETA-TEST.md": [
+      "app"
+    ],
+    "docs/CONNECTING.md": [
+      "app"
+    ],
+    "docs/CONTEXT-COMPACTION.md": [
+      "app"
+    ],
+    "docs/DISTRIBUTION.md": [
+      "app"
+    ],
+    "docs/GETTING-STARTED.md": [
+      "app"
+    ],
+    "docs/IMAGE-SETTINGS.md": [
+      "app"
+    ],
+    "docs/KV-OFFLOAD.md": [
+      "app"
+    ],
+    "docs/MCP.md": [
+      "app"
+    ],
+    "docs/MODEL-LICENSES.md": [
+      "app"
+    ],
+    "docs/MODEL-SETTINGS.md": [
+      "app"
+    ],
+    "docs/PROMPT-ENHANCEMENT.md": [
+      "app"
+    ],
+    "docs/QWEN4.md": [
+      "app"
+    ],
+    "docs/RUNTIME-UPDATES.md": [
+      "app"
+    ],
+    "docs/UPGRADING.md": [
+      "app"
+    ],
+    "docs/WINDOWS-SETUP.md": [
+      "app"
+    ],
+    "lazyrig/__init__.py": [
+      "app"
+    ],
+    "lazyrig/__main__.py": [
+      "app"
+    ],
+    "lazyrig/adaptive_kv_layout.py": [
+      "app"
+    ],
+    "lazyrig/admission.py": [
+      "app"
+    ],
+    "lazyrig/catalog.py": [
+      "app"
+    ],
+    "lazyrig/chat_images.py": [
+      "app"
+    ],
+    "lazyrig/compaction.py": [
+      "app"
+    ],
+    "lazyrig/compat.py": [
+      "app"
+    ],
+    "lazyrig/config.py": [
+      "app"
+    ],
+    "lazyrig/context.py": [
+      "app"
+    ],
+    "lazyrig/conversion.py": [
+      "app"
+    ],
+    "lazyrig/d11_experts.py": [
+      "app"
+    ],
+    "lazyrig/deadlines.py": [
+      "app"
+    ],
+    "lazyrig/device_info.py": [
+      "app"
+    ],
+    "lazyrig/device_memory.py": [
+      "app"
+    ],
+    "lazyrig/diffusion_settings.py": [
+      "app"
+    ],
+    "lazyrig/downloads.py": [
+      "app"
+    ],
+    "lazyrig/export_activity.py": [
+      "app"
+    ],
+    "lazyrig/export_model.py": [
+      "app"
+    ],
+    "lazyrig/gpu_diagnostics.py": [
+      "app"
+    ],
+    "lazyrig/gpu_errors.py": [
+      "app"
+    ],
+    "lazyrig/http_transport.py": [
+      "app"
+    ],
+    "lazyrig/idempotency.py": [
+      "app"
+    ],
+    "lazyrig/image_edit.py": [
+      "app"
+    ],
+    "lazyrig/image_lora.py": [
+      "app"
+    ],
+    "lazyrig/image_options.py": [
+      "app"
+    ],
+    "lazyrig/image_sizes.py": [
+      "app"
+    ],
+    "lazyrig/klein_multi.py": [
+      "app"
+    ],
+    "lazyrig/klein_profile.py": [
+      "app"
+    ],
+    "lazyrig/klein_view.py": [
+      "app"
+    ],
+    "lazyrig/local_model_source.py": [
+      "app"
+    ],
+    "lazyrig/long_context_dev.py": [
+      "app"
+    ],
+    "lazyrig/manual_affinity.py": [
+      "app"
+    ],
+    "lazyrig/mcp_bundle.py": [
+      "app"
+    ],
+    "lazyrig/mcp_host.py": [
+      "app"
+    ],
+    "lazyrig/mcp_runtime.py": [
+      "app"
+    ],
+    "lazyrig/memory.py": [
+      "app"
+    ],
+    "lazyrig/metrics.py": [
+      "app"
+    ],
+    "lazyrig/model_activity.py": [
+      "app"
+    ],
+    "lazyrig/model_presets.py": [
+      "app"
+    ],
+    "lazyrig/mtp.py": [
+      "app"
+    ],
+    "lazyrig/native_activity.py": [
+      "app"
+    ],
+    "lazyrig/pair_catalog.py": [
+      "app"
+    ],
+    "lazyrig/pair_probe.py": [
+      "app"
+    ],
+    "lazyrig/pair_runtime.py": [
+      "app"
+    ],
+    "lazyrig/pair_update.py": [
+      "app"
+    ],
+    "lazyrig/placement.py": [
+      "app"
+    ],
+    "lazyrig/placement_probe.py": [
+      "app"
+    ],
+    "lazyrig/placement_report.py": [
+      "app"
+    ],
+    "lazyrig/placement_view.py": [
+      "app"
+    ],
+    "lazyrig/probe.py": [
+      "app"
+    ],
+    "lazyrig/profile_check.py": [
+      "app"
+    ],
+    "lazyrig/prompt_enhancement.py": [
+      "app"
+    ],
+    "lazyrig/prompts/image_editing.txt": [
+      "app"
+    ],
+    "lazyrig/prompts/image_generation.txt": [
+      "app"
+    ],
+    "lazyrig/public_diagnostics.py": [
+      "app"
+    ],
+    "lazyrig/reasoning.py": [
+      "app"
+    ],
+    "lazyrig/request_options.py": [
+      "app"
+    ],
+    "lazyrig/response_format.py": [
+      "app"
+    ],
+    "lazyrig/runtime_overlay.py": [
+      "app"
+    ],
+    "lazyrig/runtime_settings.py": [
+      "app"
+    ],
+    "lazyrig/runtime_update.py": [
+      "app"
+    ],
+    "lazyrig/sampling.py": [
+      "app"
+    ],
+    "lazyrig/scheduler.py": [
+      "app"
+    ],
+    "lazyrig/server.py": [
+      "app"
+    ],
+    "lazyrig/service.py": [
+      "app"
+    ],
+    "lazyrig/state_order.py": [
+      "app"
+    ],
+    "lazyrig/stock_inventory.py": [
+      "app"
+    ],
+    "lazyrig/storage.py": [
+      "app"
+    ],
+    "lazyrig/storage_lock.py": [
+      "app"
+    ],
+    "lazyrig/templates.py": [
+      "app"
+    ],
+    "lazyrig/terminal.py": [
+      "app"
+    ],
+    "lazyrig/tool_calls.py": [
+      "app"
+    ],
+    "lazyrig/vision.py": [
+      "app"
+    ],
+    "lazyrig/web/app.js": [
+      "app"
+    ],
+    "lazyrig/web/chat.js": [
+      "app"
+    ],
+    "lazyrig/web/client.js": [
+      "app"
+    ],
+    "lazyrig/web/favicon.svg": [
+      "app"
+    ],
+    "lazyrig/web/help.js": [
+      "app"
+    ],
+    "lazyrig/web/image-preview.js": [
+      "app"
+    ],
+    "lazyrig/web/imports.js": [
+      "app"
+    ],
+    "lazyrig/web/index.html": [
+      "app"
+    ],
+    "lazyrig/web/mcp.js": [
+      "app"
+    ],
+    "lazyrig/web/model-activity.css": [
+      "app"
+    ],
+    "lazyrig/web/model-activity.js": [
+      "app"
+    ],
+    "lazyrig/web/model-presets.js": [
+      "app"
+    ],
+    "lazyrig/web/redesign.css": [
+      "app"
+    ],
+    "lazyrig/web/style.css": [
+      "app"
+    ],
+    "lazyrig/web/ui.js": [
+      "app"
+    ],
+    "lazyrig/windows_job.py": [
+      "app"
+    ],
+    "lazyrig/windows_worker_qos.py": [
+      "app"
+    ],
+    "lazyrig/worker.py": [
+      "app"
+    ],
+    "lazyrig/worker_diagnostics.py": [
+      "app"
+    ],
+    "lazyrig/worker_memory.py": [
+      "app"
+    ],
+    "lazyrig/worker_status.py": [
+      "app"
+    ],
+    "licenses/COMPONENTS.json": [
+      "metadata"
+    ],
+    "licenses/NATIVE-SOURCES.json": [
+      "metadata"
+    ],
+    "licenses/native/OpenCL/cl_headers/LICENSE": [
+      "ocl"
+    ],
+    "licenses/native/OpenVINO/cm-sort-MIT.txt": [
+      "gpu-headers"
+    ],
+    "licenses/native/OpenVINO/licensing/third-party-programs.txt": [
+      "gpu",
+      "gpu-headers"
+    ],
+    "licenses/native/OpenVINO/thirdparty/level_zero/level-zero/LICENSE": [
+      "l0"
+    ],
+    "licenses/native/OpenVINO/thirdparty/pugixml/LICENSE.md": [
+      "xml"
+    ],
+    "licenses/native/OpenVINO/thirdparty/xbyak/COPYRIGHT": [
+      "asm"
+    ],
+    "licenses/native/TernOCL/LICENSE.md": [
+      "tern"
+    ],
+    "licenses/native/TernOCL/LICENSE.xetla": [
+      "tern",
+      "xetla"
+    ],
+    "licenses/native/TernOCL/NOTICE": [
+      "tern"
+    ],
+    "licenses/native/json/LICENSE.MIT": [
+      "json"
+    ],
+    "licenses/native/minja/LICENSE": [
+      "minja"
+    ],
+    "licenses/native/oneDNN/LICENSE": [
+      "onednn"
+    ],
+    "licenses/native/oneDNN/THIRD-PARTY-PROGRAMS": [
+      "onednn"
+    ],
+    "licenses/native/oneDNN/third_party/ittnotify/LICENSE.BSD": [
+      "onednn"
+    ],
+    "licenses/native/oneDNN/third_party/ngen/COPYRIGHT": [
+      "onednn"
+    ],
+    "licenses/native/oneDNN/third_party/opencl/LICENSE": [
+      "onednn"
+    ],
+    "licenses/native/oneDNN/third_party/xbyak/COPYRIGHT": [
+      "onednn"
+    ],
+    "licenses/native/safetensors-h/LICENSE": [
+      "safe"
+    ],
+    "licenses/vendors/openvino-2027.0.0.dev20261211.dist-info/licenses/LICENSE": [
+      "gpu",
+      "ocl",
+      "tbb",
+      "vendor-files"
+    ],
+    "licenses/vendors/openvino-2027.0.0.dev20261211.dist-info/licenses/licensing/onednn_third-party-programs.txt": [
+      "onednn",
+      "vendor-files"
+    ],
+    "licenses/vendors/openvino-2027.0.0.dev20261211.dist-info/licenses/licensing/onetbb_third-party-programs.txt": [
+      "tbb",
+      "vendor-files"
+    ],
+    "licenses/vendors/openvino-2027.0.0.dev20261211.dist-info/licenses/licensing/runtime-third-party-programs.txt": [
+      "gpu",
+      "gpu-headers",
+      "vendor-files"
+    ],
+    "licenses/vendors/openvino_genai-2027.0.0.0.dev20261211.dist-info/LICENSE": [
+      "genai",
+      "vendor-files"
+    ],
+    "licenses/vendors/openvino_genai-2027.0.0.0.dev20261211.dist-info/third-party-programs.txt": [
+      "genai",
+      "vendor-files"
+    ],
+    "licenses/vendors/openvino_tokenizers-2027.0.0.0.dev20261211.dist-info/LICENSE": [
+      "vendor-files"
+    ],
+    "licenses/vendors/openvino_tokenizers-2027.0.0.0.dev20261211.dist-info/third-party-programs.txt": [
+      "vendor-files"
+    ],
+    "requirements-converter.txt": [
+      "app"
+    ],
+    "requirements-dashboard.txt": [
+      "app"
+    ],
+    "requirements-mcp.txt": [
+      "app"
+    ],
+    "requirements-openvino.txt": [
+      "app"
+    ],
+    "requirements-qwen-image-21.txt": [
+      "app"
+    ],
+    "runtime-packs/seed/manifest.json": [
+      "metadata"
+    ],
+    "runtime-packs/seed/openvino_genai.dll": [
+      "genai",
+      "minja",
+      "json",
+      "safe",
+      "tbb",
+      "windows"
+    ],
+    "runtime-packs/seed/openvino_intel_gpu_plugin.dll": [
+      "gpu",
+      "onednn",
+      "tern",
+      "xetla",
+      "gpu-headers",
+      "xml",
+      "l0",
+      "ocl",
+      "asm",
+      "itt-runtime",
+      "json",
+      "tbb",
+      "windows"
+    ],
+    "setup-portable.bat": [
+      "app"
+    ],
+    "setup-windows.ps1": [
+      "app"
+    ],
+    "setup.sh": [
+      "app"
+    ],
+    "start-server.bat": [
+      "app"
+    ],
+    "start-server.sh": [
+      "app"
+    ],
+    "tools/image_job.py": [
+      "app"
+    ],
+    "update-runtime.bat": [
+      "app"
+    ]
+  },
+  "source_only": {
+    ".editorconfig": [
+      "app"
+    ],
+    ".gitattributes": [
+      "app"
+    ],
+    ".github/ISSUE_TEMPLATE/bug_report.md": [
+      "app"
+    ],
+    ".github/ISSUE_TEMPLATE/feature_request.md": [
+      "app"
+    ],
+    ".github/pull_request_template.md": [
+      "app"
+    ],
+    ".github/workflows/tests.yml": [
+      "app"
+    ],
+    ".gitignore": [
+      "app"
+    ],
+    "CONTRIBUTING.md": [
+      "app"
+    ],
+    "diagnostics/native-source/CMakeLists.txt": [
+      "observer"
+    ],
+    "diagnostics/native-source/activity.cpp": [
+      "observer"
+    ],
+    "diagnostics/native-source/activity.def": [
+      "observer"
+    ],
+    "docs/ACTIVITY-VALIDATION.md": [
+      "app"
+    ],
+    "docs/RUNTIME-PACKAGING.md": [
+      "app"
+    ],
+    "requirements-dev.txt": [
+      "app"
+    ],
+    "tests/browser_activity_signals.py": [
+      "app"
+    ],
+    "tests/browser_activity_transitions.py": [
+      "app"
+    ],
+    "tests/browser_artifact_models.py": [
+      "app"
+    ],
+    "tests/browser_authenticated_startup.py": [
+      "app"
+    ],
+    "tests/browser_cancellation.py": [
+      "app"
+    ],
+    "tests/browser_chat_defaults.py": [
+      "app"
+    ],
+    "tests/browser_chat_device.py": [
+      "app"
+    ],
+    "tests/browser_chat_media_order.py": [
+      "app"
+    ],
+    "tests/browser_chat_scroll.py": [
+      "app"
+    ],
+    "tests/browser_client_recovery.py": [
+      "app"
+    ],
+    "tests/browser_device_memory.py": [
+      "app"
+    ],
+    "tests/browser_device_placement.py": [
+      "app"
+    ],
+    "tests/browser_dialogs.py": [
+      "app"
+    ],
+    "tests/browser_expert_device_selection.py": [
+      "app"
+    ],
+    "tests/browser_folder_removal.py": [
+      "app"
+    ],
+    "tests/browser_gpu_recovery.py": [
+      "app"
+    ],
+    "tests/browser_history_delete.py": [
+      "app"
+    ],
+    "tests/browser_history_new_folder.py": [
+      "app"
+    ],
+    "tests/browser_history_order.py": [
+      "app"
+    ],
+    "tests/browser_history_recovery.py": [
+      "app"
+    ],
+    "tests/browser_history_selection.py": [
+      "app"
+    ],
+    "tests/browser_image_only.py": [
+      "app"
+    ],
+    "tests/browser_image_preview.py": [
+      "app"
+    ],
+    "tests/browser_image_reconnect.py": [
+      "app"
+    ],
+    "tests/browser_image_sizes.py": [
+      "app"
+    ],
+    "tests/browser_image_tools.py": [
+      "app"
+    ],
+    "tests/browser_import_logs.py": [
+      "app"
+    ],
+    "tests/browser_inherited_budgets.py": [
+      "app"
+    ],
+    "tests/browser_kv_settings.py": [
+      "app"
+    ],
+    "tests/browser_mcp.py": [
+      "app"
+    ],
+    "tests/browser_mcp_bundles.py": [
+      "app"
+    ],
+    "tests/browser_mcp_preparing_history.py": [
+      "app"
+    ],
+    "tests/browser_mcp_timeout.py": [
+      "app"
+    ],
+    "tests/browser_memory_defaults.py": [
+      "app"
+    ],
+    "tests/browser_model_presets.py": [
+      "app"
+    ],
+    "tests/browser_model_recipe_tabs.py": [
+      "app"
+    ],
+    "tests/browser_mtp_device.py": [
+      "app"
+    ],
+    "tests/browser_native_projection.py": [
+      "app"
+    ],
+    "tests/browser_picker_alignment.py": [
+      "app"
+    ],
+    "tests/browser_preset_labels.py": [
+      "app"
+    ],
+    "tests/browser_qwen4_settings_defaults.py": [
+      "app"
+    ],
+    "tests/browser_redesign.py": [
+      "app"
+    ],
+    "tests/browser_registry_sync.py": [
+      "app"
+    ],
+    "tests/browser_runtime_update.py": [
+      "app"
+    ],
+    "tests/browser_runtime_versions.py": [
+      "app"
+    ],
+    "tests/browser_sequence_preference.py": [
+      "app"
+    ],
+    "tests/browser_settings_layout.py": [
+      "app"
+    ],
+    "tests/browser_sparse_prefill.py": [
+      "app"
+    ],
+    "tests/browser_storage_compatibility.py": [
+      "app"
+    ],
+    "tests/browser_storage_queue.py": [
+      "app"
+    ],
+    "tests/browser_toggle_registration.py": [
+      "app"
+    ],
+    "tests/browser_workspace.py": [
+      "app"
+    ],
+    "tests/capture_tutorial.py": [
+      "app"
+    ],
+    "tests/imports_client_contract.cjs": [
+      "app"
+    ],
+    "tests/klein_size_client_contract.cjs": [
+      "app"
+    ],
+    "tests/mcp_client_contract.cjs": [
+      "app"
+    ],
+    "tests/mcp_fixture.py": [
+      "app"
+    ],
+    "tests/mcp_test_support.py": [
+      "app"
+    ],
+    "tests/native_text_fixture.py": [
+      "app"
+    ],
+    "tests/smoke_cancellation.py": [
+      "app"
+    ],
+    "tests/smoke_enhancement.py": [
+      "app"
+    ],
+    "tests/smoke_image_edit.py": [
+      "app"
+    ],
+    "tests/smoke_image_memory.py": [
+      "app"
+    ],
+    "tests/smoke_image_scheduler.py": [
+      "app"
+    ],
+    "tests/smoke_import.py": [
+      "app"
+    ],
+    "tests/smoke_openvino.py": [
+      "app"
+    ],
+    "tests/smoke_qwen_references.py": [
+      "app"
+    ],
+    "tests/smoke_residency.py": [
+      "app"
+    ],
+    "tests/smoke_response_format.py": [
+      "app"
+    ],
+    "tests/smoke_sampling.py": [
+      "app"
+    ],
+    "tests/smoke_vision.py": [
+      "app"
+    ],
+    "tests/support.py": [
+      "app"
+    ],
+    "tests/test_attention_cache.py": [
+      "app"
+    ],
+    "tests/test_beta41_admission.py": [
+      "app"
+    ],
+    "tests/test_beta41_deadlines.py": [
+      "app"
+    ],
+    "tests/test_beta41_http.py": [
+      "app"
+    ],
+    "tests/test_beta41_storage.py": [
+      "app"
+    ],
+    "tests/test_cache_recovery_passes.py": [
+      "app"
+    ],
+    "tests/test_cache_recovery_target.py": [
+      "app"
+    ],
+    "tests/test_cancellation.py": [
+      "app"
+    ],
+    "tests/test_chat_image_tools.py": [
+      "app"
+    ],
+    "tests/test_client_contract.py": [
+      "app"
+    ],
+    "tests/test_compaction.py": [
+      "app"
+    ],
+    "tests/test_compaction_receipts_http.py": [
+      "app"
+    ],
+    "tests/test_connections.py": [
+      "app"
+    ],
+    "tests/test_core.py": [
+      "app"
+    ],
+    "tests/test_cpu_threads.py": [
+      "app"
+    ],
+    "tests/test_dashboard_launch.py": [
+      "app"
+    ],
+    "tests/test_delivery.py": [
+      "app"
+    ],
+    "tests/test_delivery_integrity.py": [
+      "app"
+    ],
+    "tests/test_device_info.py": [
+      "app"
+    ],
+    "tests/test_device_memory.py": [
+      "app"
+    ],
+    "tests/test_experimental_profiles.py": [
+      "app"
+    ],
+    "tests/test_explicit_image_routing.py": [
+      "app"
+    ],
+    "tests/test_export_activity.py": [
+      "app"
+    ],
+    "tests/test_folder_browser.py": [
+      "app"
+    ],
+    "tests/test_gpu_diagnostics.py": [
+      "app"
+    ],
+    "tests/test_gpu_recovery.py": [
+      "app"
+    ],
+    "tests/test_handoff.py": [
+      "app"
+    ],
+    "tests/test_hardware_policy.py": [
+      "app"
+    ],
+    "tests/test_http.py": [
+      "app"
+    ],
+    "tests/test_image_edits.py": [
+      "app"
+    ],
+    "tests/test_image_memory.py": [
+      "app"
+    ],
+    "tests/test_image_presets.py": [
+      "app"
+    ],
+    "tests/test_image_provenance.py": [
+      "app"
+    ],
+    "tests/test_image_recovery.py": [
+      "app"
+    ],
+    "tests/test_image_settings.py": [
+      "app"
+    ],
+    "tests/test_import_and_templates.py": [
+      "app"
+    ],
+    "tests/test_klein_multi_reference.py": [
+      "app"
+    ],
+    "tests/test_klein_view.py": [
+      "app"
+    ],
+    "tests/test_manual_affinity.py": [
+      "app"
+    ],
+    "tests/test_mcp_bundle.py": [
+      "app"
+    ],
+    "tests/test_mcp_bundle_http.py": [
+      "app"
+    ],
+    "tests/test_mcp_cache_continuation.py": [
+      "app"
+    ],
+    "tests/test_mcp_client.py": [
+      "app"
+    ],
+    "tests/test_mcp_compaction.py": [
+      "app"
+    ],
+    "tests/test_mcp_host.py": [
+      "app"
+    ],
+    "tests/test_mcp_host_http.py": [
+      "app"
+    ],
+    "tests/test_mcp_runtime.py": [
+      "app"
+    ],
+    "tests/test_memory_defaults.py": [
+      "app"
+    ],
+    "tests/test_memory_pressure.py": [
+      "app"
+    ],
+    "tests/test_model_presets.py": [
+      "app"
+    ],
+    "tests/test_model_sources.py": [
+      "app"
+    ],
+    "tests/test_mtp_device.py": [
+      "app"
+    ],
+    "tests/test_native_projection.py": [
+      "app"
+    ],
+    "tests/test_native_text_lifecycle.py": [
+      "app"
+    ],
+    "tests/test_placement.py": [
+      "app"
+    ],
+    "tests/test_placement_probe.py": [
+      "app"
+    ],
+    "tests/test_placement_report.py": [
+      "app"
+    ],
+    "tests/test_placement_view.py": [
+      "app"
+    ],
+    "tests/test_profile_reuse.py": [
+      "app"
+    ],
+    "tests/test_release_packaging.py": [
+      "app"
+    ],
+    "tests/test_request_options.py": [
+      "app"
+    ],
+    "tests/test_residency_terminal.py": [
+      "app"
+    ],
+    "tests/test_resource_policy.py": [
+      "app"
+    ],
+    "tests/test_response_channels.py": [
+      "app"
+    ],
+    "tests/test_runtime_catalog.py": [
+      "app"
+    ],
+    "tests/test_runtime_cli_selection.py": [
+      "app"
+    ],
+    "tests/test_runtime_identity.py": [
+      "app"
+    ],
+    "tests/test_runtime_overlay.py": [
+      "app"
+    ],
+    "tests/test_runtime_settings.py": [
+      "app"
+    ],
+    "tests/test_runtime_switch_install.py": [
+      "app"
+    ],
+    "tests/test_runtime_update.py": [
+      "app"
+    ],
+    "tests/test_sampling.py": [
+      "app"
+    ],
+    "tests/test_scheduler_cache_recovery.py": [
+      "app"
+    ],
+    "tests/test_scheduler_placement.py": [
+      "app"
+    ],
+    "tests/test_server_contract.py": [
+      "app"
+    ],
+    "tests/test_service_placement.py": [
+      "app"
+    ],
+    "tests/test_settings_reload.py": [
+      "app"
+    ],
+    "tests/test_sparse_attention.py": [
+      "app"
+    ],
+    "tests/test_startup_conflicts.py": [
+      "app"
+    ],
+    "tests/test_startup_migration.py": [
+      "app"
+    ],
+    "tests/test_state_order.py": [
+      "app"
+    ],
+    "tests/test_state_order_native.py": [
+      "app"
+    ],
+    "tests/test_stream_persistence.py": [
+      "app"
+    ],
+    "tests/test_support.py": [
+      "app"
+    ],
+    "tests/test_text_stop.py": [
+      "app"
+    ],
+    "tests/test_tool_parameter_values.py": [
+      "app"
+    ],
+    "tests/test_tool_receipt_view.py": [
+      "app"
+    ],
+    "tests/test_tool_structures.py": [
+      "app"
+    ],
+    "tests/test_tool_worker_retention.py": [
+      "app"
+    ],
+    "tests/test_vision_mtp.py": [
+      "app"
+    ],
+    "tests/test_vision_tools.py": [
+      "app"
+    ],
+    "tests/test_vlm_component_placement.py": [
+      "app"
+    ],
+    "tests/test_windows_job.py": [
+      "app"
+    ],
+    "tests/test_windows_worker_qos.py": [
+      "app"
+    ],
+    "tests/test_worker_diagnostics.py": [
+      "app"
+    ],
+    "tests/test_worker_lifetime.py": [
+      "app"
+    ],
+    "tests/test_worker_placement_setup.py": [
+      "app"
+    ],
+    "tests/test_worker_token_counts.py": [
+      "app"
+    ],
+    "tools/benchmark_stream_storage.py": [
+      "app"
+    ],
+    "tools/build_release.py": [
+      "app"
+    ],
+    "tools/prepare_runtime_pack.py": [
+      "app"
+    ],
+    "tools/release-tests.txt": [
+      "app"
+    ]
+  }
+}

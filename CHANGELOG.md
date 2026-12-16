@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.43
+
+### Added
+- Experimental K/V offload for compatible model layouts and physical Intel GPUs. The worker checks the compiled cache layout and selected device before allocating banks in RAM. The official runtime can be updated independently; an unverified build is not automatically blocked, and an incompatible load does not silently fall back to stock.
+- Per-model presets that save settings across General through Advanced. Users can delete their own presets; built-ins are protected. Changing an individual setting does not apply another preset.
+- Opt-in Model Activity in the Models tab. It shows reported block activity where available and request-level state otherwise.
+
+### Defaults and fixes
+- Qwen4 four-bit exports start with Thinking sampling and the **128K context (default)** preset. **512K context K/V Offload** is opt-in; both presets use prompt reuse and leave MTP off. Explicit saved sampling values are preserved.
+- Qwen3.8 starts at 64K context with up to 32K output, subject to remaining context, with or without experimental offload. Fresh Qwen3.8 27B INT4 registrations on the tested 24 GB Arc Pro B60 profile start with a 256-token scheduler batch unless overridden. Existing settings are preserved.
+- Chat accepts image-only messages for compatible vision models. Qwen3.8 27B INT4 passed short multimodal tests with experimental dense K/V offload on B60. That path uses U4, one sequence, and no MTP or prompt reuse. Long multimodal context was not part of that test.
+- The Models device picker remains available when offload is enabled. Settings that are incompatible with the active path are not silently rewritten. One model worker still serves requests sequentially.
+
+### Upgrade
+- Back up your settings and working runtime before upgrading. Start the new Windows ZIP with `start-server.bat`. See `docs/UPGRADING.md` before using existing data.
+- The release includes the Server ZIP, application source, native source kit, and checksums. README and tutorial screenshots stay in the repository and out of the named ZIPs.
+
 ## v0.42.1
 
 - Build 20261208.23 makes Expert offload selectable for compatible OpenVINO MoE exports regardless of publisher or model family, including text-only exports. OpenVINO still checks GPU runtime support on load.

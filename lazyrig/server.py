@@ -19,6 +19,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 from .config import load, restore_settings, normalize_origin
 from .service import Service, TERMINAL
+from .public_diagnostics import public_job
 from .storage_lock import DataDirectoryInUse
 from .runtime_update import QwenRuntimeRequired
 from . import compat
@@ -35,8 +36,8 @@ from .mcp_host import MCPHostError
 from .mcp_bundle import MAX_UPLOAD_BYTES
 
 WEB = Path(__file__).parent / "web"
-DASHBOARD_ASSETS = {"/", "/app.js", "/imports.js", "/style.css", "/ui.js", "/redesign.css", "/favicon.svg",
-                    "/help.js", "/chat.js", "/client.js", "/image-preview.js", "/mcp.js"}
+DASHBOARD_ASSETS = {"/", "/app.js", "/model-presets.js", "/imports.js", "/style.css", "/ui.js", "/redesign.css", "/favicon.svg",
+                    "/help.js", "/chat.js", "/client.js", "/image-preview.js", "/mcp.js", "/model-activity.js", "/model-activity.css"}
 DEVTOOLS_DISCOVERY_PATH = "/.well-known/appspecific/com.chrome.devtools.json"
 
 def inference_path(path):
@@ -174,6 +175,11 @@ def handler(service):
             super().log_error(fmt, *args)
 
         def log_message(self, fmt, *args):
+            if (getattr(self, "command", None) == "GET" and len(args) > 1
+                    and str(args[1]) == "200" and re.fullmatch(
+                      r"/api/models/[A-Za-z0-9_.-]+/(?:map|activity)",
+                      urlparse(getattr(self, "path", "")).path)):
+                return  # Routine live-view reads are not diagnostic logs.
             # Chrome probes localhost when DevTools opens. We do not expose a
             # workspace; this exact, expected 404 does not need a server warning.
             if (getattr(self, "command", None) == "GET" and
@@ -257,6 +263,8 @@ def handler(service):
                 return
             if code >= 400 and getattr(self, "post_body_pending", False):
                 self.close_connection = True
+            if isinstance(value, dict) and ('error' in value or '_local_cache_error' in value):
+                value = public_job(value)
             data = json.dumps(value, ensure_ascii=False, allow_nan=False).encode()
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -311,6 +319,8 @@ def handler(service):
                     self.reply(service.state(summary=dashboard or summary == ["1"],
                                              include_sessions=not dashboard, compact_imports=dashboard,
                                              include_device_memory=options.get('device_memory') == ['1']))
+                elif match := re.fullmatch(r"/api/models/([A-Za-z0-9_.-]+)/(map|activity)", path):
+                    self.reply(service.model_map(match[1], activity=match[2] == "activity"))
                 elif path == "/api/server/chat-tool-limits":
                     self.reply({"chat_tool_limits": service.chat_tool_limits()})
                 elif path == "/api/mcp":
@@ -384,7 +394,7 @@ def handler(service):
                         events = service.store.events(jid, after)
                         for event in events:
                             after = event["seq"]
-                            self.wfile.write(f"id: {after}\ndata: {json.dumps(event)}\n\n".encode())
+                            self.wfile.write(f"id: {after}\ndata: {json.dumps(public_job(event))}\n\n".encode())
                         if events:
                             self.wfile.flush()
                         job = service.job(jid)
@@ -533,7 +543,7 @@ def handler(service):
                 elif path == "/api/runtime/check":
                     if 'allow_nightly' in body and body['allow_nightly'] is None:
                         raise ValueError('allow_nightly must be a boolean')
-                    self.reply(service.runtime_updater.check(body.get('allow_nightly')), 202)
+                    self.reply(service.runtime_updater.check(body.get('allow_nightly'), offline=body.get('offline', False)), 202)
                 elif path == '/api/runtime/qwen/prepare':
                     # Early v0.42 dashboards used this endpoint to install a second runtime.
                     # Return the required main-server update to those clients without installing.
@@ -544,8 +554,11 @@ def handler(service):
                 elif path == "/api/runtime/update":
                     if 'target' in body and not isinstance(body['target'], str):
                         raise ValueError('target must be a runtime version string')
+                    if set(body) - {'check_id', 'target', 'revert', 'restore_verified'}:
+                        raise ValueError('Unknown runtime option. Refresh the dashboard and retry.')
                     receipt = service.runtime_updater.apply(body.get("check_id"), body.get("target"),
-                                                           revert=body.get("revert", False))
+                                                           revert=body.get("revert", False),
+                                                           restore_verified=body.get("restore_verified", False))
                     try:
                         self.reply(receipt, 202)
                     finally:
@@ -590,6 +603,8 @@ def handler(service):
                     self.reply(service.inspect_context(body, origin=self.base_url))
                 elif path == "/api/jobs":
                     self.reply(service.submit(body), 202)
+                elif path == "/api/model-presets":
+                    self.reply(service.model_presets(body))
                 elif path == "/api/settings":
                     self.reply(service.settings(body))
                 elif match := re.fullmatch(r"/api/jobs/([a-f0-9]{32})/cancel", path):
@@ -641,7 +656,11 @@ def main():
     from .runtime_update import RuntimeEnvironmentInUse, environment_lock, managed_environment
     # Hold a shared environment lock until all native runtime objects are gone.
     try:
+        from . import pair_update
+        pair_update.startup()
         with environment_lock() if managed_environment() else nullcontext():
+            if pair_update.PENDING.exists():
+                raise RuntimeError('Runtime recovery required. Restart with start-server.bat.')
             run_server()
     except RuntimeEnvironmentInUse:
         print("Another LazyRig instance or runtime update is using this installation. "
@@ -694,6 +713,10 @@ def run_server():
     parser.add_argument("--allow-origin", action="append", help="Frontend URL to allow through CORS; repeat for multiple frontends")
     parser.add_argument("--mode", choices=["openvino"], help="Require this backend; reject a conflicting configuration")
     args = parser.parse_args()
+    # Route by registration only. Inherited launcher flags cannot select a DLL.
+    from . import long_context_dev
+    for name in (long_context_dev.PROFILE_ENV, long_context_dev.PATH_ENV, long_context_dev.PROOF_ENV):
+        os.environ.pop(name, None)
     config = load(args.config, args.data_dir)
     if args.mode and config["mode"] != args.mode:
         parser.error(f"Configuration uses {config['mode']}; this launcher requires {args.mode}.")

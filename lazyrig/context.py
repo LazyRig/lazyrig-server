@@ -8,22 +8,34 @@ from .vision import text_content
 from .deadlines import check_deadline, current_deadline, time_budget, cancellation_requested
 
 DEFAULT_OUTPUT_TOKENS = 8192
+QWEN38_CONTEXT = 65536
+QWEN38_OUTPUT = 32768
 
 SYSTEM = "You are a helpful local assistant. Use generate_image for new images and edit_image, when available, for changes to existing images. Do not claim to see an image unless image input was supplied."
 IMAGE_TOOL = {"type": "function", "function": {"name": "generate_image",
     "description": "Generate one image from a detailed text prompt. The server controls its model and device.",
     "parameters": {"type": "object", "properties": {"prompt": {"type": "string"}}, "required": ["prompt"], "additionalProperties": False}}}
 
-def default_output_tokens(context_limit):
+def inherited_output_limit(model):
+    from .catalog import is_qwen38_export
+    if not is_qwen38_export(model):
+        return DEFAULT_OUTPUT_TOKENS
+    limit = (model.get("inspection") or {}).get("declared_context_limit")
+    return min(QWEN38_OUTPUT, limit // 2) if type(limit) is int and limit >= 2 else QWEN38_OUTPUT
+
+
+def default_output_tokens(context_limit, ceiling=DEFAULT_OUTPUT_TOKENS):
     """Leave at least half the window for input on short-context models."""
-    return min(DEFAULT_OUTPUT_TOKENS, int(context_limit) // 2)
+    return min(ceiling, int(context_limit) // 2)
 
 
 def output_token_budget(model, request):
     for key in ("max_completion_tokens", "max_tokens"):
         if key in request:
             return int(request[key])
-    return int(model.get("generation", {}).get("max_tokens", default_output_tokens(model["context_limit"])))
+    if "max_tokens" in model.get("generation", {}):
+        return int(model["generation"]["max_tokens"])
+    return default_output_tokens(model["context_limit"], inherited_output_limit(model))
 
 
 def model_messages(messages):

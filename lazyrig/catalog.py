@@ -1,6 +1,8 @@
 """Inspect existing exports and browse directories on the server machine."""
 import json
 import os
+import re
+from functools import lru_cache
 from pathlib import Path
 
 def _openvino_weight_bits(path):
@@ -73,7 +75,13 @@ def inspect_export(directory):
     elif not isinstance(text_config, dict):
         raise ValueError("text_config in config.json must be a JSON object")
     qwen4 = task == "text-generation" and _qwen4_config(cfg)
-    weight_bits = _openvino_weight_bits(path) if qwen4 else None
+    qwen38 = task == "text-generation" and _qwen38_config(cfg, path)
+    weight_bits = _openvino_weight_bits(path) if qwen4 or qwen38 else None
+    # Consider a bounded prefill default only for the measured decoder geometry.
+    # This hint has no effect on eligibility for experimental placement.
+    qwen38_27b = (qwen38 and pipeline == "vlm" and weight_bits == 4
+                  and text_config.get("num_hidden_layers") == 64 and text_config.get("hidden_size") == 5120
+                  and text_config.get("num_key_value_heads") == 4 and text_config.get("head_dim") == 256)
     limit = text_config.get("max_position_embeddings", cfg.get("max_position_embeddings", 32768))
     total = sum(p.stat().st_size for p in path.rglob("*") if p.is_file())
     runtime_profile = "qwen-image-21" if "qwenimage21" in str(architecture).lower().replace("_", "") else "default"
@@ -87,7 +95,9 @@ def inspect_export(directory):
             'image_editing': edit,
             "size_bytes": total, "ir_components": len(irs), "declared_context_limit": limit,
             **({"is_qwen4": True} if qwen4 else {}),
-            **({"weight_bits": weight_bits} if weight_bits else {}),
+            **({"is_qwen38": qwen38} if task == "text-generation" else {}),
+            **({"qwen38_27b_int4": True} if qwen38_27b else {}),
+            **({"weight_bits": weight_bits} if qwen4 and weight_bits else {}),
             "validation": "Export structure checked; loading validates runtime compatibility"}
 
 def _qwen4_config(cfg):
@@ -95,6 +105,54 @@ def _qwen4_config(cfg):
     types = (cfg.get('model_type'), (text or {}).get('model_type') if isinstance(text, dict) else None) if isinstance(cfg, dict) else ()
     return any(isinstance(kind, str) and kind.lower() in
                {'qwen4', 'qwen4_exp', 'qwen4_moe', 'qwen4_text', 'qwen4_moe_text'} for kind in types)
+
+
+# Distinguish Qwen3.8 exports from Qwen3-8B. Never infer defaults from a
+# user-editable display name or registry alias. This hint confers no K/V access.
+_QWEN38 = re.compile(r"^qwen3[._]8(?:$|[-_. ]|(?:moe|vl|text|for|model))", re.I)
+
+
+def _qwen38_config(cfg, directory):
+    if not isinstance(cfg, dict) or _qwen4_config(cfg):
+        return False
+    kinds = []
+    for section in (cfg, cfg.get("text_config")):
+        if not isinstance(section, dict):
+            continue
+        kinds.append(section.get("model_type"))
+        architectures = section.get("architectures")
+        if isinstance(architectures, list):
+            kinds.extend(architectures)
+    if any(isinstance(k, str) and _QWEN38.match(k) for k in kinds):
+        return True
+    # Older converters sometimes retain only a generic Qwen decoder type.
+    # Match the original export identifier or final directory, never its parents.
+    if any(isinstance(k, str) and k and not k.lower().startswith("qwen3") for k in kinds):
+        return False
+    return any(isinstance(n, str) and _QWEN38.match(re.split(r"[\\/]", n)[-1])
+               for n in (cfg.get("_name_or_path"), Path(directory).name))
+
+
+@lru_cache(maxsize=64)
+def _legacy_qwen38(config, stamp):
+    return _qwen38_config(json.loads(config.read_text(encoding="utf-8-sig")), config.parent)
+
+
+def is_qwen38_export(model):
+    if model.get("task") != "text-generation":
+        return False
+    info = model.get("inspection") or {}
+    if "is_qwen38" in info:
+        return info["is_qwen38"] is True
+    if info.get("is_qwen4") or not model.get("path"):
+        return False
+    # Legacy registrations do not need to be resaved to inherit a budget.
+    try:
+        config = Path(model["path"]) / "config.json"
+        st = config.stat()
+        return st.st_size <= 1048576 and _legacy_qwen38(config, (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns))
+    except (OSError, UnicodeError, ValueError):
+        return False
 
 
 def is_qwen4_export(model):

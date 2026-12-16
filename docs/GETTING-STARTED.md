@@ -2,7 +2,7 @@
 
 **From a fresh download to your first local conversation.**
 
-Complete steps **1–3** to start chatting. Then try vision, image editing or an external tool. The original chat and cabin examples were captured in v0.41. The instructions below follow the v0.42 dashboard.
+Complete steps **1–3** to start chatting. Then try vision, image editing or an external tool. The instructions below follow the v0.43 dashboard.
 
 The examples use **Qwen3.8-27B-int4-ov** for chat and vision and **Qwen-Image-2.1**
 for image generation. Choose compatible exports that fit your device. Install the device driver and download the model weights separately.
@@ -17,7 +17,7 @@ for image generation. Choose compatible exports that fit your device. Install th
 
 ### Windows
 
-1. Use the supplied **`LazyRig_Server_v0.42.zip`** package. Published builds are
+1. Use the supplied **`LazyRig_Server_v0.43.zip`** package. Published builds are
    available in [release assets](https://github.com/lazyrig/lazyrig-server/releases).
    Choose this named application download.
 2. Use **Extract All**, then open the extracted **`lazyrig-server`** folder.
@@ -71,7 +71,7 @@ a better first choice if your available memory is limited.
 
 ![Registering the chat and vision export after inspecting its folder](images/tutorial/02-add-chat-model.png)
 
-The screenshot shows an example alias. Choose a folder that the Windows
+Choose a folder that the Windows
 account running LazyRig can read. **Browse** shows folders on the
 server computer. Folder inspection checks the export's structure; loading checks
 runtime compatibility.
@@ -152,12 +152,14 @@ open. Scroll up to read older messages and return to the bottom to follow new on
 If your model streams reasoning, expand **Reasoning** to follow it live. Scroll
 up inside the panel to read an earlier line, then return to its bottom to follow again.
 
+You can keep several setups for a model. Open **Models → Settings → General** and use **Save preset…**. Select a preset to review its values, then **Save model settings** to use them. See [Model presets](MODEL-SETTINGS.md#model-presets).
+
 ## 4. Ask about an image
 
 Use a **vision-capable model** under **Chat & vision**:
 
 1. Start a new conversation, then use the **+** in the message box to attach an image.
-2. Write your question and send it. For example:
+2. Send the image on its own, or add a question before pressing **Send** or **Enter**. For example:
 
 > Describe this image in three short bullet points.
 
@@ -201,8 +203,7 @@ model. When they share a device, LazyRig may unload one to make room for the oth
 
 The conversation shows loading or generation progress. After the image is saved,
 the chat model can load again and continue its answer. This can take time when
-models share a GPU. The progress capture shows an intermediate step, not a
-completed job. Memory and retention behavior is explained in
+models share a GPU. Memory and retention behavior is explained in
 [Model settings](MODEL-SETTINGS.md#image-memory-retention).
 
 </details>
@@ -232,24 +233,16 @@ or attach the pictures you want to use. Keep the image tool enabled and ask, for
 
 > Change it to nighttime.
 
+![The original cabin scene and a request to change it to nighttime, with editing in progress](images/tutorial/11-image-edit-progress.png)
+
 A compatible chat model can call the edit tool and continue with the result.
 Alternatively, choose the **Edit image** task directly, select the image model,
 attach your pictures and describe the change. The result's **Edit image** button
 starts a direct edit with that result as Picture 1. You can add more references.
 
-For a single-picture example, the cabin conversation above continues with a nighttime edit.
-
-<details>
-<summary>See the edit request and progress</summary>
-
-![The original cabin scene and a request to change it to nighttime, with editing in progress](images/tutorial/11-image-edit-progress.png)
-
-</details>
-
 ![The nighttime cabin edit and the VLM's completed follow-up](images/tutorial/12-image-edit-result.png)
 
-The final screenshot shows the nighttime edit and the chat model's follow-up.
-The conversation panel is collapsed to give the image more room.
+When the edit finishes, compare the result with the original. Keep a copy of the source if you want to try another edit.
 
 ### Set the default image tool
 
@@ -271,7 +264,7 @@ In Chat & vision, attach the base image and hoodie reference. Ask the chat model
 
 ![In Chat & vision, attach the base image and hoodie reference. Ask the chat model what to replace and what to keep.](images/tutorial/v042-04-klein-hoodie-edit-request.png)
 
-The edited image returns in the same conversation. This run used Klein 4B on Iris Xe.
+The edited image returns in the same conversation.
 
 ![The edited image returns in the same conversation. This run used Klein 4B on Iris Xe.](images/tutorial/v042-05-klein-hoodie-edit-result.png)
 
@@ -279,7 +272,7 @@ For an ordered multi-reference edit, give each image a role. This example uses a
 
 ![For an ordered multi-reference edit, give each image a role. This example uses a base room, sofa, table, and lamp.](images/tutorial/v042-06-qwen-photoreal-edit-request.png)
 
-The furnished room returns in Chat. This run used Qwen Image 2.1 Turbo on an Arc Pro B60.
+Ask the model to place the sofa against the back wall, center the table in front of it and put the lamp beside the sofa. Check that the windows and floor still match the original room.
 
 ![The furnished room returns in Chat. This run used Qwen Image 2.1 Turbo on an Arc Pro B60.](images/tutorial/v042-07-qwen-photoreal-edit-result.png)
 
@@ -332,7 +325,7 @@ Open **API & server** for the endpoint and copyable request examples.
 | Client setting | Default local value |
 | --- | --- |
 | OpenAI-compatible base URL | `http://127.0.0.1:8765/v1` |
-| Model name | Your **API model alias**, such as `Qwen3.8-27B-int4-ov` in these screenshots |
+| Model name | Your **API model alias**, such as `Qwen3.8-27B-int4-ov` |
 | API key | The matching server key, if authentication is enabled |
 
 Some clients require a nonempty key field even without authentication. The API

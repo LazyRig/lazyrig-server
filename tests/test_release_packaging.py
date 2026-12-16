@@ -16,7 +16,7 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
-from tools.build_release import ROOT, build, build_source_archive, release_files, repository_files
+from tools.build_release import PINNED_ASSETS, ROOT, build, build_source_archive, release_files, repository_files
 from lazyrig import __version__
 
 
@@ -81,10 +81,11 @@ class PromptPackagingTests(unittest.TestCase):
     def test_private_handoff_cannot_enter_public_source_archive(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            public = {'README.md', 'CONTRIBUTING.md', 'tests/test_example.py',
+            public = {'README.md', 'CONTRIBUTING.md', 'tests/test_vision_mtp.py',
                       'tools/build_release.py', '.github/workflows/tests.yml'}
             private = {'CREATOR-START-HERE.md', 'maintainer/PUBLISHING.md',
-                       'maintainer/PRIVATE-NOTES.md', 'maintainer/publication/DRAFT.md'}
+                       'maintainer/PRIVATE-NOTES.md', 'maintainer/publication/DRAFT.md',
+                       'tests/test_example.py', 'tests/browser_local.py', '.github/workflows/private.yml'}
             for name in public | private:
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -143,14 +144,15 @@ class SplitArchiveTests(unittest.TestCase):
             'requirements-mcp.txt', 'requirements-dashboard.txt', 'lazyrig/export_activity.py',
         }
         self.assertFalse(needed - files.keys())
-        referenced_images = set()
-        for doc in ('README.md', 'docs/GETTING-STARTED.md'):
-            for target in re.findall(r'!\[[^\]]*\]\(([^)]+)\)', files[doc].decode()):
-                referenced_images.add(posixpath.normpath(posixpath.join(posixpath.dirname(doc), target)))
-        self.assertTrue(referenced_images, 'The public guide must include its screenshots')
-        self.assertFalse(referenced_images - files.keys(), 'A public screenshot is missing from the ZIP')
-        for name in referenced_images:
-            self.assertTrue(files[name].startswith(b'\x89PNG\r\n\x1a\n'), name)
+        for role, archive in self.archives.items():
+            self.assertFalse(any(n.startswith('docs/images/') for n in archive), role)
+            for name, payload in archive.items():
+                if name.endswith('.md') and (name.startswith('docs/') or '/' not in name):
+                    self.assertNotIn('images/tutorial/', payload.decode(), name)
+                    self.assertNotRegex(payload.decode(), r'!\[[^\]]*\]\([^)]+\)|(?i:<img)\b', name)
+            for guide in ('README.md', 'docs/DISTRIBUTION.md', 'THIRD_PARTY_NOTICES.md'):
+                self.assertIn(b'LazyRig_Native_Source_v0.43.zip', archive[guide], guide)
+            self.assertIn(b'4bc1e38604c050eef1d62a3a6f83ee15f784ea7d526fd125067bb75bb351be6c', archive['docs/DISTRIBUTION.md'])
         self.assertFalse(any(name.startswith(('maintainer/', 'tests/', '.github/')) for name in files))
         for name in ('CONTRIBUTING.md', 'CREATOR-START-HERE.md', 'requirements-dev.txt',
                      'tools/build_release.py', 'docs/VALIDATION.md', 'docs/PUBLISHING.md'):
@@ -221,6 +223,88 @@ class SplitArchiveTests(unittest.TestCase):
                     build(output)
             self.assertEqual(previous.read_bytes(), original)
             self.assertEqual(list(output.iterdir()), [previous])
+
+    def test_native_inputs_and_user_guides_are_exact_and_complete(self):
+        files = self.archives['user']
+        for name, digest in PINNED_ASSETS.items():
+            self.assertEqual(hashlib.sha256(files[name]).hexdigest(), digest, name)
+        self.assertEqual({n for n in files if n.endswith('.dll')}, {n for n in PINNED_ASSETS if n.endswith('.dll')})
+        for name, payload in files.items():
+            if name in PINNED_ASSETS:
+                continue
+            if name.endswith(('.bat', '.ps1')):
+                self.assertNotIn(b'\n', payload.replace(b'\r\n', b''), name)
+                self.assertEqual(payload.count(b'\r'), payload.count(b'\n'), name)
+            if name.endswith(('.sh', '.py', '.js', '.css', '.md', '.html')):
+                self.assertNotIn(b'\r', payload, name)
+            if name.endswith('.md'):
+                for link in re.findall(r'\[[^\]\n]*\]\(([^)]+)\)', payload.decode()):
+                    dest = link.split('#')[0]
+                    if dest and not dest.startswith(('http:', 'https:', 'mailto:')):
+                        self.assertIn(posixpath.normpath(posixpath.join(posixpath.dirname(name), dest)), files)
+        self.assertIn(b'K/V offload (Experimental)', files['docs/KV-OFFLOAD.md'])
+        self.assertIn(b'K/V offload (Experimental)', files['lazyrig/web/app.js'])
+
+    def test_all_members_and_upstream_texts_have_distribution_records(self):
+        from lazyrig import __build__
+        for kind, files in self.archives.items():
+            groups = json.loads(files['licenses/COMPONENTS.json'])
+            source = json.loads(files['licenses/NATIVE-SOURCES.json'])
+            self.assertEqual(groups['build'], __build__)
+            self.assertEqual(groups['native_build'], '20261215.1')
+            self.assertEqual(source['app_build'], groups['native_build'])
+            self.assertFalse(groups['shared'].keys() & groups['source_only'].keys())
+            names = set(groups['shared'])
+            if kind == 'creator':
+                names.update(groups['source_only'])
+            self.assertEqual(set(files), names)
+            self.assertEqual(set(source['modules']), {n for n in files if n.endswith('.dll')})
+            self.assertIn(b'TernOCL', files['licenses/native/TernOCL/NOTICE'])
+            self.assertIn(b'SPDX-License-Identifier: (BSD-3-Clause OR GPL-2.0-only)',
+                          files['diagnostics/native-source/itt-reference/ittnotify.h'])
+            self.assertIn(b'Redistribution and use', files['diagnostics/native-source/itt-reference/LICENSE'])
+            for record in source['dependencies']['official_wheels'].values():
+                for name, digest in record['notices'].items():
+                    self.assertEqual(hashlib.sha256(files['licenses/vendors/' + name]).hexdigest(), digest)
+            for name in source['modules']:
+                if name.startswith('runtime-packs/'):
+                    self.assertIn('Modified by LazyRig'.encode('utf-16le'), files[name])
+                    self.assertIn(name.encode(), files['NOTICE'])
+                    for root in ('c:' + '/users/', 'c:' + chr(92) + 'users' + chr(92)):
+                        for encoding in ('ascii', 'utf-16le'):
+                            self.assertNotIn(root.encode(encoding), files[name].lower(), name)
+
+    def test_distribution_guard_rejects_unreviewed_inputs_and_removals(self):
+        from tools.build_release import _check_distribution
+        valid = dict(self.archives['user'])
+        del valid['MANIFEST.sha256.json']
+        _check_distribution(valid, False)
+        for path in ['licenses/native/TernOCL/NOTICE', 'lazyrig/worker.py', 'logs/unreviewed.txt']:
+            other = dict(valid)
+            if path in other:
+                del other[path]
+            else:
+                other[path] = b'extra'
+            with self.assertRaisesRegex(ValueError, 'distribution inventory'):
+                _check_distribution(other, False)
+        for path, message in [('licenses/NATIVE-SOURCES.json', 'provenance'),
+                              ('runtime-packs/seed/openvino_genai.dll', 'source record')]:
+            with self.assertRaisesRegex(ValueError, message):
+                _check_distribution({**valid, path: b'changed'}, False)
+
+    def test_changed_pack_fails_closed_and_stray_native_files_stay_out(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / 'source'
+            for path in release_files():
+                target = root / path.relative_to(ROOT)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(path, target)
+            extra = root / 'runtime-packs/seed/unapproved.dll'
+            extra.write_bytes(b'fixture')
+            self.assertNotIn(extra, release_files(root))
+            (root / 'runtime-packs/seed/manifest.json').write_bytes(b'{}')
+            with self.assertRaisesRegex(ValueError, 'reviewed build'):
+                build(Path(directory) / 'output', root=root)
 
     def test_missing_installer_dependency_blocks_release_build(self):
         root = self.output / 'incomplete-source'

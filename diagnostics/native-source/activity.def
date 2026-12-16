@@ -1,0 +1,8 @@
+EXPORTS
+    __itt_api_version=lr_api__itt_api_version
+    __itt_domain_createA=lr_api__itt_domain_createA
+    __itt_domain_createW=lr_api__itt_domain_createW
+    __itt_string_handle_createA=lr_api__itt_string_handle_createA
+    __itt_string_handle_createW=lr_api__itt_string_handle_createW
+    __itt_task_begin=lr_api__itt_task_begin
+    __itt_task_end=lr_api__itt_task_end

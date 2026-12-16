@@ -1,8 +1,8 @@
-# LazyRig Server
+# LazyRig Server v0.43
 
 **Local chat, vision and image generation in one browser workspace.**
 
-**v0.42.1** · Built on OpenVINO™ GenAI · [Apache 2.0](LICENSE)
+Built on OpenVINO™ GenAI · [Apache 2.0](LICENSE)
 
 LazyRig runs compatible AI models on your computer. Chat with a language model,
 ask questions about pictures, generate and edit images, or connect another
@@ -11,19 +11,26 @@ choose their devices from the same interface.
 
 [Download LazyRig Server](https://github.com/LazyRig/lazyrig-server/releases) · [Getting started](docs/GETTING-STARTED.md) · [Connect a client](docs/CONNECTING.md)
 
-**Already have LazyRig?** Stop LazyRig, copy the contents of the new ZIP’s `lazyrig-server` folder into your existing LazyRig folder, choose **Replace** for matching files, then start as usual. [Upgrade and rollback](docs/UPGRADING.md) · [Changelog](CHANGELOG.md#v0421)
+**Already have LazyRig?** [Back up your settings and upgrade](docs/UPGRADING.md) before starting the new version.
 
 **Qwen4:** [Runtime, compatible exports, and recommended B60 settings](docs/QWEN4.md).
 
 ## What you can do
 
 - **Chat and use vision.** Choose a local language model, ask a question or attach a picture for a vision model to inspect.
-- **Generate and edit images.** Use one or more reference images in a single edit with a compatible model. Work directly with an image model, or let Chat call it and continue the conversation with the result.
+- **Generate and edit images.** Choose an image model directly, or let a compatible chat model call it and continue the conversation with the result.
 - **Manage models.** Import a supported checkpoint from Hugging Face or register a local OpenVINO export. Choose the device, set the context limit and control how long each model stays loaded.
-- **Use external tools in Chat.** Connect a compatible MCP server so a tool-capable model can work with other apps. [Set up MCP tools](docs/MCP.md#set-up-and-connect)
 - **Serve other applications.** Connect clients to the chat and image endpoints using the registered model alias. [Supported endpoints](docs/API.md)
 
-### New in v0.42
+### New in v0.43
+
+- **Send a picture on its own.** Choose a vision model, attach a supported image and click **Send** or press **Enter**. A question is optional.
+- **[Save model presets](docs/MODEL-SETTINGS.md#model-presets).** Keep named settings for each registered model and recall them in another browser. Check the hardware choice before applying one.
+- **Model activity.** Follow the active request in Models. With compatible runtime reporting you can also see which blocks recently received work.
+- **[K/V offload (Experimental)](docs/KV-OFFLOAD.md).** Move selected groups of attention keys and values to system RAM on eligible Intel GPUs. The default uses standard OpenVINO. Choose it per model. The checkbox keeps your current context and sampling choices.
+- **[Update the runtime](docs/RUNTIME-UPDATES.md)** independently. On the next experimental load, LazyRig checks the installed build and reports whether it supports the requested combination.
+
+### Other features
 
 - **External tools in Chat.** Connect a compatible Model Context Protocol (MCP) server and select it for a conversation. A tool-calling model can use the tools the server offers and incorporate their results in its reply. By default, you review the tool name and arguments before a call runs. [Connect an MCP server](docs/MCP.md#set-up-and-connect)
 - **Multi-image edits.** Qwen-Image-2.1 and Turbo accept up to ten ordered reference images in Chat and through `/v1/images/edits` on a compatible runtime. Refer to **Picture 1**, **Picture 2** and so on to specify what to keep or change from each. [Edit with ordered references](docs/GETTING-STARTED.md#edit-with-ordered-references)
@@ -36,7 +43,7 @@ choose their devices from the same interface.
 
 ## Start on Windows
 
-1. In [GitHub Releases](https://github.com/LazyRig/lazyrig-server/releases), open **LazyRig Server v0.42** and download **`LazyRig_Server_v0.42.zip`** under **Assets**.
+1. Use the **LazyRig_Server_v0.43.zip** application package. Verify the SHA-256 against the release receipt.
 2. **Extract the whole ZIP** into a writable folder, then open `lazyrig-server`.
 3. Double-click **`start-server.bat`**. The first run prepares Python and installs
    dependencies; leave the console open.
@@ -45,7 +52,7 @@ choose their devices from the same interface.
    inspect it and register it. Then open **Chat**, choose the model and send a message.
 
 In **Imports**, paste a model URL or browse to a downloaded checkpoint to convert it
-locally. INT4 exports have an optional weight ratio under **Revision and conversion options**. Follow the [illustrated guide](docs/GETTING-STARTED.md)
+locally. INT4 exports have an optional weight ratio under **Revision and conversion options**. Follow the [step-by-step guide](docs/GETTING-STARTED.md)
 for both routes and your first text, vision and image requests.
 
 Initial setup and model downloads need internet. Model weights and GPU drivers
@@ -69,7 +76,7 @@ or AMD GPU backend. See [device and memory settings](docs/MODEL-SETTINGS.md).
 
 ### Swap an outfit with two images
 
-In LazyRig Chat, the portrait is the base image and the second picture supplies the pullover hoodie. The optional multi-reference preview can run with a compatible distilled FLUX.2 [klein] 4B export on Intel Iris Xe, as shown here.
+In LazyRig Chat, attach a portrait first and a picture of the clothing second. Ask to change the outfit while keeping the face and background. For the optional multi-reference preview, choose a compatible distilled FLUX.2 [klein] export.
 
 ![LazyRig Chat showing the hoodie edit request and both reference images](docs/images/tutorial/v042-04-klein-hoodie-edit-request.png)
 
@@ -77,7 +84,7 @@ In LazyRig Chat, the portrait is the base image and the second picture supplies 
 
 ### Furnish a room from four pictures
 
-The base room, sofa, coffee table and floor lamp were supplied as four ordered images to Qwen Image 2.1 Turbo on an Intel Arc Pro B60. For a longer example, see [Furnish a room with Qwen](docs/GETTING-STARTED.md#furnish-a-room-with-qwen).
+Attach pictures of the room, sofa, coffee table and floor lamp in that order. Tell the model where to place each item. For a longer example, see [Furnish a room with Qwen](docs/GETTING-STARTED.md#furnish-a-room-with-qwen).
 
 ![LazyRig dashboard showing the completed four-image Qwen Image 2.1 Turbo room edit on Arc Pro B60](docs/images/tutorial/v042-qwen-b60-room-dashboard.png)
 
@@ -94,7 +101,7 @@ connection setup, bundle imports and permissions.
 
 ![Blender MCP returning a cottage viewport screenshot inside LazyRig Chat](docs/images/tutorial/v042-03-blender-view-check-result.png)
 
-[See the Blender request and result](docs/MCP.md#blender-example-request-and-result).
+[Try a Blender request](docs/MCP.md#blender-example-request-and-result).
 
 ## Connect another application
 
@@ -133,16 +140,18 @@ model/export, runtime and driver versions, and the steps that reproduce it.
 
 ## Data and upgrades
 
-Copying the release over your existing installation keeps the local environment,
-models, server settings and generated files. Use the same browser profile and
-dashboard address to see your existing conversations. See [backup and rollback](docs/UPGRADING.md#backup-and-rollback).
+Keep your working installation and its matching data together until the new version is validated. See [application rollback](docs/UPGRADING.md#rollback) and [runtime recovery](docs/RUNTIME-UPDATES.md#offline-recovery).
 
 ## License and acknowledgements
 
 Copyright 2026 LazyRig contributors. LazyRig's original code and documentation
 are [Apache-2.0](LICENSE).
 Models are not bundled and retain their own licenses; see
-[model licenses](docs/MODEL-LICENSES.md) and [third-party notices](THIRD_PARTY_NOTICES.md).
+[model licenses](docs/MODEL-LICENSES.md) and [third-party notices](THIRD_PARTY_NOTICES.md). See the
+[distribution and source notes](docs/DISTRIBUTION.md) for the included
+Windows components and their exact license texts. Maintainers can reconstruct
+both modified native libraries from the pinned upstream inputs and the
+separate `LazyRig_Native_Source_v0.43.zip` kit.
 
 LazyRig is an independent project and is not affiliated with or endorsed by Intel.
 OpenVINO is a trademark of Intel Corporation or its subsidiaries.

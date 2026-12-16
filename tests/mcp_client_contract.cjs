@@ -317,8 +317,28 @@ async function checkAliasRecovery({screenshotAvailable,earlierRepair=false}){
  assert.doesNotMatch(divider({task:'chat'},new Set()),/Context compacted/);
  const historySource=chatSource.slice(chatSource.indexOf('  function requestHistory('),chatSource.indexOf('  async function send('));
  const settings={system_prompt:'',image_model:'',thinking:'',max_tokens:'',temperature:'',top_p:'',top_k:'',min_p:'',presence_penalty:'',repetition_penalty:'',seed:''};
- const history=vm.runInNewContext(historySource+';requestBody',{chatSettings:()=>settings,selectedModelInfo:()=>({pipeline:'llm'})});
- const visionHistory=vm.runInNewContext(historySource+';requestBody',{chatSettings:()=>settings,selectedModelInfo:()=>({pipeline:'vlm'})});
+ const historyState={models:[{id:'qwen',long_context:{enabled:false}}]};
+ const history=vm.runInNewContext(historySource+';requestBody',{InferenceClient:window.InferenceClient,state:historyState,chatSettings:()=>settings,selectedModelInfo:()=>({pipeline:'llm'})});
+ const visionHistory=vm.runInNewContext(historySource+';requestBody',{InferenceClient:window.InferenceClient,state:historyState,chatSettings:()=>settings,selectedModelInfo:()=>({pipeline:'vlm'})});
+ const imageTurn={role:'user',task:'chat',content:'',attachments:[{url:'data:image/png;base64,ZmFrZQ=='}]};
+ const savedImage={task:'chat',model:'qwen',messages:[imageTurn,{role:'assistant',task:'chat',content:'',status:'interrupted',compactionCheckpoints:[checkpoint]}]};
+ const withImage=visionHistory(savedImage,imageTurn);
+ assert.deepEqual(JSON.parse(JSON.stringify(withImage.messages[0].content)),[{type:'image_url',image_url:{url:imageTurn.attachments[0].url}}]);
+ assert.deepEqual([...withImage.context_checkpoint_ids],[checkpoint.id]);
+ historyState.models[0].long_context.enabled=true;
+ const coldBody=visionHistory(savedImage,imageTurn);
+ assert.equal(coldBody.auto_compact,false);
+ assert.equal(coldBody.context_checkpoint_ids,undefined);
+ historyState.models[0].long_context.enabled=false;
+ // A rejected upload cannot poison the next request. A valid image attached
+ // to a failed inference, or a failure on an older source, must remain.
+ const rejectedUpload={role:'assistant',task:'chat',status:'failed',error:'Image 1 in message 1: Unsupported image format: BMP.'};
+ const retryAfterRejection={task:'chat',model:'qwen',messages:[imageTurn,rejectedUpload,{role:'user',task:'chat',content:'replacement'}]};
+ assert.equal(visionHistory(retryAfterRejection).messages.length,1);
+ rejectedUpload.workflow={step:{accepted:true}};
+ assert.equal(visionHistory(retryAfterRejection).messages.length,3);
+ rejectedUpload.workflow={step:{accepted:false,body:{messages:[{role:'user',content:'other'},{role:'user',content:[{type:'image_url',image_url:{url:imageTurn.attachments[0].url}}]}]}}};
+ assert.equal(visionHistory(retryAfterRejection).messages.length,3);
  // Simulate reopening an existing chat from its saved JSON.
  for(const status of ['failed','cancelled','interrupted']){
    const saved=JSON.parse(JSON.stringify({task:'chat',model:'qwen',messages:[

@@ -43,6 +43,22 @@ function Get-RuntimeInfo {
     }
 }
 
+function Get-ArchiveSha256 {
+    param([string]$LiteralPath)
+    # Stream hashing works on PS 5.1 and PS 7 even when Get-FileHash cannot
+    # autoload. Verification still happens before extracting the archive.
+    $Stream = $null
+    $Hasher = $null
+    try {
+        $Stream = [IO.File]::Open($LiteralPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+        $Hasher = [Security.Cryptography.SHA256]::Create()
+        return [BitConverter]::ToString($Hasher.ComputeHash($Stream)).Replace('-', '').ToLowerInvariant()
+    } finally {
+        if ($null -ne $Hasher) { $Hasher.Dispose() }
+        if ($null -ne $Stream) { $Stream.Dispose() }
+    }
+}
+
 function Install-LocalUv {
     if (Test-Path -LiteralPath $UvExe -PathType Leaf) { return }
     $Stage = Join-Path $RuntimeRoot ('download-' + [guid]::NewGuid().ToString('N'))
@@ -53,7 +69,7 @@ function Install-LocalUv {
         $Archive = Join-Path $Stage 'uv.zip'
         $Url = "https://github.com/astral-sh/uv/releases/download/$UvVersion/uv-x86_64-pc-windows-msvc.zip"
         Invoke-WebRequest -Uri $Url -OutFile $Archive -UseBasicParsing
-        $ActualHash = (Get-FileHash -LiteralPath $Archive -Algorithm SHA256).Hash.ToLowerInvariant()
+        $ActualHash = Get-ArchiveSha256 -LiteralPath $Archive
         if ($ActualHash -ne $UvArchiveSha256) { throw 'Downloaded uv archive failed SHA-256 verification. Run setup again.' }
         Expand-Archive -LiteralPath $Archive -DestinationPath (Join-Path $Stage 'unpacked') -Force
         $UvCandidates = @(Get-ChildItem -LiteralPath (Join-Path $Stage 'unpacked') -Filter 'uv.exe' -File -Recurse)
@@ -99,6 +115,12 @@ try {
     $env:UV_PYTHON_INSTALL_REGISTRY = '0'
     $env:UV_PYTHON_INSTALL_BIN = '0'
     $env:UV_LINK_MODE = 'copy'
+    if (Test-Path -LiteralPath (Join-Path $RuntimeRoot 'paired\pending.json')) {
+        throw 'A runtime update was interrupted. Run update-runtime.bat --recover before setup.'
+    }
+    if (Test-Path -LiteralPath (Join-Path $RuntimeRoot 'paired\state.json')) {
+        throw 'This installation retains runtime recovery files. Use Update runtime or Revert. Install to a new folder for a fresh setup.'
+    }
     Install-LocalUv
 
     $ExistingInfo = Get-RuntimeInfo $VenvPython
@@ -135,6 +157,13 @@ try {
     Invoke-Checked $VenvPython @('-m', 'lazyrig.mcp_runtime', '--check') 'MCP client verification'
     Write-Host 'Checking OpenVINO and detected devices...'
     Invoke-Checked $VenvPython @('-m', 'lazyrig.probe') 'OpenVINO device check'
+    # Keep the official installer authoritative. An optional compatibility check failure must never break stock.
+    if (-not $Reuse -and -not ($env:UV_INDEX -or $env:UV_EXTRA_INDEX_URL -or $env:UV_FIND_LINKS -or $env:UV_OVERRIDE -or $env:UV_OVERRIDE_FILE -or $env:UV_INDEX_URL -or $env:UV_NO_INDEX)) {
+        try {
+            & $VenvPython -B -m lazyrig.stock_inventory
+            if ($LASTEXITCODE -ne 0) { Write-Warning 'K/V offload (Experimental) could not verify this runtime. Stock setup is complete.' }
+        } catch { Write-Warning 'K/V offload (Experimental) verification was skipped. Stock setup is complete.' }
+    }
     Write-Host ''
     Write-Host 'Setup complete. Run start-server.bat and open http://127.0.0.1:8765'
     Write-Host "Setup log: $LogFile"

@@ -94,6 +94,15 @@ def scenario(browser, width, height, output):
         root = Path(directory)
         scene = root / 'scene.json'
         service = BrowserService(fixture_config(root))
+        # Permit a cold interpreter to import the real MCP SDK before timing
+        # tool calls. The saved one-second setting must survive this fixture.
+        connect = service.mcp._connection
+
+        async def bootstrap(server_id, connection):
+            assert connection['timeout'] == 1
+            return await connect(server_id, dict(connection, timeout=10))
+
+        service.mcp._connection = bootstrap
         http = ThreadingHTTPServer(('127.0.0.1', 0), handler(service))
         thread = threading.Thread(target=http.serve_forever, daemon=True)
         thread.start()
@@ -137,6 +146,11 @@ def scenario(browser, width, height, output):
             expect(page.locator('[data-mcp-action="connect"]')).to_be_visible()
             page.locator('[data-mcp-action="connect"]').click()
             expect(page.locator('#mcp-server-list')).to_contain_text('6 tools', timeout=30000)
+            with service.mcp._lock:
+                (server_id,) = service.mcp._live
+                saved = service.mcp._configs[server_id]['timeout']
+                assert saved == 1
+                service.mcp._live[server_id]['config']['timeout'] = saved
             page.locator('#mcp-done').click()
             page.locator('nav [data-view="chat"]').click()
             page.locator('#chat-mcp-open').click()

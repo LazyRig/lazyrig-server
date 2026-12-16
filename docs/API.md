@@ -1,6 +1,6 @@
 # LazyRig API
 
-v0.42 includes an **MCP client for external tools in Chat**. Configure external tool
+v0.43 includes an **MCP client for external tools in Chat**. Configure external tool
 servers and select them for a conversation using [MCP connections](MCP.md).
 MCP administration and tool execution require the owner credential when
 authentication is enabled; the inference-only key cannot use `/api/mcp/*`.
@@ -501,6 +501,8 @@ Saving `/api/settings` reloads an already loaded model when pipeline constructio
 | GET | `/v1/models` | Enabled aliases with `task`, `pipeline`, `device`, `context_length`, modalities and capabilities |
 | POST | `/api/models/inspect` | `{ "path": "C:/models/export" }` → structural inspection |
 | POST | `/api/models` | Register as below; HTTP 201 |
+| GET | `/api/models/ALIAS/map` | Return the model layout when available |
+| GET | `/api/models/ALIAS/activity` | Read activity for the loaded model. Coverage depends on the runtime and available observer. |
 | POST | `/api/models/ALIAS/load` | `{}` → asynchronous job, HTTP 202 |
 | POST | `/api/models/ALIAS/unload` | `{}` → asynchronous job, HTTP 202 |
 | POST | `/api/models/ALIAS/remove` | `{}` → remove registry entry, preserve disk files |
@@ -886,11 +888,12 @@ not inference-client endpoints.
 
 | Method and path | Purpose |
 | --- | --- |
-| `POST /api/runtime/check` with `{}` | Start a check with the saved channel preference and return a `check_id`. Pass the boolean field `allow_nightly` to change the preference |
+| `POST /api/runtime/check` with `{}` | Start a check with the saved channel preference and return a `check_id`. Pass the boolean field `allow_nightly` to change the preference. Set `offline` to true to use local files only |
 | `GET /api/runtime/update` | Read the check result, compatible `choices`, `previous_version`, `can_select`, `can_revert`, installed versions and Qwen readiness |
 | `POST /api/runtime/qwen/prepare` with `{}` | Compatibility with earlier v0.42 dashboards. Returns the current status when the server meets the minimum, or HTTP 412 with manual update instructions. |
 | `POST /api/runtime/update` with `{"check_id":"…","target":"2027.0.0.0.dev20261118"}` | Install an exact version from the checked list and restart. Omitting `target` retains the forward-update behavior |
 | `POST /api/runtime/update` with `{"check_id":"…","revert":true}` | Restore the saved previous set of runtime wheels and restart |
+| `POST /api/runtime/update` with `{"check_id":"…","restore_verified":true}` | Restore the separately retained, last verified official base when offered. This is independent of one-step Revert. |
 
 Installation requires a check no older than 15 minutes, an unchanged
 managed environment and no active requests, queued jobs or imports. The server
