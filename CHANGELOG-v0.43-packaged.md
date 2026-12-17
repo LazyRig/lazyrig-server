@@ -1,6 +1,6 @@
 ## v0.43
 
-- Corrected the experimental K/V offload path: the 512K preset is unchanged, but is no longer a hard prompt cap. The model context and runtime memory checks still apply.
+- K/V offload (Experimental) and the Qwen4 presets now check model interfaces and runtime capabilities independently of the exporter or weight recipe. The 512K preset does not impose a prompt cap. Model context and runtime memory checks still apply.
 
 - Added the [distribution inventory](docs/DISTRIBUTION.md), complete source-matched dependency notices and explicit attribution in the two rebuilt Windows components. The optional worker uses a separate library identity. Stock installations and saved model settings stay unchanged.
 
@@ -9,7 +9,7 @@
 - The Models view retains the device picker for eligible experimental models. Model activity distinguishes native block signals, request-level status and unloaded state.
 - Chat accepts a supported picture without a caption on vision models. Compatible dense U4 exports can also use image input with K/V offload. The message keeps the attachment through submission and history. Empty requests remain blocked.
 - [K/V offload (Experimental)](docs/KV-OFFLOAD.md) adds per-model controls for eligible Windows installations. The standard runtime remains the default. Eligible single-GPU expert streaming can be set separately.
-- On Arc Pro B60, the 128K default restores stock settings for recognized 4-bit Qwen4 exports. The optional 512K preset enables K/V offload for the matching export. Both enable prompt reuse and turn off multi-token prediction (MTP). You can edit values before saving.
+- The 128K choice restores stock settings for compatible Qwen4 exports. The optional 512K preset enables K/V offload on supported indexed layouts. Both enable prompt reuse and turn off multi-token prediction (MTP). You can edit values before saving.
 - Qwen4 4-bit registrations default to Thinking. Both context presets keep the current sampling and thinking controls. A saved temperature of 0 stays greedy until you [reset it in Generation](docs/QWEN4.md#sampling).
 - Model presets, Qwen sampling and image-size menus recognize matching settings when you edit or reopen them. Existing registrations and saved device budgets are preserved.
 - Update the official runtime independently. Experimental workers check their dependencies on load. Recovery validates all three retained wheel identities before switching.

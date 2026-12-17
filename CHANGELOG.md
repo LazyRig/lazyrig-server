@@ -2,7 +2,7 @@
 
 ## v0.43
 
-- Corrected the experimental K/V offload path: the 512K preset is unchanged, but is no longer a hard prompt cap. The model context and runtime memory checks still apply.
+- K/V offload (Experimental) and the Qwen4 presets now check model interfaces and runtime capabilities independently of the exporter or weight recipe. The 512K preset does not impose a prompt cap. Model context and runtime memory checks still apply.
 
 ### Added
 - Experimental K/V offload for compatible model layouts and physical Intel GPUs. The worker checks the compiled cache layout and selected device before allocating banks in RAM. The official runtime can be updated independently; an unverified build is not automatically blocked, and an incompatible load does not silently fall back to stock.
@@ -10,7 +10,7 @@
 - Opt-in Model Activity in the Models tab. It shows reported block activity where available and request-level state otherwise.
 
 ### Defaults and fixes
-- Qwen4 four-bit exports start with Thinking sampling and the **128K context (default)** preset. **512K context K/V Offload** is opt-in; both presets use prompt reuse and leave MTP off. Explicit saved sampling values are preserved.
+- New Qwen4 four-bit registrations use Thinking sampling. **128K context (default)** and **512K context K/V Offload** use prompt reuse and leave MTP off. Explicit saved sampling values are preserved.
 - Qwen3.8 starts at 64K context with up to 32K output, subject to remaining context, with or without experimental offload. Fresh Qwen3.8 27B INT4 registrations on the tested 24 GB Arc Pro B60 profile start with a 256-token scheduler batch unless overridden. Existing settings are preserved.
 - Chat accepts image-only messages for compatible vision models. Qwen3.8 27B INT4 passed short multimodal tests with experimental dense K/V offload on B60. That path uses U4, one sequence, and no MTP or prompt reuse. Long multimodal context was not part of that test.
 - The Models device picker remains available when offload is enabled. Settings that are incompatible with the active path are not silently rewritten. One model worker still serves requests sequentially.

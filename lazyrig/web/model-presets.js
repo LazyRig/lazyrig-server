@@ -52,7 +52,7 @@ window.ModelPresets=(()=>{
 
   function builtins(model){
     const recipes=[],lc=model.long_context,stock=model.stock_context_preset;
-    if(stock&&!lc?.blocked)recipes.push({id:'stock',name:stock.label,on:false,settings:stock.settings});
+    if(stock)recipes.push({id:'stock',name:stock.label,on:false,settings:stock.settings});
     for(const [i,p] of (lc?.context_presets||[]).entries()){
       const d=lc.runtime_defaults;
       recipes.push({id:String(i),name:p.label,on:true,banks:p.banks,settings:{

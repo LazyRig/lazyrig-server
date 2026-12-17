@@ -56,6 +56,7 @@ klein_size_client_contract.cjs
 mcp_client_contract.cjs
 mcp_fixture.py
 mcp_test_support.py
+model_presets_fixture.py
 native_text_fixture.py
 smoke_cancellation.py
 smoke_enhancement.py

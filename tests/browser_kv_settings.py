@@ -55,6 +55,7 @@ def run(width):
         page = browser.new_page(viewport={'width': width, 'height': 960})
         errors, requests = [], []
         page.on('pageerror', lambda error: errors.append(str(error)))
+        page.on('console', lambda msg: errors.append(msg.text) if msg.type == 'error' and 'Content Security Policy' in msg.text else None)
         page.on('request', lambda req: requests.append(req.url) if req.method == 'POST' else None)
         page.goto(f'http://127.0.0.1:{http.server_port}/#models')
         expect(page.locator('#connection')).to_have_text('Server online')
@@ -101,6 +102,7 @@ def run(width):
 
         def check_profile(limit, banks, reuse, draft):
             expect(page.locator('#d10-bank-value')).to_contain_text(f'{banks} of 10')
+            assert slider.evaluate('(s) => getComputedStyle(s).getPropertyValue("--bank-share")') == f'{banks * 10}%'
             expect(page.locator('#d11-budget-note')).to_be_visible()
             warning = page.locator('#d11-budget-note').inner_text()
             assert 'at least 22.5 GiB on GPU.1' in warning, warning

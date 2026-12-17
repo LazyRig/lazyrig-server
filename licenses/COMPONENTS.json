@@ -1,8 +1,8 @@
 {
-  "build": "20261216.1",
+  "build": "20261217.4",
   "components": {
     "app": {
-      "origin": "LazyRig contributors, v0.43, build 20261215.9",
+      "origin": "LazyRig contributors, v0.43, build 20261217.4",
       "retain": [
         "LICENSE",
         "NOTICE",
@@ -982,6 +982,9 @@
       "app"
     ],
     "tests/mcp_test_support.py": [
+      "app"
+    ],
+    "tests/model_presets_fixture.py": [
       "app"
     ],
     "tests/native_text_fixture.py": [

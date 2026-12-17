@@ -8,7 +8,7 @@
 
 [Qwen4 support in OpenVINO GenAI](https://github.com/openvinotoolkit/openvino.genai/pull/5139)
 
-On Arc Pro B60, the 128K default in Model Settings uses the stock 4-bit settings below for recognized INT4, INT4M and INT4XL exports. A qualifying Windows export also offers [512K with K/V offload (Experimental)](KV-OFFLOAD.md#arc-pro-b60-preset). Both presets enable prompt reuse and disable MTP. They preserve Expert offload and sampling. You can edit the values before saving.
+The 128K choice in Model Settings uses stock settings on compatible Qwen4 exports across weight formats. On eligible Windows systems an indexed model with a compatible N-gram interface also offers [512K with K/V offload (Experimental)](KV-OFFLOAD.md#arc-pro-b60-preset). Both presets enable prompt reuse and disable MTP. They preserve Expert offload and sampling. You can edit the values before saving.
 
 ## Starting profiles: Arc Pro B60 with 24 GB
 

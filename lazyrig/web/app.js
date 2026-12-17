@@ -965,12 +965,11 @@ function experimentalControls(lc,on,banks) {
                d.passed||d.status==='Verified'?'':'Try experimental on your next Load. A failed check leaves this model unloaded.');
   if(lc.blocked)return '<div class="r4b-control"><label class="checkbox"><input id="long-context-switch" role="switch" type="checkbox" '+(on?'checked':'')+'>K/V offload (Experimental)</label><p class="fine" role="alert">'+esc(lc.blocked)+'</p><p id="r4b-save-note" class="fine" role="status">Turn off experimental mode and save to restore stock settings.</p></div>';
   const bankCount=Number.isInteger(banks)?banks:0;
-  const bankShare=bankCount/Math.max(1,lc.bank_total)*100;
   const dense=lc.bank_kind==='dense';
   return '<div class="r4b-control">'+
     '<label class="checkbox"><input id="long-context-switch" role="switch" type="checkbox" aria-describedby="d11-compatibility" '+(on?'checked':'')+'>K/V offload (Experimental)</label>'+
     '<p class="fine" id="d11-compatibility" role="status">'+esc([d.reference,d.status,d.message,trial].filter(Boolean).join(' · '))+'</p>'+
-    '<label for="kv-ram-offload">'+(dense?'Dense K/V banks in RAM':'Packed K/V banks in RAM')+'<input class="d10-bank-slider" type="range" id="kv-ram-offload" name="kv_ram_offload_banks" min="0" max="'+lc.bank_total+'" step="1" value="'+bankCount+'" style="--bank-share:'+bankShare+'%" '+(on?'':'disabled')+' aria-describedby="kv-ram-help" aria-valuetext="'+bankCount+' of '+lc.bank_total+' banks in RAM"></label>'+
+    '<label for="kv-ram-offload">'+(dense?'Dense K/V banks in RAM':'Packed K/V banks in RAM')+'<input class="d10-bank-slider" type="range" id="kv-ram-offload" name="kv_ram_offload_banks" min="0" max="'+lc.bank_total+'" step="1" value="'+bankCount+'" '+(on?'':'disabled')+' aria-describedby="kv-ram-help" aria-valuetext="'+bankCount+' of '+lc.bank_total+' banks in RAM"></label>'+
     '<div class="d10-bank-scale"><span>0</span><output id="d10-bank-value" for="kv-ram-offload">'+bankCount+' of '+lc.bank_total+' banks</output><span>'+lc.bank_total+'</span></div>'+
     '<p class="fine" id="kv-ram-help">'+(dense?'Dense U4. More RAM banks can save VRAM but slow deep-context decode.':'Applies only to packed K/V pairs. Attention index data also uses RAM. Fewer offloaded banks need more VRAM; lower the context limit if the model cannot load.')+'</p>'+
     (on?'<p class="fine" id="d11-allocation"></p><p class="fine placement-warning" id="d11-budget-note" role="status" hidden></p><button type="button" class="secondary" id="d11-budget-edit" hidden>Device settings</button>':'')+
@@ -987,6 +986,14 @@ function expertControls(lc,on){
 }
 function bindExperimental(form,id,lc,on) {
   if(!lc)return;
+  const slider=form.elements.kv_ram_offload_banks;
+  const updateBanks=()=>{
+    const n=slider.valueAsNumber, max=Number(slider.max);
+    slider.style.setProperty('--bank-share',String(n/Math.max(1,max)*100)+'%');
+    slider.setAttribute('aria-valuetext',n+' of '+max+' banks in RAM');
+    form.querySelector('#d10-bank-value').value=n+' of '+max+' banks';
+  };
+  if(slider)updateBanks();
   const restoring=lc.enabled&&!on;
   if(!on&&!restoring)return;
   const lock=(control,reason)=>{
@@ -1044,35 +1051,44 @@ function bindExperimental(form,id,lc,on) {
     const message=fields.pipeline.value!=='vlm'?'':lc.vision_input?'Images use the vision encoder and count toward the context limit. Each request processes its full history.':'This export has no supported image input path with K/V offload. Turn it off for stock vision.';
     const draftNote=fields.mtp_enabled.querySelector('[value="true"]').disabled?'':'Turn off K/V offload to use MTP on this layout.';
     if(message||draftNote)note('generation',[message,draftNote].filter(Boolean).join(' '));
-  }else note('generation','MTP requires Expert offload at 0% and prompt reuse off. Draft placement is separate.');
+  }else{
+    if(fields.pipeline.value==='vlm'&&!lc.vision_input)note('generation','The vision components do not match this K/V route. Use stock mode for images.');
+    note('generation','MTP requires Expert offload at 0% and prompt reuse off. Draft placement is separate.');
+  }
   if(dense){
     // A carried unsupported choice must remain visible and removable.
     fields.mtp_enabled.querySelector('[value="true"]').disabled=fields.mtp_enabled.value!=='true';
     if(fields.mtp_enabled.value!=='true')lock(fields.mtp_enabled,'MTP is unavailable on this cache layout.');
-    lock(fields.runtime_INFERENCE_PRECISION_HINT,'The cold K/V placement preview uses FP16 compute.');
   }
-  note('runtime',dense?'This K/V layout supports one sequence and requires U4.':'K/V offload uses one sequence. Blank checkpoint spacing uses 32,768 tokens when prompt reuse is on.');
+  note('runtime',dense?'This K/V route supports one sequence and processes every request from scratch.':'K/V offload uses one sequence. Blank checkpoint spacing uses 32,768 tokens when prompt reuse is on.');
   note('advanced','The JSON editors and the simple controls edit the same settings. Only settings required by this cache layout or unsupported by the runtime are locked.');
   const reasons=lc.runtime_locks, precision=fields.runtime_KV_CACHE_PRECISION;
   if(precision&&lc.kv_cache_precisions?.length){
     for(const option of precision.options){
-      const available=lc.kv_cache_precisions.includes(option.value);
+      const available=!option.value||lc.kv_cache_precisions.includes(option.value);
       option.disabled=!available;
-      option.hidden=!available;
+      if(!available)option.title='Unavailable with this cache layout';
     }
-    if(lc.kv_cache_precisions.length===1)lock(precision,'Dense host placement only supports U4 in this runtime.');
+    if(lc.kv_cache_precisions.length===1)precision.title='Dense K/V offload supports U4. Blank uses U4.';
   }
   for(const [key,reason] of Object.entries(reasons)){
     const field=fields['runtime_'+key];
     if(dense&&key==='enable_prefix_caching'&&field?.value==='true')continue;
-    if(dense&&['cache_interval_multiplier','checkpoint_spacing_tokens'].includes(key)&&field?.value)continue;
+    // Keep an inherited conflict repairable without editing raw JSON.
+    if(field?.value&&key!=='max_num_seqs'&&key!=='enable_prefix_caching'&&
+       !(key==='cache_size'&&Number(field.value)===0)){
+      field.title=reason;
+      continue;
+    }
     lock(field,reason);
   }
   form.querySelector('[data-memory-default]').onclick=()=>{
     fields.memory_gib.value=String(lc.runtime_defaults.memory_gib);
     fields.memory_gib.dispatchEvent(new Event('input',{bubbles:true}));
   };
-  lock(form.querySelector('#sparse-prefill-mode'),reasons.use_sparse_attention);
+  const sparse=form.querySelector('#sparse-prefill-mode');
+  if(!sparse.value)lock(sparse,reasons.use_sparse_attention);
+  else sparse.title=reasons.use_sparse_attention;
   fields.runtime_cache_size.placeholder='Reserved from context limit';
   fields.runtime_CACHE_DIR.placeholder='Off by default';
   const seqReason='1 sequence required by K/V offload. Your stock preference is kept separately.';
@@ -1107,7 +1123,7 @@ function bindExperimental(form,id,lc,on) {
   const prefixStatus=form.querySelector('[data-prefix-cache-status]');
   const updatePrefixStatus=()=>{
     if(dense){
-      prefixStatus.textContent='Prompt reuse is unavailable in the dense K/V preview.';
+      prefixStatus.textContent='This K/V route has no checkpoint cache. Turn K/V offload off to reuse prompts.';
       prefixStatus.hidden=false;
       return;
     }
@@ -1124,13 +1140,6 @@ function bindExperimental(form,id,lc,on) {
   fields.mtp_enabled.addEventListener('change', updatePrefixStatus);
   fields.scheduler_config.addEventListener('input', updatePrefixStatus);
   updatePrefixStatus();
-  const slider=fields.kv_ram_offload_banks;
-  const updateBanks=()=>{
-    const n=slider.valueAsNumber, max=Number(slider.max);
-    slider.style.setProperty('--bank-share',String(n/Math.max(1,max)*100)+'%');
-    slider.setAttribute('aria-valuetext',n+' of '+max+' banks in RAM');
-    document.getElementById('d10-bank-value').value=n+' of '+max+' banks';
-  };
   slider.addEventListener('input',updateBanks);
   slider.addEventListener('change',updateBanks);
   const expert=fields.experimental_expert_percent;

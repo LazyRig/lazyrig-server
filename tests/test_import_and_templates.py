@@ -169,19 +169,19 @@ class ImportTests(unittest.TestCase):
                         self.assertEqual(model['generation'], {'max_tokens': output})
                     self.assertEqual(model['memory_gib'], budget)
                     tuned = device == 'GPU.1'
-                    # The inspected decoder precision selects this baseline,
-                    # including for a renamed 4-bit export.
+                    # Automatic settings still respect the adapter and weight
+                    # precision. The explicit recipe belongs to every matching export.
                     for display in ('INT4', 'INT4M', 'INT4XL', 'My model'):
                         preset = self.service._stock_context_preset({**model, 'name': display})
+                        self.assertEqual(preset['label'], '128K context (default)')
+                        self.assertEqual(preset['settings']['context_limit'], 131072)
+                        self.assertEqual(preset['settings']['generation'], {'max_tokens': 65536})
+                        self.assertNotIn('template_context', preset['settings'])
+                        self.assertEqual(preset['settings']['scheduler_config'], scheduler)
+                        self.assertEqual(preset['settings']['plugin_config'], {'KV_CACHE_PRECISION':'u4'})
+                        self.assertFalse(preset['settings']['mtp']['enabled'])
                         if tuned and quant == 'int4':
-                            self.assertEqual(preset['label'], '128K context (default)')
                             self.assertEqual(preset['settings'], report['settings_defaults'])
-                            self.assertEqual(preset['settings']['generation'], {'max_tokens': 65536})
-                            self.assertNotIn('template_context', preset['settings'])
-                            self.assertEqual(preset['settings']['scheduler_config'], scheduler)
-                            self.assertFalse(preset['settings']['mtp']['enabled'])
-                        else:
-                            self.assertIsNone(preset)
                     self.assertEqual(model['scheduler_config'], scheduler if tuned else {})
                     self.assertEqual(model['plugin_config'], {'KV_CACHE_PRECISION': 'u8' if quant == 'int8' else 'u4'} if tuned else {})
                     if tuned:

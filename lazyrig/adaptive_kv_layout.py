@@ -3,6 +3,7 @@ from collections import Counter
 from dataclasses import dataclass
 from functools import lru_cache
 from hashlib import sha256
+from math import prod
 from pathlib import Path
 import json
 import re
@@ -25,6 +26,9 @@ class LayoutHint:
     language_ir: str
     ngram_input: bool
     vision_width: int = 0
+    index_host_bytes_per_page: int = 0
+    index_summary_bytes_per_page: int = 0
+    recurrent_bytes_per_row: int = 0
 
 _VAR = re.compile(r"cache_params\.past\.(key|value|conv|ssm)\.(\d+)cache_params\.present\.\1\.\2")
 _STD_VAR = re.compile(r"past_key_values\.(\d+)\.(key|value)(?:present\.\1\.\2)?")
@@ -57,7 +61,11 @@ def _shape(raw):
         raise ValueError("K/V state has an invalid head count or head width.")
     return geom
 
-def _ports(layers, kind):
+def _port_signature(port):
+    return port.get("precision"), tuple((dim.text or "").strip() for dim in port.findall("dim"))
+
+
+def _ports(layers, kind, *, aliases=False):
     result = {}
     for node in layers:
         if node.get("type") != kind:
@@ -65,21 +73,31 @@ def _ports(layers, kind):
         port = node.find("output/port" if kind == "Parameter" else "input/port")
         if port is None:
             return {}
-        name = node.get("name")
-        if not name or name in result:
-            return {}
-        result[name] = (port.get("precision"), tuple(dim.text for dim in port.findall("dim")))
+        names = [node.get("name")]
+        if aliases:
+            raw = port.get("names") if kind == "Parameter" else node.get("output_names")
+            if raw:
+                names = [s.strip() for s in raw.split(",")]
+        for name in names:
+            if not name or name in result:
+                return {}
+            result[name] = _port_signature(port)
     return result
 
 
-# The cold dense cache does not supply a vision encoder. Admit the existing
-# RGB + absolute position + merger interface only when all ports agree.
+# K/V allocation supplies no vision encoder. Check the existing RGB, absolute
+# position and merger interfaces independently of attention or weight precision.
 _VISION_PARTS = ("text_embeddings", "vision_embeddings", "vision_embeddings_pos",
                  "vision_embeddings_merger")
 
 
 def dense_vision(path, hint):
-    if (hint.family != "dense" or not hint.has_vision or hint.ngram_input
+    # Keep the public helper used by existing capability fixtures.
+    return bool(vision_grid(path, hint))
+
+
+def vision_grid(path, hint):
+    if (hint.family not in {"indexed", "dense"} or not hint.has_vision
             or not hint.vision_width or hint.language_ir != "openvino_language_model.xml"):
         return False
     try:
@@ -119,12 +137,17 @@ def _vision_contract(path, hint, _stamps, has_processor):
     configs = [json.loads((path / "preprocessor_config.json").read_bytes())]
     if has_processor:
         configs.append(json.loads((path / "processor_config.json").read_bytes())["image_processor"])
+    minimum = 0
     for spec in configs:
         if (not isinstance(spec, dict) or spec.get("do_resize", True) is not True or
-                (spec["patch_size"], spec["merge_size"], spec["temporal_patch_size"]) != (16, 2, 2) or
-                spec["size"]["shortest_edge"] != 65536 or spec["size"]["longest_edge"] != 16777216 or
-                spec.get("min_pixels", 65536) != 65536 or spec.get("max_pixels", 16777216) != 16777216):
+                (spec["patch_size"], spec["merge_size"], spec["temporal_patch_size"]) != (16, 2, 2)):
             return False
+        low, high = spec.get("min_pixels"), spec.get("max_pixels")
+        if low is None and high is None:
+            low, high = spec["size"]["shortest_edge"], spec["size"]["longest_edge"]
+        if not (_positive_int(low) and _positive_int(high) and low <= high <= 2**32 - 1):
+            return False
+        minimum = max(minimum, low)  # safe for either native configuration source
 
     def matches(stem, inputs, output):
         buf = (path / f"openvino_{stem}_model.xml").read_bytes()
@@ -137,12 +160,13 @@ def _vision_contract(path, hint, _stamps, has_processor):
                 and list(_ports(layers, "Result").values()) == [("FP32", output)])
 
     d, v, h = "-1", str(width), str(hint.vision_width)
-    return (matches("text_embeddings", {"input": ("I64", (d, d))}, (d, d, h))
+    matches_all = (matches("text_embeddings", {"input": ("I64", (d, d))}, (d, d, h))
             and matches("vision_embeddings", {"hidden_states": ("FP32", (d, d))}, (d, v))
             and matches("vision_embeddings_pos", {"input": ("I64", ("4", d))}, ("4", d, v))
             and matches("vision_embeddings_merger", {"hidden_states": ("FP32", (d, v)),
                     "attention_mask": ("FP32", ("1", d, d)), "rotary_pos_emb": ("FP32", (d, str(width // (2 * heads))))},
                         (d, h)))
+    return (visual["patch_size"] * visual["spatial_merge_size"], minimum) if matches_all else False
 
 
 def inspect(path: Path) -> LayoutHint:
@@ -197,11 +221,23 @@ def inspect(path: Path) -> LayoutHint:
     else:
         raise ValueError("The IR does not describe a supported dense or indexed K/V topology.")
     states = {plane: {} for plane in ("key","value","conv","ssm")}
+    # Plan for FP16 recurrent slots and allow one additional convolution
+    # column per PLE slot. The allocator checks the actual compiled sizes.
+    recurrent_bytes = 0
     for layer in top_layers:
         if layer.get("type") != "ReadValue":
             continue
         row = layer.find("data")
         found = _match_state(row.get("variable_id", "")) if row is not None else None
+        if row is not None:
+            ple = row.get("variable_id", "").startswith("cache_params.past.ple_conv.")
+            if ple or (found and found[0] in {"ssm", "conv"}):
+                rest = row.get("variable_shape", "").split(",")[1:]
+                if rest and all(n.strip().isdigit() for n in rest):
+                    dims = list(map(int, rest))
+                    if ple:
+                        dims[-1] += 1
+                    recurrent_bytes += 2 * prod(dims)
         if not found:
             continue
         plane, idx = found
@@ -246,52 +282,109 @@ def inspect(path: Path) -> LayoutHint:
     if indices is None and _positive_int(t.get("num_hidden_layers")) and t["num_hidden_layers"] != bank_count + recurrent:
         raise ValueError("Decoder layer count does not match the named cache inventory.")
     companion=lambda name: all((path/f"openvino_{name}_model.{suffix}").is_file() for suffix in ("xml","bin"))
-    ngram = any(n.get("type") == "Parameter" and (n.get("name")=="ngram_embeddings" or
-                any("ngram_embeddings" in p.get("names","").split(",") for p in n.findall("output/port"))) for n in top_layers)
-    ports = _ports(top_layers, "Parameter")
+    ports = _ports(top_layers, "Parameter", aliases=True)
+    ngram = "ngram_embeddings" in ports
+    if not ports and any(node.get("type") == "Parameter" and
+                         (node.get("name") == "ngram_embeddings" or
+                          "ngram_embeddings" in _ports([node], "Parameter", aliases=True))
+                         for node in top_layers):
+        raise ValueError("Ambiguous decoder inputs for the N-gram callback.")
+    if ngram and not _matches(ports.get("ngram_embeddings"), "FP32", ("-1", "1", "2048")):
+        raise ValueError("Tiled N-gram input requires FP32 [batch, tokens, 1, 2048] on the decoder.")
+    host, summaries = _index_bytes(top_layers, bank_count) if indexed else (0, 0)
     width = t.get("hidden_size")
     four_axis = (_positive_int(width) and ports.get("inputs_embeds") == ("FP32", ("-1", "-1", str(width)))
                  and ports.get("position_ids") == ("I64", ("4", "-1", "-1")))
     return LayoutHint(family, attention, bank_count, recurrent, tuple(sorted(keys)), indices, heads, dim,
-                      context, companion("vision_embeddings"), companion("mtp"), sha256(data).hexdigest(), ir.name, ngram, width if four_axis else 0)
+                      context, companion("vision_embeddings"), companion("mtp"), sha256(data).hexdigest(), ir.name, ngram,
+                      width if four_axis else 0, host, summaries, recurrent_bytes)
+
+
+def _index_bytes(layers, bank_count):
+    """Estimate the actual FP16 index planes. The allocator checks compiled descriptors."""
+    host = summaries = 0
+    prepare = [node for node in layers if node.get("type") == "QSAPrepare"]
+    if len(prepare) != bank_count:
+        return 0, 0  # pre-transformed IR, no serialized preparation shapes
+    for node in prepare:
+        ports = node.findall("input/port")
+        spec = node.find("data")
+        if len(ports) < 8 or spec is None:
+            return 0, 0
+        shapes = [_port_signature(ports[i])[1] for i in (0, 7)]
+        if any(not s or not s[-1].isdigit() for s in shapes):
+            return 0, 0
+        width, rope = (int(s[-1]) for s in shapes)
+        group = spec.get("key_block_size", "")
+        if not group.isdigit() or int(group) < 1 or 16 % int(group):
+            return 0, 0
+        groups = 16 // int(group)
+        host += 2 * (16 * width + groups * rope)
+        summaries += 2 * groups * width
+    return host, summaries
+
+
+def _matches(port, dtype, tail):
+    return bool(port and port[0] == dtype and port[1] and port[1][0] in {"-1", "1"} and port[1][1:] == tail)
 
 
 def check_generic_ngram(path, decoder_expects_ngram):
-    """The generic runtime must not execute the known byte-LUT Gather route."""
-    xml=Path(path)/"openvino_ngram_embeddings_model.xml"
-    binary=xml.with_suffix(".bin")
-    if not xml.is_file() and not binary.is_file() and not decoder_expects_ngram:
-        return
-    if not xml.is_file() or not binary.is_file() or xml.stat().st_size>4*1024**2:
-        raise ValueError("N-gram embedding component is missing or cannot be verified for generic placement.")
-    buf=xml.read_bytes()
+    """Check the native tiled embedder ABI, independent of the table representation."""
+    path = Path(path).resolve(strict=True)
+    xml = path / "openvino_ngram_embeddings_model.xml"
+    binary = xml.with_suffix(".bin")
+    if not decoder_expects_ngram:
+        if xml.exists() or binary.exists():
+            raise ValueError("The N-gram component has no matching ngram_embeddings decoder input.")
+        return False
+    if not xml.is_file() or not binary.is_file():
+        raise ValueError("The decoder needs both the N-gram XML and its BIN. Select the complete model folder.")
+    if any(f.resolve(strict=True).parent != path for f in (xml, binary)):
+        raise ValueError("The N-gram component must resolve inside the model folder.")
+    stat = xml.stat()
+    if stat.st_size > 8 * 1024**2:
+        raise ValueError("The N-gram XML exceeds the settings inspection limit.")
+    stamp = (stat.st_dev, stat.st_ino, stat.st_ctime_ns, stat.st_mtime_ns, stat.st_size)
+    return _tiled_ngram(xml, stamp, binary.stat().st_size)
+
+
+@lru_cache(maxsize=32)
+def _tiled_ngram(xml, _stamp, bin_size):
+    buf = xml.read_bytes()
     if b"\x00" in buf[:16] or b"<!DOCTYPE" in buf or b"<!ENTITY" in buf:
-        raise ValueError("The N-gram embedding IR could not be verified.")
+        raise ValueError("Unsupported N-gram IR encoding or declarations.")
     try:
-        g=ET.fromstring(buf)
+        graph = ET.fromstring(buf)
     except ET.ParseError as exc:
-        raise ValueError("The N-gram embedding IR could not be verified.") from exc
-    nodes={n.get("id"):n for n in g.findall("layers/layer")}
-    edges=g.findall("edges/edge")
-    if g.tag!="net" or g.get("version")!="11" or not nodes or not edges:
-        raise ValueError("The N-gram embedding graph could not be verified.")
-    def feeds_gather(node_id):
-        return any(e.get("from-layer")==node_id and e.get("to-port")=="0" and
-                   e.get("to-layer") in nodes and nodes[e.get("to-layer")].get("type")=="Gather" for e in edges)
-    byte_lookup=False
-    word_lut=False
-    for i, n in nodes.items():
-        spec=n.find("data")
-        if n.get("type")!="Const" or spec is None:
-            continue
-        shape=[d.strip() for d in spec.get("shape","").split(",")]
-        ityp=spec.get("element_type","")
-        byte_lookup |= ityp in {"u8","i8"} and len(shape)==2 and feeds_gather(i)
-        word_lut |= ityp=="f32" and shape==["65536"] and feeds_gather(i)
-    marked = any("bf16" in n.get("name","").lower() and "byte" in n.get("name","").lower() for n in nodes.values())
-    if (byte_lookup and word_lut) or marked:
-        raise ValueError("This N-gram export uses the BF16 byte-table lookup. Generic K/V placement cannot safely run it. "
-                         "Choose the verified Qwen4 export or use the stock runtime.")
-    raise ValueError("This N-gram lookup requires the verified tiled profile; it is unavailable in generic K/V placement.")
-
-
+        raise ValueError("Invalid N-gram IR.") from exc
+    layers = graph.findall("layers/layer")
+    counts = Counter(n.get("type") for n in layers)
+    if graph.tag != "net" or graph.get("version") != "11" or counts["Parameter"] != 2 or counts["Result"] != 2:
+        raise ValueError("The tiled N-gram lookup requires two inputs and two results in OpenVINO IR v11.")
+    sources = {(e.get("to-layer"), e.get("to-port")): (e.get("from-layer"), e.get("from-port"))
+               for e in graph.findall("edges/edge")}
+    ports = {(n.get("id"), p.get("id")): p for n in layers for p in n.findall("output/port")}
+    for n in layers:
+        if n.get("type") == "Result":
+            port = n.find("input/port")
+            src = ports.get(sources.get((n.get("id"), port.get("id")))) if port is not None else None
+            if src is None or _port_signature(src) != _port_signature(port):
+                raise ValueError("The N-gram graph has a disconnected or inconsistent result.")
+            if not n.get("output_names") and src.get("names"):
+                n.set("output_names", src.get("names"))
+        elif n.get("type") == "Const":
+            data = n.find("data")
+            if data is None or not all(data.get(k, "").isdigit() for k in ("offset", "size")) or (
+                    int(data.get("offset")) + int(data.get("size")) > bin_size):
+                raise ValueError("An N-gram constant is outside its BIN. Check that the export is complete.")
+    inputs = _ports(layers, "Parameter", aliases=True)
+    outputs = _ports(layers, "Result", aliases=True)
+    history = inputs.get("ngram_history")
+    if (not _matches(inputs.get("input_ids"), "I64", ("-1",))
+            or not history or len(history[1]) != 2 or not history[1][1].isdigit() or int(history[1][1]) < 1
+            or not _matches(history, "I64", history[1][1:])
+            or not _matches(outputs.get("new_ngram_history"), "I64", history[1][1:])):
+        raise ValueError("Tiled N-gram lookup needs I64 input_ids and a matching fixed-width I64 history input and result.")
+    if not _matches(outputs.get("ngram_embeddings"), "FP32", ("-1", "1", "2048")):
+        raise ValueError("Tiled N-gram output must be FP32 [batch, tokens, 1, 2048].")
+    return True

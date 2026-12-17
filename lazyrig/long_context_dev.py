@@ -12,7 +12,7 @@ import shutil
 import sys
 
 from .mtp import MAX_DRAFT_TOKENS
-from .adaptive_kv_layout import inspect as inspect_kv_layout, check_generic_ngram, dense_vision
+from .adaptive_kv_layout import inspect as inspect_kv_layout, check_generic_ngram, dense_vision, vision_grid
 from functools import lru_cache
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,7 +52,7 @@ def _sha(path):
 def _manifest():
     bundle = pair.current()["bundle"]
     if pair.contract(bundle) != MODEL_CONTRACT:
-        raise ValueError("The registered model no longer matches the cache layout. Check the export folder.")
+        raise ValueError("The bundled K/V layout contract is inconsistent. Restore the original runtime package.")
     return bundle
 
 
@@ -70,62 +70,39 @@ def _r16_proof(record, current):
     return record == legacy
 
 
-def _model_snapshot(path, manifest):
-    snapshot = {}
-    for name, entry in sorted(manifest["model_files"].items()):
-        file = path / name
-        if not file.is_file() or not entry.get("sha256"):
-            raise ValueError(f"Verified Qwen4 export: missing file or digest for {name}.")
-        s = file.stat()
-        if s.st_size != entry["bytes"]:
-            raise ValueError(f"Verified Qwen4 export: incompatible size for {name}.")
-        snapshot[name] = [s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns]
-    return snapshot
+def _matches_legacy_proof(path, proof):
+    """Only for existing registrations. Never create a legacy receipt or infer a capability from it."""
+    if not proof.is_file():
+        return False
+    try:
+        verified = json.loads(proof.read_bytes())
+        before = {}
+        for name, entry in _manifest()["model_files"].items():
+            f = path / name
+            if not f.is_file() or f.resolve(strict=True).parent != path:
+                return False
+            s = f.stat()
+            if s.st_size != entry["bytes"]:
+                return False
+            before[name] = [s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns]
+        identity = {"model_path": str(path), "model_contract": MODEL_CONTRACT, "file_snapshot": before}
+        return verified == identity or _r16_proof(verified, identity)
+    except (OSError, KeyError, ValueError, TypeError):
+        return False
 
 
-def _check_model(path, manifest, *, verify_hashes=False, proof=None):
-    path = Path(path).resolve(strict=True)
-    if not path.is_dir():
-        raise ValueError("Select the extracted folder for the verified Qwen4 export.")
-    before = _model_snapshot(path, manifest)
-    identity = {"model_path": str(path), "model_contract": MODEL_CONTRACT,
-                "file_snapshot": before}
-    if proof is not None and proof.is_file():
-        try:
-            verified = json.loads(proof.read_bytes())
-            if verified == identity or _r16_proof(verified, identity):
-                return path
-        except (OSError, ValueError):
-            pass
-    if not verify_hashes:
-        raise ValueError("The verified model changed on disk. Save the experimental settings again to revalidate the export.")
-    for name, entry in sorted(manifest["model_files"].items()):
-        if _sha(path / name) != entry["sha256"]:
-            raise ValueError(f"Verified Qwen4 export: {name} does not match the tested export.")
-    if _model_snapshot(path, manifest) != before:
-        raise ValueError("A model file changed during verification. Restart after the files are stable.")
-    if proof is not None:
-        proof.parent.mkdir(parents=True, exist_ok=True)
-        from tempfile import NamedTemporaryFile
-        tmp = None
-        try:
-            with NamedTemporaryFile("w", dir=proof.parent, prefix=".r4b-verified-", suffix=".tmp",
-                                    encoding="utf-8", delete=False) as f:
-                tmp = Path(f.name)
-                json.dump(identity, f, sort_keys=True)
-            os.replace(tmp, proof)
-        finally:
-            if tmp and tmp.exists():
-                tmp.unlink()
-    return path
-
-
-def _guard_pinned_r4b_host(model):
-    # Existing app load guard remains enabled. Reserve space on both relevant
-    # drives without making a model copy, allocating a pagefile or setting power policy.
-    for path in {ROOT, model}:
-        if shutil.disk_usage(path).free < 38 * GIB:
-            raise ValueError("This Qwen4 profile requires at least 38 GiB free disk.")
+def _guard_tiled_host(cache_dir):
+    # A read-only model volume holds no working copies. Protect actual write
+    # volumes, including a separately configured persistent compilation cache.
+    volumes = {ROOT}
+    if cache_dir:
+        directory = Path(cache_dir).resolve()
+        while not directory.exists() and directory != directory.parent:
+            directory = directory.parent
+        volumes.add(directory)
+    for directory in volumes:
+        if shutil.disk_usage(directory).free < 38 * GIB:
+            raise ValueError("Tiled K/V placement requires 38 GiB free on the app and compiled-cache volumes.")
     class MemoryStatus(ctypes.Structure):
         _fields_ = [("length", ctypes.c_uint32), ("load", ctypes.c_uint32)] + [
             (name, ctypes.c_uint64) for name in
@@ -136,7 +113,7 @@ def _guard_pinned_r4b_host(model):
     if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(state)):
         raise OSError("Could not check physical RAM and commit headroom.")
     if state.available < 35 * GIB or state.page_available < 50 * GIB:
-        raise ValueError("This Qwen4 profile requires 35 GiB free RAM and 50 GiB commit headroom before load.")
+        raise ValueError("Tiled K/V placement requires 35 GiB free RAM and 50 GiB commit headroom before load.")
 
 
 # Persist the effective registration for all normal consumers. Keep the inactive
@@ -156,13 +133,13 @@ GPU_TUNING = {"PERFORMANCE_HINT", "INFERENCE_PRECISION_HINT", "NUM_STREAMS",
 CPU_TUNING = {"INFERENCE_NUM_THREADS", "SCHEDULING_CORE_TYPE", "ENABLE_HYPER_THREADING", "ENABLE_CPU_PINNING"}
 SCHEDULER_TUNING = {"max_num_seqs", "max_num_batched_tokens", "dynamic_split_fuse",
                     "enable_prefix_caching", "cache_interval_multiplier"}
-PACKED_LAYOUT = "K/V RAM placement uses a verified uniform cache layout. Separate K/V precisions, group size, and quantization mode are not available."
+PACKED_LAYOUT = "K/V RAM placement uses a uniform cache layout. Separate K/V precisions, group size, and quantization mode are not available."
 VALUE_LOCKS = {
     **dict.fromkeys(("KEY_CACHE_PRECISION", "VALUE_CACHE_PRECISION",
                      "KEY_CACHE_GROUP_SIZE", "VALUE_CACHE_GROUP_SIZE", "KEY_CACHE_QUANT_MODE"), PACKED_LAYOUT),
     "cache_size": "Cache size is calculated from the context limit and the number of K/V banks in RAM.",
     "max_num_seqs": "Experimental K/V placement requires a single scheduler sequence.",
-    "use_sparse_attention": "This Qwen4 graph already uses indexed attention; it cannot also use Tri-shape or XAttention.",
+    "use_sparse_attention": "The K/V allocator cannot combine its page layout with Tri-shape or XAttention. Disable extra sparse attention or K/V offload.",
 }
 MTP_TESTED_DRAFT_MAX = 3
 PAGE_TOKENS = 16
@@ -177,32 +154,6 @@ def active(model):
     return model.get(SWITCH) is True
 
 
-def _bank_layout(path, manifest):
-    # This runtime supports the indexed-attention packed bank family. Recheck
-    # the registered architecture against the fingerprinted native layout.
-    blob = (path / "config.json").read_bytes()
-    if hashlib.sha256(blob).hexdigest() != manifest["model_files"]["config.json"]["sha256"]:
-        raise ValueError("The registered decoder configuration changed.")
-    text = json.loads(blob).get("text_config", {})
-    layers = text.get("layer_types")
-    if not isinstance(layers, list) or len(layers) != text.get("num_hidden_layers"):
-        raise ValueError("The registered decoder does not describe its layer layout.")
-    indices = [i for i, kind in enumerate(layers) if kind == "indexed_attention"]
-    if not indices or indices != manifest["packed_kv_layers"]:
-        raise ValueError("The registered model's packed K/V layout does not match this native build.")
-    return indices
-
-
-def _native_context_limit(path, manifest):
-    blob = (Path(path) / "config.json").read_bytes()
-    if hashlib.sha256(blob).hexdigest() != manifest["model_files"]["config.json"]["sha256"]:
-        raise ValueError("The registered decoder configuration changed.")
-    native = json.loads(blob).get("text_config", {}).get("max_position_embeddings")
-    if type(native) is not int or native < DEFAULT_PROFILE_CONTEXT:
-        raise ValueError("The registered model does not declare a supported native context limit.")
-    return native
-
-
 def _split(value, total):
     if type(value) is not int or not 0 <= value <= total:
         raise ValueError(f"Choose a whole number of packed K/V banks from 0 to {total}.")
@@ -213,9 +164,12 @@ def _proof(path):
     return ROOT / ".r4b-verified" / (key + ".json")
 
 
-COLD_ONLY = "Turn off prompt reuse and MTP for this K/V layout. Leave checkpoint spacing at its default."
+# v0.43 stores this string in model settings. It identifies a native route,
+# not a particular checkpoint, publisher, weight precision or test result.
+TILED_INDEXED = "trusted_indexed"
+COLD_ONLY = "This K/V allocator provides a single live state here. Turn off prompt reuse and MTP or use stock mode."
 NO_VISION = "This export does not have a supported image input path with K/V offload. Choose a compatible vision export or turn off K/V offload."
-DENSE_LAYOUT_LOCKS = dict.fromkeys(("enable_prefix_caching", "cache_interval_multiplier", "checkpoint_spacing_tokens"), COLD_ONLY)
+DENSE_LAYOUT_LOCKS = {"enable_prefix_caching": COLD_ONLY}
 DENSE_DEFAULT_CONTEXT = 65536
 PRIVATE_KV_PLACEMENT = "LR_PRIVATE_KV_PLACEMENT_V1"
 
@@ -232,7 +186,9 @@ def _observe_layout(path):
     decoders = tuple(path / name for name in ("openvino_language_model.xml","openvino_model.xml") if (path/name).is_file())
     if len(decoders) != 1:
         raise ValueError("No unambiguous decoder IR for model-aware K/V placement.")
-    files = (path / "config.json", *decoders)
+    companions = tuple(p for role in ("vision_embeddings", "mtp") for ext in ("xml", "bin")
+                       if (p := path / f"openvino_{role}_model.{ext}").is_file())
+    files = (path / "config.json", *decoders, *companions)
     observed = tuple(stamp(f) for f in files)
     hint = _cached_layout(path, observed)
     if tuple(stamp(f) for f in files) != observed:
@@ -240,36 +196,20 @@ def _observe_layout(path):
     return hint
 
 
-def _registered_layout(path, manifest, *, trusted=False, provisional=False, prepare=False):
+def _registered_layout(path, manifest):
     if type(manifest.get("adaptive_kv_placement")) is not int or manifest["adaptive_kv_placement"] != 1:
         raise ValueError("This runtime cannot place the requested K/V banks. Turn off experimental mode or restore a compatible runtime.")
     path = Path(path).resolve(strict=True)
     hint = _observe_layout(path)
-    files = manifest.get("model_files", {})
-    original = files.get("openvino_language_model.xml", {}).get("sha256")
-    config_hash = _sha(path/"config.json")
-    if trusted and hint.family == "indexed" and hint.ir_sha256 == original and config_hash == files.get("config.json", {}).get("sha256"):
-        if tuple(_bank_layout(path, manifest)) != hint.decoder_indices or _native_context_limit(path, manifest) != hint.max_context:
-            raise ValueError("Indexed bank inventory does not match the pinned export.")
-        pinned = {"model_files":files}
-        try:
-            _check_model(path,pinned,verify_hashes=prepare,proof=_proof(path))
-            return "trusted_indexed", hint, pinned, path
-        except (ValueError,OSError):
-            if provisional:
-                # The UI can offer explicit verification when the export at
-                # least matches the manifest inventory; this is not authority.
-                try:
-                    _model_snapshot(path,pinned)
-                    return "trusted_indexed", hint, pinned, path
-                except ValueError:
-                    pass
     if not 1 <= hint.bank_count <= 256 or not 1 <= hint.kv_heads <= 128 or not 32 <= hint.head_dim <= 256 or hint.head_dim % 32:
         raise ValueError("Observed K/V geometry is outside this runtime's supported limits.")
     if hint.family == "indexed" and hint.head_dim & (hint.head_dim - 1):
         raise ValueError("Indexed K/V needs a power-of-two head width.")
-    check_generic_ngram(path,hint.ngram_input)
-    return hint.family, hint, None, path
+    tiled = check_generic_ngram(path, hint.ngram_input)
+    if tiled and (hint.family != "indexed" or hint.language_ir != "openvino_language_model.xml"):
+        raise ValueError("The bounded N-gram callback needs an indexed VLM decoder. This layout cannot bind it.")
+    family = TILED_INDEXED if tiled else hint.family
+    return family, hint, None, path
 
 
 def _generic_snapshot(path, hint):
@@ -278,6 +218,11 @@ def _generic_snapshot(path, hint):
              "tokenizer_config.json", "special_tokens_map.json", "added_tokens.json",
              "preprocessor_config.json", "processor_config.json", "vocab.json", "merges.txt", "tokenizer.model"}
     roots.update(f"{Path(hint.language_ir).stem}.{suffix}" for suffix in ("xml","bin"))
+    if hint.ngram_input:
+        # Verify optional metadata if present. No particular recipe file or
+        # hash is required, and older generic (non-N-gram) proofs stay valid.
+        roots.update(("openvino_config.json", "video_preprocessor_config.json",
+                      "quantization-recipe.json", "chat_template.json"))
     names = {f.name for f in p.iterdir() if f.name in roots or
              re.fullmatch(r"openvino_[A-Za-z0-9_]+[.](xml|bin)",f.name)}
     required = {"config.json",hint.language_ir,str(Path(hint.language_ir).with_suffix(".bin"))}
@@ -307,6 +252,8 @@ def _check_generic_model(path, hint, *, verify_hashes=False):
                 return path
         except (ValueError, KeyError, TypeError, AttributeError, OSError):
             pass
+    if not verify_hashes and not proof.exists() and hint.ngram_input and _matches_legacy_proof(path, _proof(path)):
+        return path
     if not verify_hashes:
         raise ValueError("The verified model files changed. Save experimental settings again to reverify the export.")
     verified = {name:_sha(path/name) for name in before}
@@ -332,10 +279,9 @@ def _saved_scope(model):
     return identity[0] if isinstance(identity, list) and len(identity) == 2 else None
 
 
-def _saved_trusted(model):
-    # Old indexed-only registrations are accepted only for the exact archive
-    # export; the worker subsequently confirms the actual selected B60.
-    return _saved_scope(model) == "trusted_indexed" or (_saved_scope(model) is None and active(model))
+def _uses_index_transport(model):
+    # Pre-layout registrations used the indexed transport exclusively.
+    return _saved_scope(model) == TILED_INDEXED or (_saved_scope(model) is None and active(model))
 
 
 def _fixed_placement(target):
@@ -343,7 +289,7 @@ def _fixed_placement(target):
 
 
 def _gpu_target(target):
-    return isinstance(target,str) and re.fullmatch(r"GPU(?:[.]\d+)*",target) is not None
+    return isinstance(target,str) and re.fullmatch(r"GPU[.]\d+(?:[.]\d+)*",target) is not None
 
 
 def _target_support(model, config):
@@ -368,11 +314,6 @@ def _target_support(model, config):
     return row, None
 
 
-def _trusted_hardware(row):
-    name = row.get("name","")
-    return "Arc" in name and "B60" in name
-
-
 def _selected_gpu(model, config, target=None):
     """Resolve a physical device without changing the saved stock placement."""
     if target is None or target == model.get("device"):
@@ -393,12 +334,7 @@ def _selected_gpu(model, config, target=None):
     return row
 
 
-def _require_family_gpu(family, row):
-    if family == "trusted_indexed" and not _trusted_hardware(row):
-        raise ValueError("This indexed K/V layout requires an Intel Arc Pro B60. Choose a B60 or turn off K/V offload.")
-
-
-def _gpu_choices(model, config, family):
+def _gpu_choices(model, config):
     # Present reasons for unavailable targets. Save and Load recheck the facts.
     choices = []
     for gpu in config["devices"]:
@@ -407,7 +343,6 @@ def _gpu_choices(model, config, family):
         reason, expert = "", False
         try:
             row = _selected_gpu(model, config, gpu["id"])
-            _require_family_gpu(family, row)
             expert = bool(experts.eligible(model, row, config))
         except ValueError as exc:
             reason = str(exc)
@@ -420,13 +355,12 @@ def prepare_enrollment(model, config, *, target=None):
     if active(model):
         validate_registration(model)
         return verify_export(model)
-    device = _selected_gpu(model, config, target)
-    _, hint, pinned, path = _registered_layout(model["path"],_manifest(),
-                trusted=_trusted_hardware(device),prepare=True)
+    _selected_gpu(model, config, target)
+    _, hint, _, path = _registered_layout(model["path"], _manifest())
     expected = "llm" if hint.language_ir == "openvino_model.xml" else "vlm"
     if model.get("pipeline","").removesuffix("-text") != expected:
         raise ValueError("The registered pipeline does not match the observed decoder IR.")
-    return path if pinned else _check_generic_model(path,hint,verify_hashes=True)
+    return _check_generic_model(path, hint, verify_hashes=True)
 
 
 def verify_export(model, *, first=False):
@@ -434,23 +368,22 @@ def verify_export(model, *, first=False):
         raise ValueError("Register this as a text model before enabling K/V offload.")
     _check_platform()
     try:
-        _, hint, model_manifest, path = _registered_layout(model["path"], _manifest(), trusted=_saved_trusted(model))
+        _, hint, _, path = _registered_layout(model["path"], _manifest())
         expected = "llm" if hint.language_ir == "openvino_model.xml" else "vlm"
         if model.get("pipeline").removesuffix("-text") != expected:
             raise ValueError("The registered pipeline does not match the observed decoder IR.")
-        return (_check_model(path, model_manifest, verify_hashes=first, proof=_proof(path)) if model_manifest
-                else _check_generic_model(path, hint, verify_hashes=first))
+        return _check_generic_model(path, hint, verify_hashes=first)
     except OSError as exc:
-        raise ValueError(f"Cannot verify this Qwen4 export: {exc}") from exc
+        raise ValueError(f"Cannot verify the model files: {exc}") from exc
 
 
 def _settings(model):
     return {key: copy.deepcopy(model[key]) for key in FIELDS if key in model}
 
 
-def _defaults(family="trusted_indexed"):
+def _defaults(family=TILED_INDEXED):
     from .sampling import QWEN4_THINKING
-    dense = family != "trusted_indexed"
+    dense = family != TILED_INDEXED
     sampled = {} if dense else QWEN4_THINKING
     return dict(pipeline="vlm", **({} if dense else {"memory_gib":INDEXED_RESERVATION_GIB}),
                 generation={"max_tokens": 1024, **sampled, "frequency_penalty": 0},
@@ -466,7 +399,7 @@ def _allowed_precisions(family):
     return ("u4",) if family == "dense" else ("u4", "u8", "f16")
 
 
-def _runtime_tuning(value, family="trusted_indexed"):
+def _runtime_tuning(value, family=TILED_INDEXED):
     """Apply profile defaults, keeping every supported operator override."""
     plugin = value.get("plugin_config", {})
     scheduler = value.get("scheduler_config", {})
@@ -502,15 +435,15 @@ def _runtime_tuning(value, family="trusted_indexed"):
         raise ValueError("Prompt prefix caching must be true or false.")
     multip = sc["cache_interval_multiplier"]
     batch = sc["max_num_batched_tokens"]
-    if type(multip) is not int or not 0 <= multip <= 65536:
-        raise ValueError("Set the checkpoint multiplier between 0 and 65,536.")
+    from .runtime_settings import MAX_MULTIPLIER
+    if type(multip) is not int or not 0 <= multip <= MAX_MULTIPLIER:
+        raise ValueError(f"Set the checkpoint multiplier between 0 and {MAX_MULTIPLIER:,}.")
     if type(sc["max_num_seqs"]) is not int or sc["max_num_seqs"] < 1:
         raise ValueError("The scheduler sequence limit must be a positive whole number.")
     # Both the adaptive allocator and paired prefix manager require one owner.
     # Scope this to K/V offload. The stock configuration is never modified here.
     sc["max_num_seqs"] = 1
-    if family != "trusted_indexed" and (sc["enable_prefix_caching"] or
-                             sc["cache_interval_multiplier"] != 2048):
+    if family != TILED_INDEXED and sc["enable_prefix_caching"]:
         raise ValueError(COLD_ONLY)
     if sc["enable_prefix_caching"]:
         if sc["dynamic_split_fuse"] is not True:
@@ -529,7 +462,7 @@ def _recurrent_rows(context, scheduler, draft):
     return max(3, needed)
 
 
-def _cache_bytes(context, precision, banks, family="trusted_indexed", hint=None):
+def _cache_bytes(context, precision, banks, family=TILED_INDEXED, hint=None):
     pages = (context + PAGE_TOKENS - 1) // PAGE_TOKENS + RESERVE_PAGES
     if family == "dense" and precision != "u4":
         raise ValueError("This dense cache layout supports U4 only.")
@@ -539,7 +472,7 @@ def _cache_bytes(context, precision, banks, family="trusted_indexed", hint=None)
         # Dense PA uses per-token parameter columns, not sparse PA parameter rows.
         width = ((hint.head_dim // 2 + 15) // 16) * 16
         per_pair = hint.kv_heads * (12 * hint.head_dim + 16 * (width + 4))
-    elif family == "indexed":
+    elif family == "indexed" or hint is not None:
         if hint is None:
             raise ValueError("Missing compiled-layout discovery hint.")
         bits = {"u4":4,"u8":8,"f16":16}[precision]
@@ -549,7 +482,9 @@ def _cache_bytes(context, precision, banks, family="trusted_indexed", hint=None)
         per_pair = hint.kv_heads * (k_rows + v_rows) * width
     else:
         per_pair = PACKED_PAIR_BYTES_PER_PAGE[precision]
-    host_index_bytes = QSA_HOST_BYTES_PER_PAGE if family == "trusted_indexed" else 0
+    host_index_bytes = 0
+    if family == TILED_INDEXED:
+        host_index_bytes = getattr(hint, "index_host_bytes_per_page", 0) or QSA_HOST_BYTES_PER_PAGE
     requested = pages * (host_index_bytes + banks * per_pair)
     return pages, per_pair, host_index_bytes, requested
 
@@ -594,7 +529,7 @@ def _guard_generic_cache(plan, *, shared_ram=False, read_ram=None, read_commit=N
                              "Lower the context or close memory-heavy apps.")
 
 
-def _tuned(model, family="trusted_indexed", hint=None, *, target_device=None):
+def _tuned(model, family=TILED_INDEXED, hint=None, *, target_device=None):
     defaults = _defaults(family)
     pref = model.get(PREFS, {})
     source = pref.get("stock", {}) if active(model) else model
@@ -603,7 +538,7 @@ def _tuned(model, family="trusted_indexed", hint=None, *, target_device=None):
             defaults[field] = copy.deepcopy(source[field])
     saved = pref.get("experimental", {})
     declared = pref.get("layout_identity")
-    if hint is not None and (declared != [family, hint.ir_sha256]) and (declared is not None or family != "trusted_indexed"):
+    if hint is not None and (declared != [family, hint.ir_sha256]) and (declared is not None or family != TILED_INDEXED):
         saved = {}
     # Experimental reservations are adapter-specific. After restoring stock
     # and switching GPUs, keep other user tuning, but start from the new stock
@@ -615,7 +550,7 @@ def _tuned(model, family="trusted_indexed", hint=None, *, target_device=None):
     return defaults
 
 
-def _validate_tuning(value, native_context_limit, banks=None, family="trusted_indexed", hint=None):
+def _validate_tuning(value, native_context_limit, banks=None, family=TILED_INDEXED, hint=None):
     from .sampling import FIELDS as sample_fields, validate as validate_sampling
     from .request_options import template_overrides
     fixed = _defaults(family)
@@ -658,8 +593,12 @@ def _validate_tuning(value, native_context_limit, banks=None, family="trusted_in
     if (mtp.get("enabled") or "num_assistant_tokens" in mtp) and (type(count) is not int or not 1 <= count <= MAX_DRAFT_TOKENS):
         raise ValueError(f"Select 1 to {MAX_DRAFT_TOKENS} draft tokens per step.")
     draft = count if mtp.get("enabled") else 0
-    if family != "trusted_indexed" and draft:
+    if family != TILED_INDEXED and draft:
         raise ValueError(COLD_ONLY)
+    if draft and hint is not None and not hint.has_mtp:
+        raise ValueError("The selected export has no complete MTP draft. Select a model with its draft XML and BIN or turn off MTP.")
+    if scheduler["enable_prefix_caching"] and hint is not None and not hint.recurrent_count:
+        raise ValueError("Prompt reuse on this K/V route needs recurrent checkpoints. Disable reuse or K/V offload.")
     if scheduler["enable_prefix_caching"] and draft:
         raise ValueError("Experimental prompt reuse currently requires MTP off. Turn either setting off.")
     if draft and scheduler["max_num_batched_tokens"] < draft + 1:
@@ -687,13 +626,13 @@ def validate_registration(model, *, allow_blocked=False):
             return
         raise ValueError("The registered path changed. Save stock settings and reverify the model.")
     try:
-        family, hint, _, _ = _registered_layout(model["path"], _manifest(), trusted=_saved_trusted(model))
+        family, hint, _, _ = _registered_layout(model["path"], _manifest())
     except (OSError, ValueError, KeyError, TypeError):
         if allow_blocked:
             return
         raise
     stored = pref.get("layout_identity")
-    if (stored is not None or family != "trusted_indexed") and stored != [family, hint.ir_sha256]:
+    if (stored is not None or family != TILED_INDEXED) and stored != [family, hint.ir_sha256]:
         if allow_blocked:
             return
         raise ValueError("Experimental cache layout changed. Disable the switch and reverify the model.")
@@ -722,27 +661,15 @@ def profile_ui(model, config):
         manifest = _manifest()
         if on:
             validate_registration(model)
-        family, hint, model_manifest, path = _registered_layout(model["path"], manifest,
-                trusted=_saved_trusted(model) if on else bool(device and _trusted_hardware(device)),
-                provisional=not on)
+        family, hint, _, path = _registered_layout(model["path"], manifest)
         if inactive_reason:
             raise ValueError(inactive_reason)
-        _require_family_gpu(family, device)
         expect = "llm" if hint.language_ir == "openvino_model.xml" else "vlm"
         if model["pipeline"].removesuffix("-text") != expect:
             raise ValueError("Registered pipeline disagrees with the decoder IR.")
-        if model_manifest:
-            files = model_manifest["model_files"]
-            _model_snapshot(path, model_manifest)
-            if _sha(path / "quantization-recipe.json") != files["quantization-recipe.json"]["sha256"]:
-                raise ValueError("Different export")
-        else:
-            _generic_snapshot(path,hint)
+        _generic_snapshot(path, hint)
         try:
-            if model_manifest:
-                _check_model(path, model_manifest, proof=_proof(path))
-            else:
-                _check_generic_model(path, hint)
+            _check_generic_model(path, hint)
             verified = True
         except ValueError:
             if on:
@@ -760,8 +687,8 @@ def profile_ui(model, config):
                 "kv_heads": observed.kv_heads, "head_dim": observed.head_dim,
                 "context_limit": observed.max_context, "verified": False,
                 "note": inactive_reason or str(exc)}}
-    dense = family != "trusted_indexed"
-    default_banks = 0 if dense else DEFAULT_PACKED_BANKS
+    dense = family != TILED_INDEXED
+    default_banks = 0 if dense else min(hint.bank_count, DEFAULT_PACKED_BANKS)
     bank_value = pref.get("banks", default_banks) if pref.get("layout_identity") in (None, [family, hint.ir_sha256]) else default_banks
     shown = _tuned(model, family, hint, target_device=device["id"])
     shown["pipeline"] = model["pipeline"].removesuffix("-text")
@@ -771,7 +698,7 @@ def profile_ui(model, config):
     defaults = _defaults(family)
     defaults.setdefault("memory_gib", shown["memory_gib"])
     from .runtime_overlay import model_status as d11_status
-    planning = {"minimum_gib": 0 if dense else INDEXED_RESERVATION_GIB,
+    planning = {"minimum_gib": 0,
                 "weight_floor_gib": device_placement.stored_weights_gib(model) or 0}
     if eligible:
         # A removable export may disappear between discovery and a state poll.
@@ -783,18 +710,20 @@ def profile_ui(model, config):
                 planning.update(language_bytes=weights.stat().st_size,
                                 ngram_bytes=ngram.stat().st_size if ngram else 0,
                                 page_tokens=PAGE_TOKENS, reserve_pages=RESERVE_PAGES,
-                                host_index_bytes=0 if dense else QSA_HOST_BYTES_PER_PAGE,
+                                host_index_bytes=_cache_bytes(0, "u4", 0, family, hint)[2],
                                 pair_bytes={k: _cache_bytes(0, k, 0, family, hint)[1] for k in _allowed_precisions(family)})
         except OSError:
             pass
     return {"long_context": {"enabled": on, "verified": verified, "kv_family": family,
-            "planning": planning, "targets": _gpu_choices(model, config, family),
+            "planning": planning, "targets": _gpu_choices(model, config),
             "d11": d11_status(), "expert_available": eligible, "expert_percent": rate,
-            "bank_kind": hint.family, "cold_only": family != "trusted_indexed",
-            "vision_input": not dense or dense_vision(path, hint),
+            "bank_kind": hint.family, "cold_only": family != TILED_INDEXED,
+            "vision_input": dense_vision(path, hint),
             "device": device["id"], "shares_system_memory": device.get("device_type") == "integrated",
             "banks": bank_value, "bank_total": hint.bank_count, "context_limit": hint.max_context,
-            "budget": device.get("budget_gib", 0), "context_presets": [] if dense else CONTEXT_PRESETS,
+            "budget": device.get("budget_gib", 0), "context_presets": [
+                item for item in CONTEXT_PRESETS if not dense and hint.max_context >= item["context"]
+                and hint.bank_count >= item["banks"] and (not item["reuse"] or hint.recurrent_count)],
             "max_expanded_prompt": hint.max_context,
             "runtime_locks": {**VALUE_LOCKS, **(DENSE_LAYOUT_LOCKS if dense else {})},
             "runtime_defaults": defaults, "mtp_draft_max": MAX_DRAFT_TOKENS,
@@ -826,15 +755,12 @@ def save_dev_settings(model, body, config, *, preview=False):
             raise ValueError("Choose a physical GPU for K/V offload.")
         device = _selected_gpu(model, config, body.get(TARGET))
         target = device["id"]
-        family, hint, _, _ = _registered_layout(model["path"], _manifest(),
-                trusted=_saved_trusted(model) if active(model) else _trusted_hardware(device),
-                provisional=preview and not active(model))
-        _require_family_gpu(family, device)
+        family, hint, _, _ = _registered_layout(model["path"], _manifest())
         layout_identity = [family, hint.ir_sha256]
         previous = pref.get("layout_identity")
-        if active(model) and (previous is not None or family != "trusted_indexed") and previous != layout_identity:
+        if active(model) and (previous is not None or family != TILED_INDEXED) and previous != layout_identity:
             raise ValueError("Experimental cache layout changed. Disable the switch first.")
-        default_banks = 0 if family != "trusted_indexed" else DEFAULT_PACKED_BANKS
+        default_banks = 0 if family != TILED_INDEXED else min(hint.bank_count, DEFAULT_PACKED_BANKS)
         persisted_banks = pref.get("banks", default_banks) if previous in (None, layout_identity) else default_banks
         banks = _split(body.get(SPLIT, persisted_banks), hint.bank_count)
         restored = _tuned(model, family, hint, target_device=target)
@@ -890,7 +816,7 @@ def handshake(model):
         return None
     validate_registration(model)
     bundle = _manifest()
-    family, hint, _, _ = _registered_layout(model["path"], bundle, trusted=_saved_trusted(model))
+    family, hint, _, _ = _registered_layout(model["path"], bundle)
     placement = bundle["profiles"][PROFILE]
     native = placement["native"]
     configured = model["context_limit"]
@@ -906,6 +832,8 @@ def handshake(model):
             "kv_ram_offload_banks": model[SPLIT], "kv_packed_bank_total": hint.bank_count, "target_device": model["device"],
             "kv_precision": precision, "kv_native_placement": native_placement,
             "kv_host_bytes_estimate": estimated_host,
+            "index_summary_bytes_per_page": hint.index_summary_bytes_per_page,
+            "recurrent_bytes_per_row": hint.recurrent_bytes_per_row,
             "kv_device_bytes_estimate": estimated_pages * pair_bytes * (hint.bank_count - model[SPLIT]),
             "mtp_draft_tokens": draft,
             "prefix_caching": scheduler["enable_prefix_caching"],
@@ -949,7 +877,7 @@ def worker_bootstrap(model):
     manifest = _manifest()
     if manifest.get("adaptive_cpu_qa_only"):
         raise ValueError("CPU-only QA stage: no adaptive GPU inference is available.")
-    model_dir = verify_export(model)
+    verify_export(model)
     placement = model.get("_placement", {})
     target = identity["target_device"]
     if experts.enabled(model):
@@ -963,8 +891,8 @@ def worker_bootstrap(model):
                  and "_d11_expert_plan" not in model)
     if not valid or model.get("_manual_affinity") or model.get("_image_operation"):
         raise ValueError("The scheduled GPU differs from the verified single-device K/V placement. No fallback was attempted.")
-    if identity["kv_family"] == "trusted_indexed":
-        _guard_pinned_r4b_host(model_dir)
+    if identity["kv_family"] == TILED_INDEXED:
+        _guard_tiled_host(model.get("plugin_config", {}).get("CACHE_DIR"))
     if identity.get("contract") != pair.ABI or identity["pair_sha256"] != pair.active_id():
         raise ValueError("The selected experimental runtime changed. Reload the model.")
     return bootstrap_native(identity)
@@ -988,7 +916,7 @@ def bootstrap_native(identity):
     for key in ("OV_TOKENIZER_PREBUILD_EXTENSION_PATH", "OpenVINO_DIR", "OPENVINO_LIB_PATHS"):
         os.environ.pop(key, None)
     os.environ["OPENVINO_TOKENIZERS_PATH_GENAI"] = str(site / "openvino_tokenizers/lib/openvino_tokenizers.dll")
-    if identity["kv_family"] == "trusted_indexed":
+    if identity["kv_family"] == TILED_INDEXED:
         os.environ.update({
         "LR_R4B_POSITION_IDS_REF_512K": "1",
         "LR_OV_QSA_PREFILL_STAGE": "1",
@@ -1044,16 +972,14 @@ def pipeline_setup(profile, genai, ov, model):
         raise ValueError("The selected GPU does not advertise OpenVINO remote USM K/V support.")
     if _loaded_path("openvino_intel_gpu_plugin.dll") != native / "openvino_intel_gpu_plugin.dll":
         raise RuntimeError("The verified Intel GPU plugin did not load.")
-    indexed = expected["kv_family"] == "trusted_indexed"
+    indexed = expected["kv_family"] == TILED_INDEXED
     if indexed:
-        if not _trusted_hardware({"name":str(core.get_property(target,"FULL_DEVICE_NAME"))}):
-            raise ValueError("The tuned indexed profile is not available on the selected GPU. Disable it, then select generic placement.")
         if core.get_property(target, "LR_QSA_VERIFY_TRANSPORT_V1") != 1:
             raise RuntimeError("The selected GPU plugin lacks the tuned indexed capabilities.")
         # Check current resources at load, not a validation-only limit at save.
         # Indexed N-gram prefill may hold one FP32 vector of width 2048 per token.
         workspace = expected["context_limit"] * 2048 * 4
-        _guard_generic_cache(expected, additional_host_bytes=workspace)
+        _guard_generic_cache(expected, shared_ram=_device_type(core, target, "") != "discrete", additional_host_bytes=workspace)
     else:
         _guard_generic_cache(expected, shared_ram=_device_type(core,target,"") != "discrete")
     plugin, scheduler = _runtime_tuning(model, expected["kv_family"])
@@ -1078,7 +1004,7 @@ def pipeline_setup(profile, genai, ov, model):
             gpu["CACHE_DIR"] = str(Path(gpu["CACHE_DIR"]) / ("expert-" + expected["expert_plan_sha256"]))
     language.update(gpu)
     if not indexed:
-        language["INFERENCE_PRECISION_HINT"] = "f16"
+        language.setdefault("INFERENCE_PRECISION_HINT", "f16")
     roles = {"language_model": language}
     if cpu and indexed:
         roles["ngram_embeddings"] = cpu
@@ -1143,8 +1069,13 @@ def cache_admission_failure(error, model, properties):
     settings = {"context_limit": model["context_limit"], "kv_ram_offload_banks": model[SPLIT]}
     message = [f"OpenVINO could not reserve cache for the configured {model['context_limit']:,}-token capacity, "
                "even for a short prompt. Raising the planning budget does not add GPU memory."]
-    if _saved_trusted(model) and language.get("LR_PRIVATE_QSA_TRANSPORT_V1") and not model.get("mtp", {}).get("enabled"):
-        if model[SPLIT] < 10:
+    if _uses_index_transport(model) and language.get("LR_PRIVATE_QSA_TRANSPORT_V1") and not model.get("mtp", {}).get("enabled"):
+        # The failing model may have fewer or more banks than the reference
+        # export. Use the exact layout passed to the allocator, without trying
+        # to re-read the model or masking the original allocation error.
+        fields = str(language[PRIVATE_KV_PLACEMENT]).split(":")
+        if (len(fields) == 6 and fields[0] == "indexed" and re.fullmatch(r"[0-9]{1,3}", fields[1])
+                and fields[-1] == str(model[SPLIT]) and model[SPLIT] < int(fields[1]) <= 256):
             message.append("You can try moving more K/V banks to RAM if the machine has enough memory.")
         scheduler = properties.get("scheduler_config")
         if getattr(scheduler, "enable_prefix_caching", False):
@@ -1157,25 +1088,23 @@ def cache_admission_failure(error, model, properties):
             "error": " ".join(message)}
 
 
-def _cold_preview(model):
-    identity = model.get(PREFS, {}).get("layout_identity")
-    return isinstance(identity, list) and len(identity) == 2 and identity[0] != "trusted_indexed"
-
-
 def supports_images(model):
     if model.get("pipeline") not in {"vlm", "vlm-text"}:
         return False
-    if not active(model) or not _cold_preview(model):
+    if not active(model):
         return True
     # Registration stores a layout identity, never a client-controlled vision
     # flag. Keep cache ownership independent of the presence of images.
-    family, digest = model[PREFS]["layout_identity"]
-    if family != "dense" or model.get("plugin_config", {}).get("KV_CACHE_PRECISION", "u4") != "u4":
-        return False
     try:
         path = Path(model["path"]).resolve(strict=True)
         hint = _observe_layout(path)
-        if hint.ir_sha256 != digest or not dense_vision(path, hint):
+        declared = model[PREFS].get("layout_identity")
+        family = TILED_INDEXED if hint.ngram_input else hint.family
+        if declared is not None and declared != [family, hint.ir_sha256]:
+            return False
+        if model.get("plugin_config", {}).get("KV_CACHE_PRECISION", "u4") not in _allowed_precisions(family):
+            return False
+        if not dense_vision(path, hint):
             return False
         _check_generic_model(path, hint)
         return True
@@ -1190,8 +1119,8 @@ def check_submission(model, cap, messages=None):
         raise ValueError("Use a positive generation budget within your context limit.")
     if any(not isinstance(row, dict) for row in messages or ()):
         raise ValueError("Every message must be an object.")
-    if _cold_preview(model):
-        for row in messages or ():
+    if messages:
+        for row in messages:
             parts = row.get("content")
             if isinstance(parts, list) and any(isinstance(p, dict) and p.get("type") in {"image", "image_url", "input_image"} for p in parts):
                 if not supports_images(model):
@@ -1242,7 +1171,7 @@ def check_media_room(model, prepared, cap):
         if reserve:
             raise ValueError(f"Leave room for up to {reserve:,} visual tokens or shorten this conversation.")
         raise ValueError(f"Prompt and output budget exceed {model['context_limit']:,} tokens.")
-    _, scheduler = _runtime_tuning(model, model.get(PREFS, {}).get("layout_identity", ["trusted_indexed"])[0])
+    _, scheduler = _runtime_tuning(model, model.get(PREFS, {}).get("layout_identity", [TILED_INDEXED])[0])
     if (not scheduler["dynamic_split_fuse"]
             and count + reserve > scheduler["max_num_batched_tokens"]):
         raise ValueError("Dynamic split / fuse is off: the prompt must fit within one scheduler step. "
@@ -1254,14 +1183,11 @@ def image_reserve(model, images):
     # Both admitted VLM interfaces use grid-based smart_resize. Round dimensions
     # upwards and ignore downscaling. Keep placeholder/wrapper headroom.
     import math
-    if _cold_preview(model):
-        # Exact grid validated by dense_vision. Do not reread mutable files
-        # between that check and the reservation.
-        factor, minimum = 32, 65536
-    else:
-        cfg = json.loads((Path(model["path"]) / "preprocessor_config.json").read_bytes())
-        factor = int(cfg.get("patch_size") or 16) * int(cfg.get("merge_size") or 2)
-        minimum = int(cfg.get("min_pixels") or (cfg.get("size") or {}).get("shortest_edge") or 65536)
+    path = Path(model["path"]).resolve(strict=True)
+    grid = vision_grid(path, _observe_layout(path))
+    if not grid:
+        raise ValueError(NO_VISION)
+    factor, minimum = grid
     reserve = 0
     for image in images:
         w, h = image["width"], image["height"]

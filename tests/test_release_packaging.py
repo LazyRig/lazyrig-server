@@ -165,7 +165,7 @@ class SplitArchiveTests(unittest.TestCase):
             '.gitignore', '.gitattributes', '.github/workflows/tests.yml',
             'tools/build_release.py', 'tests/test_release_packaging.py', 'tests/support.py',
             'tests/test_mcp_host.py', 'tests/test_mcp_bundle.py', 'tests/mcp_fixture.py',
-            'tests/mcp_client_contract.cjs',
+            'tests/mcp_client_contract.cjs', 'tests/model_presets_fixture.py',
         }
         self.assertFalse(needed - files.keys())
         self.assertNotIn('CREATOR-START-HERE.md', files)
@@ -251,7 +251,10 @@ class SplitArchiveTests(unittest.TestCase):
             groups = json.loads(files['licenses/COMPONENTS.json'])
             source = json.loads(files['licenses/NATIVE-SOURCES.json'])
             self.assertEqual(groups['build'], __build__)
-            self.assertEqual(groups['native_build'], __build__)
+            # App-only patches do not reissue the qualified native source record.
+            self.assertEqual(groups['native_build'], '20261216.1')
+            self.assertEqual(hashlib.sha256(files['licenses/NATIVE-SOURCES.json']).hexdigest(),
+                             json.loads(files['runtime-packs/seed/manifest.json'])['native_provenance_sha256'])
             self.assertEqual(source['app_build'], groups['native_build'])
             self.assertFalse(groups['shared'].keys() & groups['source_only'].keys())
             names = set(groups['shared'])

@@ -398,8 +398,7 @@ class Service:
                 raise ValueError(reason)
             # Surface real layout gates, even when no partial inventory exists.
             dev._check_platform()
-            dev._registered_layout(model["path"], dev._manifest(),
-                                   trusted=dev._trusted_hardware(target), provisional=True)
+            dev._registered_layout(model["path"], dev._manifest())
             raise ValueError("No supported K/V layout for this export. Choose a compatible export or turn off K/V offload.")
         # Return public, new-export metadata only, never the registration or a proof.
         keys = ("bank_total", "bank_kind", "kv_family", "context_limit", "cold_only", "vision_input", "expert_available",
@@ -694,6 +693,11 @@ class Service:
                 return {"max_num_batched_tokens": 256}
         return {}
 
+    @staticmethod
+    def _qwen4_scheduler():
+        return {'cache_size': 0, 'enable_prefix_caching': True,
+                'max_num_batched_tokens': 2048, 'max_num_seqs': 1, 'dynamic_split_fuse': True}
+
     def _apply_qwen4_b60_profile(self, model, body, report):
         """Apply the measured single-GPU profile only to new 24 GiB Qwen4 imports."""
         if (not report.get('is_qwen4') or report.get('weight_bits') not in (4, 8)
@@ -710,10 +714,7 @@ class Service:
             return
         int8_weights = report['weight_bits'] == 8
         model['plugin_config'] = {'KV_CACHE_PRECISION': 'u8' if int8_weights else 'u4'}
-        model['scheduler_config'] = {
-            'cache_size': 0, 'enable_prefix_caching': True,
-            'max_num_batched_tokens': 2048, 'max_num_seqs': 1, 'dynamic_split_fuse': True,
-        }
+        model['scheduler_config'] = self._qwen4_scheduler()
         model['mtp'] = {'enabled': False}
         if (report['weight_bits'] == 8 and 'placement' not in body
                 and self._registration_hardware('CPU') and placement.expert_export(model)):
@@ -755,21 +756,28 @@ class Service:
                 'scheduler_config': profile.get('scheduler_config', {})}
 
     def _stock_context_preset(self, model):
-        """Use the same inspected model, device tier and defaults as registration."""
-        report = model.get("inspection")
+        """An explicit recipe is independent of automatic device/weight defaults."""
         device = model.get("device")
-        if (not isinstance(report, dict) or report.get("is_qwen4") is not True
-                or report.get("weight_bits") != 4 or placement.has_managed_properties(model) or model.get("pipeline") != "vlm"
-                or model.get("task") != "text-generation" or not device
-                or type(report.get("declared_context_limit")) is not int
-                or report["declared_context_limit"] < 131072
-                or discrete_vram_tier(self._registration_hardware(device)) != 24):
+        if (model.get("task") != "text-generation" or model.get("pipeline") not in {"llm", "vlm", "vlm-text"}
+                or not device or device.split(".")[0] not in {"GPU", "CPU"}):
+            return None
+        report = model.get("inspection") or {}
+        limit = report.get("declared_context_limit")
+        qwen4 = is_qwen4_export(model)
+        if not qwen4 or type(limit) is not int:
+            try:
+                hint = long_context_dev._observe_layout(Path(model["path"]).resolve(strict=True))
+            except (OSError, ValueError, TypeError, KeyError):
+                return None
+            qwen4 = qwen4 or (hint.family == "indexed" and hint.ngram_input)
+            limit = hint.max_context
+        if not qwen4 or limit < 131072:
             return None
         info = {**report, "path": model["path"], "pipeline": model["pipeline"]}
         defaults = self._model_editor_defaults(info, device)
-        if (defaults["context_limit"] != 131072
-                or defaults["scheduler_config"].get("enable_prefix_caching") is not True):
-            return None
+        defaults.update(context_limit=131072, generation={"max_tokens": 65536},
+                        scheduler_config=self._qwen4_scheduler(), mtp={"enabled": False},
+                        plugin_config={"KV_CACHE_PRECISION": "u8" if device.split(".")[0] == "CPU" else "u4"})
         return {"label": model_presets.STOCK, "settings": defaults}
 
     def _context_choices(self, model):

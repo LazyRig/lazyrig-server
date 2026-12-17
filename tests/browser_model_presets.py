@@ -131,7 +131,7 @@ def run():
             expect(picker).to_be_visible()
             picker.locator('summary').click()
             expect(picker.locator('[data-placement-primary] option[value="GPU.0"]')).to_be_disabled()
-            expect(picker.locator('[data-placement-note]')).to_contain_text('B60')
+            expect(picker.locator('[data-placement-note]')).to_contain_text('cannot stream expert weights')
             picker.locator('[data-placement-primary]').select_option('GPU.2')
             with page.expect_response(lambda r:r.url.endswith('/api/settings')) as changed:
                 picker.locator('[data-placement-apply]').click()

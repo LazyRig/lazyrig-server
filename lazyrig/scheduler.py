@@ -101,7 +101,7 @@ class Scheduler:
             key = placement.canonical_device(device, self.config['devices'])
             result[key] = result.get(key, 0.0) + float(amount)
         if model.get("experimental_long_context"):
-            from .long_context_dev import _gpu_target, _saved_trusted, INDEXED_RESERVATION_GIB
+            from .long_context_dev import _gpu_target
 
             target = placement.canonical_device(self._target(model), self.config['devices'])
             expert = model.get("placement", {}).get("mode") == placement.EXPERT_MODE
@@ -113,12 +113,10 @@ class Scheduler:
                 raise PlacementAdmissionError(
                     "Experimental K/V offload requires one resolved GPU reservation.",
                     error_code="invalid_experimental_placement")
-            # Exclusive residency on the selected GPU, without increasing its
-            # configured budget or charging another adapter. Keep the existing
-            # minimum for the verified indexed profile, not for generic models.
-            minimum = INDEXED_RESERVATION_GIB if _saved_trusted(model) else 0.0
+            # Reserve this GPU exclusively. The user reservation is still
+            # enforced even when it exceeds the adapter's saved budget.
             budget = float(self._device_config(target)['budget_gib'])
-            result[target] = max(result[target], budget, minimum)
+            result[target] = max(result[target], budget)
         for device in mtp_devices(model):
             key = placement.canonical_device(device, self.config['devices'])
             # The head also uses a grafted LM output layer and runtime cache.

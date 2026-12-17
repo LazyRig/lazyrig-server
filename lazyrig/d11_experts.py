@@ -104,8 +104,8 @@ def _costs(cache, files, rate):
     # eligibility, workspace and driver memory remain runtime decisions.
     gpu = (language * (100 - rate) + 99) // 100 + cache["kv_device_bytes_estimate"]
     if cache["kv_family"] == "trusted_indexed":
-        gpu += cache["num_kv_blocks"] * 10240  # ten pooled QSA summaries
-        gpu += cache["num_linear_attention_blocks"] * 33587200
+        gpu += cache["num_kv_blocks"] * (cache.get("index_summary_bytes_per_page") or 10240)
+        gpu += cache["num_linear_attention_blocks"] * (cache.get("recurrent_bytes_per_row") or 33587200)
     return mapped, host, gpu
 
 
@@ -158,10 +158,16 @@ def contract(model, cache, hint, bundle):
             floor > float(model["memory_gib"]) * GIB or plan.get("properties") != props or
             plan.get("shared_memory_attempt") is not False):
         raise ValueError("The planned Expert offload route, weight path, ratio or memory reservation changed. Load again.")
-    if cache["kv_family"] == "trusted_indexed":
-        weight_hash = bundle["model_files"][weights.name]["sha256"]
+    receipt = _proof(root).with_suffix(".adaptive.json")
+    if receipt.is_file():
+        weight_hash = json.loads(receipt.read_bytes())["component_sha256"][weights.name]
     else:
-        weight_hash = json.loads(_proof(root).with_suffix(".adaptive.json").read_bytes())["component_sha256"][weights.name]
+        # Old verified registrations had no per-component receipt. Only
+        # accept the old digest if that exact registration still verifies.
+        from .long_context_dev import _matches_legacy_proof
+        if not _matches_legacy_proof(root, _proof(root)):
+            raise ValueError("Verify the current model folder before enabling Expert offload.")
+        weight_hash = bundle["model_files"][weights.name]["sha256"]
     key = _digest([cache["pair_sha256"], adapter, model["id"], str(root), hint.ir_sha256, weight_hash,
                    props, rate, cache["kv_native_placement"], cache["num_kv_blocks"], cache["prefix_caching"],
                    cache["batch"], cache["checkpoint_multiplier"], cache["num_linear_attention_blocks"]])

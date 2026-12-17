@@ -53,6 +53,8 @@ class ProfileTests(unittest.TestCase):
     def setUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.stock, self.config, self.layout = fixture(root)
+        self.enterContext(patch.object(kv, 'ROOT', root))
+        kv._check_generic_model(root, self.layout[1], verify_hashes=True)
         self.enterContext(patch.object(kv, '_registered_layout', return_value=self.layout))
 
     def test_preset_accounting_edit_and_stock_round_trip(self):
@@ -158,6 +160,224 @@ class ProfileTests(unittest.TestCase):
         self.config['devices'][1]['budget_gib'] = host - 1
         with self.assertRaisesRegex(ValueError, 'CPU budget'):
             placement.prepare(model, self.config)
+
+
+class ExportCompatibilityTests(unittest.TestCase):
+    """No artifact allowlist, no runtime imports, no mock of the layout reader."""
+    def setUp(self):
+        self.temp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.object(kv, 'ROOT', self.temp))
+        self.enterContext(patch.object(kv, '_check_platform'))
+        self.stock, self.devices, _ = fixture(self.temp)
+        self.devices['devices'][0]['name'] = 'Different OpenVINO GPU'
+        self.stock['inspection'] = {'is_qwen4': True, 'declared_context_limit': 1048576}
+        self.enterContext(patch.object(kv, '_manifest', return_value={
+            'adaptive_kv_placement': 1, 'model_files': {},
+            'profiles': {kv.PROFILE: {'native': {'openvino_genai.dll':'x', 'openvino_intel_gpu_plugin.dll':'y'},
+                                      'candidate':'test'}}}))
+        self.enterContext(patch('lazyrig.runtime_overlay.model_status', return_value={'status': 'Unverified'}))
+
+    def make_export(self, name, bits=4, maximum=1048576):
+        directory = self.temp / name
+        directory.mkdir()
+        (directory/'config.json').write_text(json.dumps({
+            'model_type':'qwen4_moe', 'text_config':{'max_position_embeddings':maximum,
+            'hidden_size':2048, 'layer_types':['linear_attention', 'indexed_attention']*5},
+            'other_metadata':name}, indent=2))
+        (directory/'openvino_config.json').write_text(json.dumps({'quantization_config':{'bits':bits}}))
+
+        def port(dtype, dims, alias=''):
+            names = f' names="{alias}"' if alias else ''
+            return f'<port id="0" precision="{dtype}"{names}>'+''.join(f'<dim>{i}</dim>' for i in dims)+'</port>'
+
+        def parameter(i, alias, dtype, dims):
+            return f'<layer type="Parameter" id="{i}" name="param{i}"><output>{port(dtype,dims,alias)}</output></layer>'
+
+        def write(stem, ir, edges=''):
+            graph = directory/f'openvino_{stem}_model.xml'
+            graph.write_text(f'<net name="{name}" version="11"><layers>{ir}</layers><edges>{edges}</edges></net>')
+            graph.with_suffix('.bin').write_bytes(bytes([bits])*24)
+
+        def plane(n, key, shape):
+            return (f'<layer type="ReadValue"><data variable_id="cache_params.past.{key}.{n}cache_params.present.{key}.{n}" '
+                    f'variable_shape="{shape}"/></layer>')
+
+        ir = parameter(1,'ngram_embeddings','FP32',(-1,-1,1,2048))
+        ir += parameter(2,'inputs_embeds','FP32',(-1,-1,2048)) + parameter(3,'position_ids','I64',(4,-1,-1))
+        for i in range(5):
+            ir += plane(i,'key','-1,2,-1,256') + plane(i,'value','-1,2,-1,256')
+            ir += plane(i,'ssm','-1,32,128,128') + plane(i,'conv','-1,8192,4')
+            ir += ('<layer type="SparseAttention"/><layer type="SparseAttentionIndexer"/>'
+                   '<layer type="Loop"/><layer type="GroupConvolution"/>')
+        write('language', ir)
+        ng = parameter(0,'input_ids','I64',(-1,-1)) + parameter(1,'ngram_history','I64',(-1,2))
+        ng += f'<layer id="2" type="Const"><data offset="0" size="24" element_type="i{bits}"/></layer>'
+        edges = ''
+        for n, key, dtype, dims in ((3,'ngram_embeddings','FP32',(-1,-1,1,2048)),(4,'new_ngram_history','I64',(-1,2))):
+            value = port(dtype,dims)
+            ng += (f'<layer id="{n}" type="Gather"><output>{value}</output></layer>'
+                   f'<layer type="Result" id="{n+2}" name="Result_{n}" output_names="{key}"><input>{value}</input></layer>')
+            edges += f'<edge from-layer="{n}" from-port="0" to-layer="{n+2}" to-port="0"/>'
+        write('ngram_embeddings', ng, edges)
+        model = copy.deepcopy(self.stock)
+        model.update(path=str(directory), name='Unrelated alias '+name)
+        return model, directory
+
+    def test_layout_and_files_are_independent_of_qualification(self):
+        fingerprints = set()
+        for name, bits in [('renamed',4),('other-origin',8),('new-format',16)]:
+            model, directory = self.make_export(name,bits)
+            saved = copy.deepcopy(model)
+            ui = kv.profile_ui(model,self.devices)['long_context']
+            self.assertEqual(ui['context_presets'][0]['context'], 524288)
+            self.assertEqual(ui['d11']['status'],'Unverified')
+            self.assertFalse(ui['verified'])
+            self.assertFalse(ui['cold_only'])
+            self.assertFalse(ui['vision_input'])
+            self.assertFalse(ui['targets'][0]['reason'])
+            self.assertEqual(ui['bank_total'],5)
+            kv.prepare_enrollment(model,self.devices)
+            body = selection(model, kv.CONTEXT_PRESETS[0])
+            kv.save_dev_settings(model,body,self.devices)
+            proof = kv.handshake(model)
+            self.assertEqual(proof['kv_native_placement'],'indexed:5:2:256:u4:4')
+            self.assertEqual((proof['num_kv_blocks'],proof['num_linear_attention_blocks']), (32832,18))
+            fingerprints.add(model[kv.PREFS]['layout_identity'][1])
+            self.assertEqual(kv.verify_export(model),directory)
+            self.assertTrue(kv.profile_ui(model,self.devices)['long_context']['verified'])
+            for precision in ('u4','u8','f16'):
+                kv.save_dev_settings(model, {**body, 'context_limit':1048576,
+                    'scheduler_config': {'enable_prefix_caching':False, 'cache_interval_multiplier':70000},
+                    'plugin_config':{'KV_CACHE_PRECISION':precision}},self.devices)
+                result = kv.handshake(model)
+                self.assertEqual(result['num_kv_blocks'],65600)
+                self.assertEqual(result['kv_precision'],precision)
+                self.assertEqual(result['num_linear_attention_blocks'],1)
+            (directory/'openvino_ngram_embeddings_model.bin').write_bytes(b'a'*25)
+            with self.assertRaisesRegex(ValueError,'changed'):
+                kv.verify_export(model)
+            kv.save_dev_settings(model,{'model':model['id'],kv.SWITCH:False},self.devices)
+            self.assertEqual({k:v for k,v in model.items() if k!=kv.PREFS},saved)
+        self.assertEqual(len(fingerprints),3)
+
+    def test_negative_contracts_do_not_turn_into_stock_fallbacks(self):
+        model, directory = self.make_export('constraints')
+        original = copy.deepcopy(model)
+        body = selection(model,kv.CONTEXT_PRESETS[0])
+        for override, error in (({'context_limit':1048577},'native limit'),
+                                ({kv.SPLIT:6},'bank'),
+                                ({'plugin_config':{'KV_CACHE_PRECISION':'f32'}},'FP16'),
+                                ({'scheduler_config':{'use_sparse_attention':True}},'Tri-shape'),
+                                ({'mtp':{'enabled':True,'num_assistant_tokens':2}},'draft'),
+                                ({'scheduler_config':{'max_num_batched_tokens':123,'enable_prefix_caching':True}},'multiple')):
+            with self.subTest(override=override),self.assertRaisesRegex(ValueError,error):
+                kv.save_dev_settings(model,{**body,**override},self.devices)
+            self.assertEqual(model,original)
+        self.devices['devices'][0]['kv_remote_memory'] = False
+        with self.assertRaisesRegex(ValueError,'USM'):
+            kv.save_dev_settings(model,body,self.devices)
+        self.devices['devices'][0]['kv_remote_memory'] = True
+        xml = directory/'openvino_ngram_embeddings_model.xml'
+        old = xml.read_text()
+        for bad, error in (('2048','output'),('new_ngram_history','history'),('to-layer="5"','disconnected')):
+            xml.write_text(old.replace(bad,'97' if bad=='2048' else 'to-layer="8"' if bad.startswith('to-') else 'other'))
+            with self.assertRaisesRegex(ValueError,error):
+                kv.prepare_enrollment(model,self.devices)
+        xml.write_text(old)
+        xml.with_suffix('.bin').write_bytes(b'a')
+        with self.assertRaisesRegex(ValueError,'outside its BIN'):
+            kv.prepare_enrollment(model,self.devices)
+        xml.with_suffix('.bin').unlink()
+        with self.assertRaisesRegex(ValueError,'N-gram XML'):
+            kv.prepare_enrollment(model,self.devices)
+        self.assertEqual(model,original)
+
+    def test_compiled_role_and_device_checks_are_independent_of_model_identity(self):
+        model, folder = self.make_export('other-publisher', 8)
+        self.devices['devices'][0].update(name='Uncatalogued device', support_level='experimental')
+        kv.prepare_enrollment(model, self.devices)
+        body = selection(model, kv.CONTEXT_PRESETS[0])
+        body['plugin_config'].update(INFERENCE_NUM_THREADS=2, INFERENCE_PRECISION_HINT='f16')
+        kv.save_dev_settings(model, body, self.devices)
+        native = self.temp / 'profiles' / kv.PROFILE
+        native.mkdir(parents=True)
+        self.enterContext(patch.object(kv, 'active_bundle', return_value=self.temp))
+        self.enterContext(patch.object(kv, '_loaded_path', side_effect=lambda n: native / n))
+        self.enterContext(patch.object(pair_runtime, 'current', return_value={
+            'base_versions': {'openvino': 'core'}, 'custom_versions': {'genai': 'custom', 'gpu': 'plugin'}}))
+        guard = self.enterContext(patch.object(kv, '_guard_generic_cache'))
+        # Mock discovery/placement interfaces only. Keep the manifest and shape
+        # checks on the regular path, including the non-standard bank count.
+        props = {'OPTIMIZATION_CAPABILITIES': ['GPU_USM_MEMORY'], 'LR_QSA_VERIFY_TRANSPORT_V1': 1}
+        core = SimpleNamespace(available_devices=['GPU.1'],
+            get_versions=lambda d: {'GPU': SimpleNamespace(build_number='plugin')},
+            get_property=lambda d, key: props[key])
+        ov = SimpleNamespace(Core=lambda: core, get_version=lambda: 'core',
+                             properties=SimpleNamespace(streams=SimpleNamespace(Num=int)))
+        genai = SimpleNamespace(__version__='custom', SchedulerConfig=lambda: SimpleNamespace(
+            use_sparse_attention=False, use_cache_eviction=False))
+
+        def compile_args():
+            return kv.pipeline_setup(kv.PROFILE, genai, ov, model)
+
+        options, target, _ = compile_args()
+        self.assertEqual(target, 'GPU.1')
+        language = options['MODEL_PROPERTIES']['language_model']
+        self.assertTrue(language['LR_PRIVATE_QSA_TRANSPORT_V1'])
+        self.assertEqual(language[kv.PRIVATE_KV_PLACEMENT], 'indexed:5:2:256:u4:4')
+        self.assertEqual(language['INFERENCE_PRECISION_HINT'], 'f16')
+        self.assertEqual(options['MODEL_PROPERTIES']['ngram_embeddings'], {'INFERENCE_NUM_THREADS': 2})
+        self.assertNotIn(kv.PRIVATE_KV_PLACEMENT, options)
+        self.assertEqual(options['scheduler_config'].num_kv_blocks, 32832)
+        self.assertEqual(options['scheduler_config'].num_linear_attention_blocks, 18)
+        self.assertEqual(options['scheduler_config'].max_num_seqs, 1)
+        guard.assert_called_once()
+        props['LR_QSA_VERIFY_TRANSPORT_V1'] = 0
+        with self.assertRaisesRegex(RuntimeError, 'indexed'):
+            compile_args()
+        props['OPTIMIZATION_CAPABILITIES'] = []
+        with self.assertRaisesRegex(ValueError, 'USM'):
+            compile_args()
+        core.available_devices = ['GPU.0']
+        with self.assertRaisesRegex(ValueError, 'unavailable'):
+            compile_args()
+        self.assertEqual(model['device'], 'GPU.1')
+
+    def test_cache_advice_follows_actual_bank_count_without_reopening_export(self):
+        error = 'Requested cache blocks require more memory than available on the system.'
+        for total, selected, more in [(5, 5, False), (5, 4, True), (12, 10, True), ('?', 4, False)]:
+            with self.subTest(total=total, selected=selected):
+                model = {kv.SWITCH: True, kv.SPLIT: selected, 'context_limit': 524288,
+                         kv.PREFS: {'layout_identity': [kv.TILED_INDEXED, 'fixture']}}
+                language = {'LR_PRIVATE_QSA_TRANSPORT_V1': True,
+                            kv.PRIVATE_KV_PLACEMENT: f'indexed:{total}:2:256:u4:{selected}'}
+                failure = kv.cache_admission_failure(error, model, {'MODEL_PROPERTIES': {'language_model': language}})
+                self.assertEqual(failure['error_code'], 'attention_cache_budget_exceeded')
+                self.assertEqual('moving more K/V banks' in failure['error'], more)
+                self.assertIn('No settings were changed', failure['error'])
+
+    def test_renamed_export_metadata_requires_local_recheck_without_requalification(self):
+        model, directory = self.make_export('first')
+        kv.prepare_enrollment(model, self.devices)
+        config = directory / 'config.json'
+        fields = json.loads(config.read_text())
+        fields['unrelated_model_card_note'] = 'No performance evidence'
+        config.write_text(json.dumps(fields))
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            kv.verify_export(model)
+        before = copy.deepcopy(model)
+        self.assertEqual(kv.prepare_enrollment(model, self.devices), directory)
+        self.assertEqual(kv.verify_export(model), directory)
+        self.assertEqual(model, before)
+        self.assertEqual(kv.profile_ui(model, self.devices)['long_context']['context_presets'][0]['banks'], 4)
+
+    def test_small_model_keeps_custom_banks_but_no_oversize_recipe(self):
+        model, _ = self.make_export('short', maximum=131072)
+        ui = kv.profile_ui(model,self.devices)['long_context']
+        self.assertEqual(ui['context_presets'],[])
+        self.assertEqual(ui['context_limit'],131072)
+        self.assertEqual(ui['bank_total'],5)
+        self.assertEqual(ui['kv_cache_precisions'],('u4','u8','f16'))
 
 
 class OptionalCapabilities(unittest.TestCase):

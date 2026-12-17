@@ -11,7 +11,7 @@ Open **General → Preset**. Choose a built-in recipe or one you saved for this 
 - A preset belongs to the registered export. Its folder, model ID, adapter files, credentials and server-wide budgets stay outside the preset. Recheck eligibility after changing the model folder or pipeline. An unavailable device can prevent applying an old preset.
 - **Custom** means no recipe matches. It is a status, not a menu item. Editing a setting can change the label. Restoring a value can bring back the matching name. The displayed name alone never writes settings.
 
-For recognized 4-bit Qwen4 exports on an Arc Pro B60, **128K context (default)** and **512K context K/V Offload** are available when their requirements are met. Both turn on prompt reuse and turn off MTP. They leave Expert offload, sampling and thinking unchanged. See [K/V offload (Experimental)](KV-OFFLOAD.md) for memory requirements. Turning on K/V offload alone leaves the current context, output and batch settings in place. It enforces one scheduler sequence. Turning it off restores the stock sequence preference.
+For compatible Qwen4 exports, **128K context (default)** and **512K context K/V Offload** are available when their requirements are met. Both turn on prompt reuse and turn off MTP. They leave Expert offload, sampling and thinking unchanged. See [K/V offload (Experimental)](KV-OFFLOAD.md) for memory requirements. Turning on K/V offload alone leaves the current context, output and batch settings in place. It enforces one scheduler sequence. Turning it off restores the stock sequence preference.
 
 ## Budget and activity
 
