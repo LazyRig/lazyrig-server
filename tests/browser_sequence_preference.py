@@ -25,7 +25,7 @@ def check_runtime(model):
     release=kv.pair.current()
     gpu=release['custom_versions']['gpu']
     core=NS(available_devices=['GPU.1','CPU'],get_versions=lambda d:{'GPU':NS(build_number=gpu)},
-            get_property=lambda d,k:'Intel Arc B60' if k=='FULL_DEVICE_NAME' else 1)
+            get_property=lambda d,k:{'FULL_DEVICE_NAME':'Intel Arc B60','DEVICE_TYPE':'DISCRETE'}.get(k,1))
     ov=NS(get_version=lambda:release['base_versions']['openvino'],Core=lambda:core,
           properties=NS(streams=NS(Num=int)))
     gen=NS(__version__=release['custom_versions']['genai'],SchedulerConfig=Schedule,
@@ -38,7 +38,12 @@ def check_runtime(model):
          patch.object(kv.pair,'current',return_value=release),patch.object(kv,'_loaded_path',side_effect=lambda name:kv.active_bundle()/'profiles'/kv.PROFILE/name),\
          patch.object(di,'_remote_kv_candidate',return_value=True):
         (Path(tmp)/'profiles'/kv.PROFILE).mkdir(parents=True)
-        props,device,_=kv.pipeline_setup(kv.PROFILE,gen,ov,model)
+        # The scheduler injects the selected physical budget only into the worker copy.
+        target={'id':'GPU.1','device_type':'discrete','budget_gib':22.5}
+        worker=kv.live_kv.launch_model(model,target)
+        props,device,_=kv.pipeline_setup(kv.PROFILE,gen,ov,worker)
+        placement=props['MODEL_PROPERTIES']['language_model'][kv.PRIVATE_KV_PLACEMENT]
+        assert placement.startswith('live1:') == kv.live_kv.active(model)
         assert device=='GPU.1'
         assert props['scheduler_config'].max_num_seqs==1
         if model['mtp']['enabled']:assert props['draft_model'].max_num_seqs==1
@@ -102,6 +107,11 @@ def run():
             draft=copy.deepcopy(model)
             draft['scheduler_config']['enable_prefix_caching']=False
             draft['mtp']={'enabled':True,'num_assistant_tokens':2}
+            assert kv.live_kv.active(draft)
+            try:check_runtime(draft)
+            except ValueError as e:assert 'manual' in str(e).lower() and 'MTP' in str(e),e
+            else:raise AssertionError('A second draft cache cannot use the single-owner transaction')
+            draft[kv.ADAPTIVE]=False
             check_runtime(draft)
             draft['scheduler_config']['enable_prefix_caching']=True
             try:check_runtime(draft)

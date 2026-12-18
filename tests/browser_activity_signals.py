@@ -74,6 +74,7 @@ def twin_check(page,service,mid):
 def signal_check(page,service,root):
     ctx=mp.get_context('spawn')
     mid='other'
+    page.emulate_media(reduced_motion="no-preference")
     panel=page.locator('#model-activity')
     seen=[]
     page.on('request',lambda r:seen.append(r.url) if r.url.endswith('/activity') else None)
@@ -82,6 +83,19 @@ def signal_check(page,service,root):
             page.locator(f'[data-lram-toggle="{mid}"]').click()
         expect(panel).to_be_visible()
         panel.scroll_into_view_if_needed()
+    def pulse(name, duration, easing):
+        cell=page.locator(f'[data-cell="{name}"]')
+        page.wait_for_function("""key=>{
+          const el=document.querySelector('[data-cell="'+key+'"]');
+          return el && el.getAnimations().some(a=>a.playState==='running');
+        }""",arg=name)
+        timing=cell.evaluate("""el=>{
+          const a=el.getAnimations().find(a=>a.playState==='running');
+          const t=a.effect.getTiming(), frames=a.effect.getKeyframes();
+          return [t.duration,t.easing,t.iterations,frames.map(f=>Number(f.opacity)),el.hasAttribute('data-held')];
+        }""")
+        assert timing==[duration,easing,1,[.96,0],False], (name,timing)
+        return cell
     view=live.ActivityView(ctx,service.model(mid))
     with loaded(service,mid,view,'ready') as worker:
         show(mid)
@@ -102,6 +116,50 @@ def signal_check(page,service,root):
         expect(page.locator('[data-envelope="text:63"]')).to_have_count(1)
         expect(page.locator('[data-cell="bank:5"]')).to_have_count(0)
         expect(page.locator('[data-cell="vision:8"]')).to_have_count(1)
+        # Verify motion on real DOM animation targets. Only the measured
+        # outer envelope may renew the inner shimmer.
+        first=page.locator('[data-envelope="text:7"]')
+        second=page.locator('[data-envelope="text:63"]')
+        vision=pulse('vision:8',2600,'ease-in-out')
+        expect(page.locator('[data-held]')).to_have_count(0)
+        cycles=page.locator('[data-envelope] .lram-light').evaluate_all("""cells=>cells.map(n=>{
+          const c=getComputedStyle(n);
+          return [c.animationName,c.animationPlayState,parseFloat(c.animationDuration),parseFloat(c.animationDelay)];
+        })""")
+        assert len(cycles)==2 and cycles[0]!=cycles[1],cycles
+        assert all(n=='lram-cell-fade' and state=='paused' and .172<=period<=.308
+                   and -period<offset<=0 for n,state,period,offset in cycles),cycles
+        view.words[11]+=1
+        expect(first).to_have_attribute('data-held','')
+        expect(second).not_to_have_attribute('data-held','')
+        expect(first.locator('.lram-light')).to_have_css('animation-play-state','running')
+        expect(second.locator('.lram-light')).to_have_css('animation-play-state','paused')
+        opacity=first.locator('.lram-light').evaluate("""async el=>{
+          const samples=[];
+          for(let i=0;i<6;i++){
+            samples.push(Number(getComputedStyle(el).opacity));
+            await new Promise(resolve=>requestAnimationFrame(resolve));
+          }
+          return samples;
+        }""")
+        assert max(opacity)-min(opacity)>.01,opacity
+        expect(page.locator('[data-held]')).to_have_count(0)
+        expect(first).to_have_css('opacity','0')
+        expect(first.locator('.lram-light')).to_have_css('animation-play-state','paused')
+        view.words[67]+=1
+        expect(second).to_have_attribute('data-held','')
+        expect(first).not_to_have_attribute('data-held','')
+        token_slot=next(i for i,cell in view.cells.items() if cell=='token_embedding')
+        view.words[token_slot]+=1
+        stage=pulse('token_embedding',430,'ease-out')
+        expect(stage).to_have_css('opacity','0')
+        view.words[token_slot]+=1
+        pulse('token_embedding',430,'ease-out')
+        expect(stage).to_have_css('opacity','0')
+        expect(vision).to_have_css('opacity','0')
+        assert not vision.evaluate('el=>el.getAnimations().length')
+        print('Measured animation',json.dumps({'cycles':cycles,'sampled_opacity':opacity,
+              'token_ms':430,'vision_ms':2600,'independent_hold_and_expiry':True}),flush=True)
         assert not any(k in row for k in ('name','path','request','messages','text'))
         view.words[0]=0
         expect(panel).to_have_attribute('data-active','false')
@@ -124,6 +182,30 @@ def signal_check(page,service,root):
         n=len(seen)
         page.wait_for_timeout(630)
         assert len(seen)==n and n>0
+    embeddings='fixture-name'
+    view=live.ActivityView(ctx,service.model(embeddings))
+    with loaded(service,embeddings,view,'ready'):
+        show(embeddings)
+        expect(panel).to_have_attribute('data-resident','true')
+        view.words[0]=1;view.words[1]=2
+        expect(panel).to_have_attribute('data-active','true')
+        wanted=('token_embedding','ngram_embedding')
+        slots={name:i for i,name in view.cells.items() if name in wanted}
+        assert set(slots)==set(wanted)
+        view.words[slots['ngram_embedding']]+=1
+        ngram=pulse('ngram_embedding',430,'ease-out')
+        # Component polygons are part of the static map before their first event.
+        quiet=page.locator('[data-cell="token_embedding"]')
+        assert quiet.evaluate("el=>getComputedStyle(el).opacity==='0' && el.getAnimations().length===0")
+        expect(ngram).to_have_css('opacity','0')
+        view.words[slots['token_embedding']]+=1
+        token=pulse('token_embedding',430,'ease-out')
+        expect(ngram).to_have_css('opacity','0')
+        expect(token).to_have_css('opacity','0')
+        expect(page.locator('[data-held]')).to_have_count(0)
+        view.words[0]=0
+        expect(panel).to_have_attribute('data-active','false')
+        print('Separate measured token and N-gram pulses, 430ms ease-out and no synthetic block activity',flush=True)
     image='qwen-image'
     view=live.ActivityView(ctx,service.model(image),observe=False)
     with loaded(service,image,view,'request'):

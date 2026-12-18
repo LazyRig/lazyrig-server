@@ -1,7 +1,7 @@
-"""Installed base identity. A recognized official wheel is not a experimental qualification.
+"""Installed base identity. A recognized official wheel is not an experimental qualification.
 
 The managed installer records new official builds after installation. These initial
-inventory pins also support existing offline installations of the three QA bases.
+inventory pins also support existing offline installations with pinned wheel sets.
 Only the original immutable release contract can grant Verified status.
 """
 import base64
@@ -31,6 +31,11 @@ OFFICIAL = {
         "files": 1009,
         "sha256": "260a6cfce32853200e3d917844222ecbc5a79932a501fa83de84548bf966c39a"
     },
+    "openvino-2027.0.0.dev20261217-24423-cp313-cp313-win_amd64.whl": {
+        "content": "7e7f8987dc3658a89378b16271c98b9624ab6381e88760fd8f030cf7b06caa4e",
+        "files": 1009,
+        "sha256": "dfa5093455ff5f67a998ee39d2810901ed7242f92437a8a9f9283cba3a633333"
+    },
     "openvino_genai-2026.5.1.0-2906-cp313-cp313-win_amd64.whl": {
         "content": "4e863e4a45d059691afff72aea00fe1a381ccb5b1143a024ca49628c41978424",
         "files": 18,
@@ -46,6 +51,11 @@ OFFICIAL = {
         "files": 18,
         "sha256": "f5db9a3c52f3108a16d55c2876670093673c73ffa30829fe3cc834312470566e"
     },
+    "openvino_genai-2027.0.0.0.dev20261217-3053-cp313-cp313-win_amd64.whl": {
+        "content": "bf39c527df81119bca12efb96f18381230dc034b45d5c5c662ac4ecd502294ea",
+        "files": 18,
+        "sha256": "700a0a8bcc2f2f0e84b9eb187ffc6abd7865348faa411ec049aefd457a11fcd7"
+    },
     "openvino_tokenizers-2026.5.1.0-py3-none-win_amd64.whl": {
         "content": "103e2e1fb441fe4ae180d72baf742dcf73d87c41d675a0faefffdb7200fb8ca3",
         "files": 20,
@@ -60,6 +70,11 @@ OFFICIAL = {
         "content": "fb7d83393a46bdc066cb1b0d528beeb5e967793a5871d97a070561e37eb816fa",
         "files": 20,
         "sha256": "5f06e3780b2268bf35879fe9d86b8d4aec282ebd15c269e397b9f14fdd92416f"
+    },
+    "openvino_tokenizers-2027.0.0.0.dev20261217-py3-none-win_amd64.whl": {
+        "content": "e5366f24eb14eb5c1cc6881b48e2ec61a2c68d80fa470c1d6f3d327a0260188d",
+        "files": 20,
+        "sha256": "e04a0884a12f3951cccc49da6ed7fc2599f0219b0b5324ff5da0057b5c597417"
     }
 }
 EVIDENCE = pr.STORE / 'official'

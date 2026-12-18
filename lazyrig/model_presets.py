@@ -18,7 +18,8 @@ KEY = "model_presets"
 LIMIT = 24
 MAX_BYTES = 32768
 STOCK = "128K context (default)"
-BUILTINS = {STOCK, "128K max context (default)", *(p["label"] for p in kv.CONTEXT_PRESETS), "Custom", "Custom / keep current settings"}
+BUILTINS = {STOCK, "128K max context (default)", "512K context K/V Offload",
+            *(p["label"] for p in kv.CONTEXT_PRESETS), "Custom", "Custom / keep current settings"}
 # Positive selection: never copy the model object, registration, proof, paths,
 # credentials, worker properties, capabilities, server state or device budgets.
 GENERAL = {"name", "enabled", "idle_timeout_seconds", "memory_gib", "generation", "plugin_config"}
@@ -34,14 +35,15 @@ RESTRICTED = re.compile(
 CREDENTIAL = re.compile(r"(?:^|\s)(?:bearer\s+\S+|[a-z]+://[^/\s]+:[^/\s]+@|-----BEGIN .*PRIVATE KEY-----)", re.I)
 
 
-def _name(value):
+def _name(value, *, previous=None):
     if not isinstance(value, str):
         raise ValueError("Enter a preset name.")
     value = unicodedata.normalize("NFC", value).strip()
     if (not 1 <= len(value) <= 64 or any(unicodedata.category(c)[0] == "C" or c in '/\\' for c in value)
             or CREDENTIAL.search(value)):
         raise ValueError("Use 1–64 visible characters without slashes for the preset name.")
-    if value.casefold() in {s.casefold() for s in BUILTINS}:
+    # Keep prior versions' user presets editable when their names become built-in labels.
+    if value != previous and value.casefold() in {s.casefold() for s in BUILTINS}:
         raise ValueError("That name is reserved. Choose a different name.")
     return value
 
@@ -70,7 +72,7 @@ def _fields(model, values):
     if type(on) is not bool or (on and not text):
         raise ValueError("K/V offload is available only for compatible text models.")
     allowed = GENERAL | (TEXT if text else IMAGE)
-    route = {kv.SWITCH, kv.SPLIT, kv.TARGET, kv.experts.FIELD, "pipeline"} if on else {"device", "placement", "pipeline"}
+    route = {kv.SWITCH, kv.SPLIT, kv.ADAPTIVE, kv.TARGET, kv.experts.FIELD, "pipeline"} if on else {"device", "placement", "pipeline"}
     if values.keys() - (allowed | route):
         raise ValueError("Only editable settings can be saved. Model and adapter files stay with the registration.")
     required = (GENERAL | (TEXT if text else {"max_width", "max_height"})
@@ -159,7 +161,7 @@ def update(config, body):
         if action == "delete":
             entries.remove(current)
         else:
-            name = _name(body.get("name"))
+            name = _name(body.get("name"), previous=current["name"] if current else None)
             if any(p is not current and p["name"].casefold() == name.casefold() for p in entries):
                 raise ValueError("This name already exists. Select the saved preset to replace it.")
             if current is None:

@@ -1,4 +1,5 @@
 import hashlib
+import re
 import json
 import threading
 from .templates import render_chat_details
@@ -67,8 +68,11 @@ class TokenizerService:
 
         check_request()
         messages = ([{"role": "system", "content": SYSTEM}] if add_system else []) + model_messages(history)
+        videos = []
         if self.images:
-            messages, images = self.images.flatten(messages, model)
+            has_video = any(isinstance(m.get("content"), list) and
+                            any(isinstance(p, dict) and p.get("type") == "video_frames" for p in m["content"]) for m in messages)
+            messages, images = self.images.flatten(messages, model, **({"videos": videos} if has_video else {}))
         else:
             images = []
             for message in messages:
@@ -96,14 +100,28 @@ class TokenizerService:
         if is_json(model.get("response_format")):
             details["template_notes"].append("JSON response_format disables thinking for this request; native constraints apply from the first generated token.")
         prompt_bytes = text.encode() + (b"\0" + json.dumps([i["sha256"] for i in images]).encode() if images else b"")
+        if videos:
+            from .video import reserve
+            reserve(model, videos)
+            # Reject a template that duplicates, drops or reorders supplied media.
+            for kind, parts in (("video", videos), ("image", images)):
+                expected = [f"<ov_genai_{kind}_{i}>" for i in range(len(parts))]
+                if re.findall(r"<ov_genai_" + kind + r"_\d+>", text) != expected:
+                    raise ValueError("The rendered template must preserve every media tag exactly once and in order.")
+            prompt_bytes += b"\0video\0" + json.dumps([i["sha256"] for i in videos]).encode()
         info = context_info(count, int(model["context_limit"]), budget, accuracy=accuracy,
                             prompt_sha256=hashlib.sha256(prompt_bytes).hexdigest(),
                             template_context=details["template_context"], template_notes=details["template_notes"])
-        if images:
+        if images or videos:
             info.update(accuracy="estimated-multimodal", image_count=len(images),
                         visual_tokens_included=False, fits=None if info["fits"] else False,
                         note="Preflight counts text and image placeholders. Full input usage is reconciled with native vision preprocessing after generation.")
+        if videos:
+            info.update(video_count=len(videos), video_frames=sum(len(v["frames"]) for v in videos),
+                        video_fps=[v["fps"] for v in videos],
+                        note="Preflight counts the text and media tags. Native visual tokens are reported after generation.")
         return {"text": text, "token_ids": ids, "messages": messages, "context": info,
+                **({"videos": videos} if videos else {}),
                 "images": images,
                 "thinking_open": text.rstrip().endswith("<think>"),
                 "template_context": details["template_context"], "template_notes": details["template_notes"]}

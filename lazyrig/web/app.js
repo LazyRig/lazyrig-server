@@ -175,7 +175,9 @@ function bindDevicePicker(container,m,initial,onApply){
     const unavailable=[];
     if(kv){
       for(const option of primary.options){
-        const reason=kvDeviceReason(kv,option.value,offloading);
+        const target=kv.targets?.find(row=>row.id===option.value);
+        const reason=kvDeviceReason(kv,option.value,offloading)||
+          (!formDraft&&kv.adaptive!==false&&target?.shared_memory?'Choose Manual in Model settings before selecting a shared-memory GPU.':'');
         if(reason){
           option.disabled=true;
           option.title=reason;
@@ -386,6 +388,9 @@ async function saveModelSettings(body){
   if(Array.isArray(result?.models)){
     savedModelsRevision++;
     state.models=result.models;
+    // Publish the updated picker while the editor is still open. A quick
+    // click after Save must never open the preceding placement contract.
+    if(view==='models')renderModels();
   }
   return result;
 }
@@ -472,7 +477,7 @@ function updateModelRow(row,model,deviceChoices){
   if(name.textContent!==label)name.textContent=label;
   const lc=model.long_context;
   const type=image?'Image generation':(model.capabilities?.vision??['vlm','vlm-text'].includes(model.pipeline))?'Chat & vision':'Text generation';
-  const profile=lc?.enabled?(lc.blocked?' | K/V offload blocked':' | '+lc.banks+'/'+lc.bank_total+' K/V banks set to RAM'):'';
+  const profile=lc?.enabled?(lc.blocked?' | K/V offload blocked':lc.adaptive!==false?' | '+kvLiveLabel(model.kv_live):' | '+lc.banks+'/'+lc.bank_total+' K/V banks set to RAM'):'';
   const d=lc?.enabled?lc.d11:null;
   const expert=lc?.enabled&&lc.expert_percent?' · Expert offload '+lc.expert_percent+'%':'';
   const plan=lc?.enabled?kvBudget(lc,{memory_gib:model.memory_gib,limit:model.context_limit,banks:lc.banks,
@@ -483,6 +488,8 @@ function updateModelRow(row,model,deviceChoices){
   load.title=[verb+' '+model.id,d?.message,plan?.summary,plan?.warning].filter(Boolean).join(' · ');
   load.setAttribute('aria-label',verb+' '+model.id);
   const details=row.querySelector('.model-meta');
+  details.title=lc?.adaptive!==false?kvLiveDetail(model.kv_live):'';
+  if(selectedModel===model.id)updateKvState(document.getElementById('model-form'),model);
   const defaultTool=Boolean(model.default_image_tool);
   if(details.dataset.caption!==caption || Boolean(details.querySelector('.default-tool'))!==defaultTool){
     details.dataset.caption=caption;
@@ -499,7 +506,7 @@ function updateModelRow(row,model,deviceChoices){
   const info=model.placement_info||{};
   cell.removeAttribute('title');
   const signature=JSON.stringify([deviceChoices,placement,model.task,model.mtp?.enabled,
-    lc?.enabled,lc?.blocked,lc?.targets,
+    lc?.enabled,lc?.blocked,lc?.adaptive,lc?.targets,
     info.multi_device_supported,info.custom_properties,info.expert_offload_supported,info.reason]);
   if(cell.dataset.choices===signature || cell.querySelector('details[open]'))return;
   const restoreFocus=cell.contains(document.activeElement);
@@ -928,6 +935,43 @@ function openLoraPreset(model){
   };
   UI.open(dialog);
 }
+// Report only acknowledged current-worker values. A saved Manual slider
+// value is a preference, never the source of Automatic residency.
+function kvLiveLabel(data) {
+  if(!data)return 'Automatic';
+  if(data.poisoned)return 'Automatic · cache stopped';
+  if(!data.allocated)return 'Automatic · awaiting first allocation';
+  return 'Automatic · '+data.gpu_banks+' GPU / '+data.host_banks+' RAM';
+}
+function kvLiveDetail(data) {
+  if(!data)return '';
+  if(data.poisoned)return 'The worker could not verify its cache bindings. Unload before retrying.';
+  const mib=n=>(Number(n)/1048576).toFixed(1)+' MiB';
+  const ms=n=>(Number(n)/1000).toFixed(2)+' ms';
+  const text=[kvLiveLabel(data),data.reason];
+  if(data.allocated){
+    text.push(Number(data.pages).toLocaleString()+' of '+Number(data.ceiling_pages).toLocaleString()+' physical pages',
+      mib(data.actual_host_bytes)+' host cache including index data',
+      mib(data.available_gpu)+' GPU headroom before '+mib(data.reserve_bytes)+' reserve',
+      data.demotions+' to RAM / '+data.promotions+' to GPU',
+      'Total move stalls '+ms(data.total_stall_us)+', resizing '+ms(data.total_resize_stall_us));
+    if(data.last_bank!=null){
+      text.push('Last bank '+(data.last_bank+1)+' '+data.last_result+' in '+ms(data.last_stall_us));
+      if(data.last_result==='committed')text.push('Observed drops at last move: adapter '+mib(data.adapter_drop_bytes)+
+        ', process '+mib(data.process_drop_bytes)+', allocator '+mib(data.plugin_drop_bytes)+'. Negative means increased use.');
+    }
+  }
+  return text.filter(Boolean).join(' · ');
+}
+function updateKvState(form,model){
+  const slot=form?.querySelector('#kv-live-state');
+  if(!slot)return;
+  const current=model?.long_context?.enabled&&model.long_context.adaptive!==false?model.kv_live:null;
+  const text=kvLiveDetail(current);
+  if(slot.textContent!==text)slot.textContent=text;
+  slot.hidden=!text;
+}
+
 function kvBudget(lc,record) {
   if(!lc?.planning||lc.blocked)return null;
   const get=id=>state.scheduler.devices.find(d=>d.id===id);
@@ -947,13 +991,13 @@ function kvBudget(lc,record) {
   const p=lc.planning, rate=record.expert_percent, cpu=get('CPU'), bytes=p.pair_bytes?.[record.precision];
   if(rate>0&&cpu&&bytes&&record.limit>0){
     const pages=Math.ceil(record.limit/p.page_tokens)+p.reserve_pages;
-    const host=Math.ceil((p.language_bytes+p.ngram_bytes+pages*(p.host_index_bytes+record.banks*bytes))/1024**3);
+    const host=Math.ceil((p.language_bytes+p.ngram_bytes+pages*(p.host_index_bytes+(lc.adaptive!==false?lc.bank_total:record.banks)*bytes))/1024**3);
     summary.push('CPU RAM · '+host+' GiB for mapped files and host K/V / '+format(Number(cpu.budget_gib))+' GiB budget');
     if(host>Number(cpu.budget_gib)){
       if(!warnings.length)adjust='CPU';
       warnings.push('Mapped files and host K/V exceed the CPU planning budget.');
     }
-    const floor=(Math.ceil(p.language_bytes*(100-rate)/100)+pages*(lc.bank_total-record.banks)*bytes)/1024**3;
+    const floor=(Math.ceil(p.language_bytes*(100-rate)/100)+(lc.adaptive!==false?Math.min(pages,64)*lc.bank_total:pages*(lc.bank_total-record.banks))*bytes)/1024**3;
     if(model<floor)warnings.push('Raise the GPU reservation, increase offload or reduce context before loading.');
   }
   return {summary:summary.join(' · '),warning:warnings.join(' '),adjust};
@@ -969,9 +1013,14 @@ function experimentalControls(lc,on,banks) {
   return '<div class="r4b-control">'+
     '<label class="checkbox"><input id="long-context-switch" role="switch" type="checkbox" aria-describedby="d11-compatibility" '+(on?'checked':'')+'>K/V offload (Experimental)</label>'+
     '<p class="fine" id="d11-compatibility" role="status">'+esc([d.reference,d.status,d.message,trial].filter(Boolean).join(' · '))+'</p>'+
+    (on?'<label class="kv-placement-switch" for="kv-placement-auto"><span>Automatic K/V placement</span>'+
+      '<input type="checkbox" role="switch" id="kv-placement-auto" name="kv_adaptive" aria-describedby="kv-mode-help kv-mode-warning" '+(lc.adaptive!==false?'checked':'')+'></label>'+
+      '<p class="fine" id="kv-mode-help"></p><p class="fine placement-warning" id="kv-mode-warning" role="status" hidden></p>'+
+      '<p class="fine" id="kv-live-state" hidden></p>':'')+
+    '<div id="kv-manual" '+(!on||lc.adaptive!==false?'hidden':'')+'>'+
     '<label for="kv-ram-offload">'+(dense?'Dense K/V banks in RAM':'Packed K/V banks in RAM')+'<input class="d10-bank-slider" type="range" id="kv-ram-offload" name="kv_ram_offload_banks" min="0" max="'+lc.bank_total+'" step="1" value="'+bankCount+'" '+(on?'':'disabled')+' aria-describedby="kv-ram-help" aria-valuetext="'+bankCount+' of '+lc.bank_total+' banks in RAM"></label>'+
     '<div class="d10-bank-scale"><span>0</span><output id="d10-bank-value" for="kv-ram-offload">'+bankCount+' of '+lc.bank_total+' banks</output><span>'+lc.bank_total+'</span></div>'+
-    '<p class="fine" id="kv-ram-help">'+(dense?'Dense U4. More RAM banks can save VRAM but slow deep-context decode.':'Applies only to packed K/V pairs. Attention index data also uses RAM. Fewer offloaded banks need more VRAM; lower the context limit if the model cannot load.')+'</p>'+
+    '<p class="fine" id="kv-ram-help">'+(dense?'Dense U4. More RAM banks can save VRAM but slow deep-context decode.':'Applies only to packed K/V pairs. Attention index data also uses RAM. Fewer offloaded banks need more VRAM; lower the context limit if the model cannot load.')+'</p></div>'+
     (on?'<p class="fine" id="d11-allocation"></p><p class="fine placement-warning" id="d11-budget-note" role="status" hidden></p><button type="button" class="secondary" id="d11-budget-edit" hidden>Device settings</button>':'')+
     (on&&lc.shares_system_memory?'<p class="fine">This integrated GPU shares system RAM. The slider changes allocation placement, not the physical amount of RAM available.</p>':'')+
     '<p id="r4b-save-note" class="fine" role="status">'+(on&&!lc.verified?'The first save verifies the export. ':'')+'Changes to the runtime may unload the model. Click Load when ready.</p>'+
@@ -1142,10 +1191,34 @@ function bindExperimental(form,id,lc,on) {
   updatePrefixStatus();
   slider.addEventListener('input',updateBanks);
   slider.addEventListener('change',updateBanks);
+  updateKvState(form,state.models.find(m=>m.id===id));
   const expert=fields.experimental_expert_percent;
   const budgetNote=form.querySelector('#d11-budget-note'),budgetEdit=form.querySelector('#d11-budget-edit');
+  const autoOption=form.querySelector('#kv-placement-auto');
   const updateBudget=()=>{
-    const check=kvBudget({...lc,device:fields.device.value},{memory_gib:fields.memory_gib.valueAsNumber,limit:fields.context_limit.valueAsNumber,
+    const automatic=autoOption.checked;
+    form.querySelector('#kv-manual').hidden=slider.disabled=automatic;
+    const help=form.querySelector('#kv-mode-help'),warning=form.querySelector('#kv-mode-warning');
+    const gpu=lc.targets?.find(t=>t.id===fields.device.value);
+    const shared=gpu?.shared_memory??(fields.device.value===lc.device&&lc.shares_system_memory===true);
+    let reason='';
+    if(automatic){
+      if(shared)reason='This GPU shares system memory. Choose Manual or a dedicated GPU.';
+      else if(fields.mtp_enabled.value==='true')reason='MTP uses a separate draft cache. Choose Manual or turn off MTP.';
+      else if(fields.runtime_dynamic_split_fuse?.value==='false')reason='Enable dynamic split/fuse for chunked prefill or choose Manual.';
+      else if(Number(fields.runtime_max_num_batched_tokens?.value)>4096)reason='Use up to 4096 tokens per scheduler step or choose Manual.';
+      else if(Number(fields.runtime_NUM_STREAMS?.value)>1)reason='Use one GPU stream for live placement or choose Manual.';
+    }
+    help.textContent=automatic?
+      'Starts packed banks on the GPU with one execution stream. As the cache grows, moves one bank at a time to RAM and back when headroom returns. '+(dense?'':'Index data also uses RAM. ')+
+      'Changing mode applies on the next load.':'Manual: use a fixed number of banks in RAM. Changing mode applies on the next load.';
+    warning.textContent=reason;
+    warning.hidden=!reason;
+    // Keep an existing Auto draft selected and invalid until the user resolves it.
+    autoOption.disabled=shared&&!automatic;
+    if(autoOption.disabled)help.textContent+=' Automatic requires a dedicated GPU.';
+    autoOption.setCustomValidity(reason);
+    const check=kvBudget({...lc,adaptive:automatic,device:fields.device.value},{memory_gib:fields.memory_gib.valueAsNumber,limit:fields.context_limit.valueAsNumber,
       banks:slider.valueAsNumber,precision:precision?.value||'u4',expert_percent:expert?.valueAsNumber});
     form.querySelector('#d11-allocation').textContent=check?check.summary+'. Planning only. Actual memory use varies.':'';
     budgetNote.textContent=check?.warning||'';
@@ -1187,7 +1260,7 @@ function experimentalBody(form,model,on,parse=UI.parseJSON) {
     }
     payload.experimental_device=f.device.value;
     if(f.experimental_expert_percent)payload.experimental_expert_percent=f.experimental_expert_percent.valueAsNumber;
-    Object.assign(payload,{kv_ram_offload_banks:Number(f.kv_ram_offload_banks.value),name:f.namedItem('name').value,enabled:f.enabled.checked,
+    Object.assign(payload,{kv_adaptive:f.kv_adaptive.checked,kv_ram_offload_banks:Number(f.kv_ram_offload_banks.value),name:f.namedItem('name').value,enabled:f.enabled.checked,
       idle_timeout_seconds:Number(f.idle_timeout_seconds.value),context_limit:f.context_limit.valueAsNumber,
       memory_gib:f.memory_gib.valueAsNumber,
       generation,mtp:{enabled:f.mtp_enabled.value==='true',num_assistant_tokens:f.mtp_num_assistant_tokens.valueAsNumber||1,
@@ -1287,7 +1360,9 @@ function editModel(id,initialTab='general',preview=null){
   const switchStock=!on&&registered.long_context?.enabled;
   const lc=registered.long_context?{...registered.long_context}:null;
   if(switchStock)lc.enabled=false;
+  if(lc)lc.adaptive=preview?.automatic??lc.adaptive??true;
   if(on&&draft){
+    lc.adaptive=draft.kv_adaptive??true;
     lc.device=draft.experimental_device;
     lc.expert_percent=draft.experimental_expert_percent??0;
     lc.expert_available=!!lc.targets?.find(t=>t.id===lc.device)?.expert;

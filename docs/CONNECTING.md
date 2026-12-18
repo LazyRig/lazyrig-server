@@ -6,7 +6,7 @@ your own application. Client setup uses the same API whether LazyRig is hosted
 on Windows or Linux.
 
 To connect **Blender or another MCP tool server to LazyRig Chat**, follow the
-[MCP guide](MCP.md). v0.43 supports local stdio commands, Streamable HTTP and
+[MCP guide](MCP.md). v0.43.1 supports local stdio commands, Streamable HTTP and
 legacy SSE, with per-conversation selection and approval before tool execution.
 Those connections are managed in **MCP connections**; the API settings below are
 for applications that use LazyRig as their inference provider.

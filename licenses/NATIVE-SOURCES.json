@@ -1,6 +1,12 @@
 {
-  "app_build": "20261216.1",
+  "app_build": "20261218.3-dev",
+  "base_provenance_sha256": "18d220999c33bf1c23c6c0d9fddbcb2760415fe37fa9810f0af9817be8a2acdd",
   "dependencies": {
+    "dependency_ledgers": {
+      "dep-minja": "20c66c63a3bdc5bd6e2793b9ffbb95ec7b6d94709edebdaa0e0e8cbe2f08f76d",
+      "dep-nlohmann_json": "07b8bc6aa5439cf2573a0f2e83eda6d1c36837114c63664e38d5e9df90547058",
+      "dep-safetensors.h": "49d9299f9d547597d20aad5f0b77047d373e48c6253c94754db132579931938a"
+    },
     "genai_modules_off": [
       "GGUF",
       "XGrammar",
@@ -13,36 +19,88 @@
     ],
     "official_wheels": {
       "openvino": {
-        "archive": "openvino-2027.0.0.dev20261211-24323-cp313-cp313-win_amd64.whl",
+        "archive": "openvino-2027.0.0.dev20261217-24423-cp313-cp313-win_amd64.whl",
         "notices": {
-          "openvino-2027.0.0.dev20261211.dist-info/licenses/LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
-          "openvino-2027.0.0.dev20261211.dist-info/licenses/licensing/onednn_third-party-programs.txt": "f1b16991dfe8488f3f5f07cccba575c31c91175a9f2c8d9e1569665f86e0b2f6",
-          "openvino-2027.0.0.dev20261211.dist-info/licenses/licensing/onetbb_third-party-programs.txt": "b10997cc50652ba6ab365e3bc43e13057681cd4a56533b46171529bd249749f3",
-          "openvino-2027.0.0.dev20261211.dist-info/licenses/licensing/runtime-third-party-programs.txt": "caf4040a8c3043c9fdc7638ccc61078b40ce623e69e3bcd2bc544ae70a368b2f"
+          "openvino-2027.0.0.dev20261217.dist-info/licenses/LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+          "openvino-2027.0.0.dev20261217.dist-info/licenses/licensing/onednn_third-party-programs.txt": "f1b16991dfe8488f3f5f07cccba575c31c91175a9f2c8d9e1569665f86e0b2f6",
+          "openvino-2027.0.0.dev20261217.dist-info/licenses/licensing/onetbb_third-party-programs.txt": "b10997cc50652ba6ab365e3bc43e13057681cd4a56533b46171529bd249749f3",
+          "openvino-2027.0.0.dev20261217.dist-info/licenses/licensing/runtime-third-party-programs.txt": "caf4040a8c3043c9fdc7638ccc61078b40ce623e69e3bcd2bc544ae70a368b2f"
         },
-        "sha256": "260a6cfce32853200e3d917844222ecbc5a79932a501fa83de84548bf966c39a"
+        "sha256": "dfa5093455ff5f67a998ee39d2810901ed7242f92437a8a9f9283cba3a633333"
       },
       "openvino-genai": {
-        "archive": "openvino_genai-2027.0.0.0.dev20261211-3015-cp313-cp313-win_amd64.whl",
+        "archive": "openvino_genai-2027.0.0.0.dev20261217-3053-cp313-cp313-win_amd64.whl",
         "notices": {
-          "openvino_genai-2027.0.0.0.dev20261211.dist-info/LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
-          "openvino_genai-2027.0.0.0.dev20261211.dist-info/third-party-programs.txt": "d9b815b6614fe936d53656b5e7a859ed38cf88646732ea739c121d82c074c4aa"
+          "openvino_genai-2027.0.0.0.dev20261217.dist-info/LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+          "openvino_genai-2027.0.0.0.dev20261217.dist-info/third-party-programs.txt": "d9b815b6614fe936d53656b5e7a859ed38cf88646732ea739c121d82c074c4aa"
         },
-        "sha256": "f5db9a3c52f3108a16d55c2876670093673c73ffa30829fe3cc834312470566e"
+        "sha256": "700a0a8bcc2f2f0e84b9eb187ffc6abd7865348faa411ec049aefd457a11fcd7"
       },
       "openvino-tokenizers": {
-        "archive": "openvino_tokenizers-2027.0.0.0.dev20261211-py3-none-win_amd64.whl",
+        "archive": "openvino_tokenizers-2027.0.0.0.dev20261217-py3-none-win_amd64.whl",
         "notices": {
-          "openvino_tokenizers-2027.0.0.0.dev20261211.dist-info/LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
-          "openvino_tokenizers-2027.0.0.0.dev20261211.dist-info/third-party-programs.txt": "2ff6b0591db27bd4fe22dc00312309f1eaae7fc79a8c3a84fbc2c1522cf9f8a4"
+          "openvino_tokenizers-2027.0.0.0.dev20261217.dist-info/LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+          "openvino_tokenizers-2027.0.0.0.dev20261217.dist-info/third-party-programs.txt": "2ff6b0591db27bd4fe22dc00312309f1eaae7fc79a8c3a84fbc2c1522cf9f8a4"
         },
-        "sha256": "5f06e3780b2268bf35879fe9d86b8d4aec282ebd15c269e397b9f14fdd92416f"
+        "sha256": "e04a0884a12f3951cccc49da6ed7fc2599f0219b0b5324ff5da0057b5c597417"
       }
     },
-    "openvino_sdk_sha256": "260a6cfce32853200e3d917844222ecbc5a79932a501fa83de84548bf966c39a",
-    "python_extension": "The separately installed official package supplies the Python binding."
+    "openvino_sdk_sha256": "dfa5093455ff5f67a998ee39d2810901ed7242f92437a8a9f9283cba3a633333",
+    "python_extension": "The separately installed official package supplies the Python binding.",
+    "submodules": {
+      "src/plugins/intel_gpu/thirdparty/TernOCL": {
+        "commit": "3e710fa89fe5d8e62f18d0a607ba596ffd7919fb",
+        "files": 53,
+        "url": "https://github.com/libxsmm/TernOCL.git"
+      },
+      "src/plugins/intel_gpu/thirdparty/onednn_gpu": {
+        "commit": "e9da9c648e494186bf76bb206bbacf02c05a8183",
+        "files": 5469,
+        "url": "https://github.com/oneapi-src/oneDNN.git"
+      },
+      "thirdparty/ittapi/ittapi": {
+        "commit": "ca45fef1a12cef3316e6ff362a4d36571270e392",
+        "files": 179,
+        "url": "https://github.com/intel/ittapi.git"
+      },
+      "thirdparty/json/nlohmann_json": {
+        "commit": "9cca280a4d0ccf0c08f47a99aa71d1b0e52f8d03",
+        "files": 1090,
+        "url": "https://github.com/nlohmann/json.git"
+      },
+      "thirdparty/level_zero/level-zero": {
+        "commit": "934714b278f850d164627eeaaa043eee02785a9e",
+        "files": 280,
+        "url": "https://github.com/oneapi-src/level-zero.git"
+      },
+      "thirdparty/ocl/cl_headers": {
+        "commit": "6fe718c31a45fe25151362a72ef041c3a1047cbd",
+        "files": 70,
+        "url": "https://github.com/KhronosGroup/OpenCL-Headers.git"
+      },
+      "thirdparty/ocl/clhpp_headers": {
+        "commit": "5661a0efc215b1e05d3b90315c64f670101fdbde",
+        "files": 32,
+        "url": "https://github.com/KhronosGroup/OpenCL-CLHPP.git"
+      },
+      "thirdparty/ocl/icd_loader": {
+        "commit": "b7bd2803acc779c03d96588e9ca9e9568a18698a",
+        "files": 98,
+        "url": "https://github.com/KhronosGroup/OpenCL-ICD-Loader.git"
+      },
+      "thirdparty/pugixml": {
+        "commit": "ee86beb30e4973f5feffe3ce63bfa4fbadf72f38",
+        "files": 189,
+        "url": "https://github.com/zeux/pugixml.git"
+      },
+      "thirdparty/xbyak": {
+        "commit": "431abd865e70a46d56f5aa0e1f87572decb60169",
+        "files": 146,
+        "url": "https://github.com/herumi/xbyak.git"
+      }
+    }
   },
-  "hash_convention": "Raw file SHA-256. The input inventory digest addresses a sorted JSON object of relative names and file hashes. Changes exclude newline-only differences. PE surface covers export names, ordinals, forwarders and direct/delayed imports. Equal PE names alone do not establish functional compatibility.",
+  "hash_convention": "Raw SHA-256. Source ledgers and changes are keyed by case-sensitive relative paths. PE surface hashes include exports, ordinals, forwarders and direct and delayed imports. A matching name alone cannot establish compatibility.",
   "modules": {
     "diagnostics/lr_live_activity.dll": {
       "actual_linker_inputs": [
@@ -92,6 +150,7 @@
       "actual_linker_inputs": [
         "advapi32.lib",
         "comdlg32.lib",
+        "dxgi.lib",
         "gdi32.lib",
         "kernel32.lib",
         "msvcprt.lib",
@@ -108,82 +167,154 @@
         "vcruntime.lib",
         "winspool.lib"
       ],
-      "additional_local_inputs": 6,
       "amd64": true,
-      "build_source_inventory_sha256": "ab00c39d0888e8e980e531d6f7ad38e3b619729673bad5dd23c0593edeb95579",
-      "correction": {
-        "base_kit_sha256": "4bc1e38604c050eef1d62a3a6f83ee15f784ea7d526fd125067bb75bb351be6c",
-        "genai_inventory_sha256": "ab00c39d0888e8e980e531d6f7ad38e3b619729673bad5dd23c0593edeb95579",
-        "overlay": {
-          "genai/src/cpp/src/continuous_batching/cache/cache_orchestrator.hpp": {
-            "after": "8b944c13a36acaf60982871081b6a1ada432c50233a68675abb012e70dae0ad5",
-            "before": "9de78f9035e7d4025baeda6214e15bdd763c4edbe2bfbd4b38d7a9cbecccc66f"
-          },
-          "genai/src/cpp/src/continuous_batching/cache/lr_adaptive_placement.hpp": {
-            "after": "461b306295a7920c1b6447185a90d037c26818611f879460dd85a36085b54557",
-            "before": "3fe82b333f1f77de0fba6af36f01b683305af383809cd64949fe9837bb34984d"
-          },
-          "genai/src/cpp/src/visual_language/qwen4_exp/classes.cpp": {
-            "after": "2f8af03b35f82ffb67da8381cff2063dc7ff18baa4b55a78f8eb91f4231386da",
-            "before": "d4ba22aa996e81d31aac5040ccd95984d6a92fdad3dfed737f071ac013307e40"
-          }
-        },
-        "qualification": "The identical three native changes passed a full 1M recall run in the test build. The release binary was rebuilt from a neutral path and its PE import/export surface matches the tested binary.",
-        "release_dll_sha256": "fc5bf689bd192dfa556f5f529863b7eb5a217c54726a007c25f51820154e52ae",
-        "tested_dll_sha256": "4450c5dc5f923bfbd0e1ede50e101fc1ffccd0c1e21f758e32acad7db37e6bec"
-      },
+      "build_source_inventory_sha256": "cb07265dbccbb05a82999d3814385fcba674d1d36d57a41906bdb4dd5f67ff3f",
       "delay_imports": {},
-      "dependency_inventory_sha256": {
-        "minja": "20c66c63a3bdc5bd6e2793b9ffbb95ec7b6d94709edebdaa0e0e8cbe2f08f76d",
-        "nlohmann_json": "07b8bc6aa5439cf2573a0f2e83eda6d1c36837114c63664e38d5e9df90547058",
-        "safetensors.h": "49d9299f9d547597d20aad5f0b77047d373e48c6253c94754db132579931938a"
-      },
-      "exports": 1355,
+      "exports": 1361,
       "imports": {
         "api-ms-win-crt-convert-l1-1-0.dll": 7,
         "api-ms-win-crt-environment-l1-1-0.dll": 4,
         "api-ms-win-crt-filesystem-l1-1-0.dll": 2,
-        "api-ms-win-crt-heap-l1-1-0.dll": 4,
+        "api-ms-win-crt-heap-l1-1-0.dll": 5,
         "api-ms-win-crt-locale-l1-1-0.dll": 2,
         "api-ms-win-crt-math-l1-1-0.dll": 32,
         "api-ms-win-crt-runtime-l1-1-0.dll": 15,
         "api-ms-win-crt-stdio-l1-1-0.dll": 16,
-        "api-ms-win-crt-string-l1-1-0.dll": 10,
+        "api-ms-win-crt-string-l1-1-0.dll": 11,
         "api-ms-win-crt-time-l1-1-0.dll": 3,
+        "dxgi.dll": 1,
+        "gdi32.dll": 1,
         "kernel32.dll": 43,
-        "msvcp140.dll": 169,
+        "msvcp140.dll": 171,
         "openvino.dll": 1053,
+        "tbb12.dll": 12,
         "vcruntime140.dll": 18,
         "vcruntime140_1.dll": 1
       },
-      "link_inputs": [
-        "openvino.lib",
-        "tbb12.lib",
-        "kernel32.lib",
-        "user32.lib",
-        "gdi32.lib",
-        "winspool.lib",
-        "shell32.lib",
-        "ole32.lib",
-        "oleaut32.lib",
-        "uuid.lib",
-        "comdlg32.lib",
-        "advapi32.lib"
-      ],
-      "local_correction_files": {
+      "link_manifest_sha256": "28aa30963106fc7c017807f818a2549a2bbebf83c3ce954f821bbde524c85e8b",
+      "modifications": "Live K/V placement, bounded incremental cache allocation, recoverable staged GPU growth, prefix ownership, embeddings and activity.",
+      "pe_surface_hash_convention": "SHA-256 of compact sorted-key JSON {name,exports,imports,delay}. Exports include ordinal, name list and forwarder.",
+      "pe_surface_sha256": "7a710cbd54f126a50daf81ee4d041e04a5576d69b873015eb44253d58714b41e",
+      "private_base_module_sha256": "0f3ae50233f863736a28ff0a5c21a75fb3f2d0073705132995cddf36073bfcd9",
+      "private_delta": {
+        "cmake/templates/vs_version.rc.in": {
+          "after": "ea61bc182a44b7faef4eb4c28c1fb361dd242d56646eb6d81a13408d21454a36",
+          "before": "b6cf11c66074f4034f62fe4f98e0ff538fe73880167b97c6516781b0dbb871ae"
+        },
+        "src/cpp/src/continuous_batching/cache/block_manager.hpp": {
+          "after": "331dad849b09121aa594f43777d69913de9e6f685971b413d4d5034d9368baa6",
+          "before": "49f37f75da6f1266bc4b6bbd816ca1be877620b1e1d18e5defe9e3a5a6ef8226"
+        },
+        "src/cpp/src/continuous_batching/cache/cache_orchestrator.hpp": {
+          "after": "d65280f3411de09810e3e0846e945e9d6402ff241ba767ce08f61fa52fe5b786",
+          "before": "b04943c2c701a03cbda4784aae2e957286c91725a162c7ccd2926efd675a8e13"
+        },
+        "src/cpp/src/continuous_batching/cache/kv_cache_manager.hpp": {
+          "after": "13c86ebfe135db0238c364a1a6400501a27d3e856e90bf183b2d7a4ad914d9f9",
+          "before": "aa6241e792f92d3349edf17b07b6d2ab19fc48fcb0f55c64adbb9f8c52a93312"
+        },
+        "src/cpp/src/continuous_batching/cache/linear_attention_cache_manager.hpp": {
+          "after": "8a707cdf3013999d16cc3d104413e8cbdf127718ed1df6e265f4d261cd87b47f",
+          "before": "9fd2ce2318e2f837f21a8ae3c9ee95c95aa465ea77cd4ea44bd3f0e69fbd11e6"
+        },
         "src/cpp/src/continuous_batching/cache/lr_adaptive_placement.hpp": {
-          "after": "461b306295a7920c1b6447185a90d037c26818611f879460dd85a36085b54557",
-          "before": "3fe82b333f1f77de0fba6af36f01b683305af383809cd64949fe9837bb34984d"
+          "after": "66c31ef0f9d7970bdf2e290ef455cf407f8b3fbede2773a3fed957987b448f14",
+          "before": null
+        },
+        "src/cpp/src/continuous_batching/cache/lr_d11_paired_prompt.hpp": {
+          "after": "9624601064d5acf786ab19f237c777b89893ed68f161005315cde88f2b114789",
+          "before": null
+        },
+        "src/cpp/src/continuous_batching/cache/lr_kv_live.cpp": {
+          "after": "dd9d9f65724829aa597908b40389464b51a36272daa2bf153c179488790ac9a8",
+          "before": null
+        },
+        "src/cpp/src/continuous_batching/cache/lr_kv_live.hpp": {
+          "after": "4c819d68dcfc7096b40377b57b3e07c317c76e4cfe8266b8c8325c9214d45775",
+          "before": null
+        },
+        "src/cpp/src/continuous_batching/cache/lr_kv_pages.hpp": {
+          "after": "4282ab7c22b32c32a7a61623050360f317da6d0a216ba4b4f4d254ac6db4ce61",
+          "before": null
+        },
+        "src/cpp/src/continuous_batching/cache/lr_kv_policy.hpp": {
+          "after": "cb4a69863042ed0e66163c01124509885e82980098f32b49b63d0954e65313e2",
+          "before": null
+        },
+        "src/cpp/src/continuous_batching/lr_compact_tail_session.hpp": {
+          "after": "b15baff9ff856dada6736ddf4e13863d1177a7e0282032bbb11aa7422dd1c33f",
+          "before": null
+        },
+        "src/cpp/src/continuous_batching/lr_d10_host_activity.hpp": {
+          "after": "2bcb44e626b427c01be24e5a22ee7a91d7b3b4de510b89d9f52795538be73f1a",
+          "before": null
+        },
+        "src/cpp/src/continuous_batching/lr_full_disposable_probe.hpp": {
+          "after": "7fd2efc1366914c2d03939eac4aa94598eefc243187ef0644bcfd59af1b3ec21",
+          "before": null
+        },
+        "src/cpp/src/continuous_batching/lr_qsa_verify_transport_v1.hpp": {
+          "after": "42854bbeacafd62da5d5ca6a927f2deed095612ba91bfe54068a5762307abb85",
+          "before": null
+        },
+        "src/cpp/src/continuous_batching/model_runner.hpp": {
+          "after": "a1a5f6bedf62c5f7260ca4c92f01b0783f1cec3d839b7255ee2553f992d7c483",
+          "before": "f74acaf3a4e7a33a84268019fbed626466a22f239fc90947382dde6039c676f2"
+        },
+        "src/cpp/src/continuous_batching/pipeline_base.cpp": {
+          "after": "7ce31af7e664decb0ac1c51c0e6d30d10b4de88fc1179aae9dbff599060b5a9e",
+          "before": "dca43c4200b81fffa9e9f361baec32e12d113e9f958419ccd76b9c05fc9cc9c4"
+        },
+        "src/cpp/src/continuous_batching/pipeline_base.hpp": {
+          "after": "03f273745cb2d406e2cb6d171b8e5db81c2932f25e5268340396a2548137baf8",
+          "before": "efab94d36e6cdb1043546e4f5db44f95144f8854c51d03c719ded8836692c55f"
+        },
+        "src/cpp/src/continuous_batching/pipeline_impl.cpp": {
+          "after": "942f1865d14211584ba2f655f79245cb57f9d5b9ec66bab060babaf9f1153366",
+          "before": "018508121bfd00a78aa7e680b53fcdae3a9f122e265e1c9e86d8a18479b36781"
+        },
+        "src/cpp/src/continuous_batching/pipeline_impl.hpp": {
+          "after": "2045986f36df9cbda4b0cf6740a0aa7aff5a0509f3cabe103c85339c5d5e51e7",
+          "before": "1e761ba8a54cb0fe39717e59027e59120a6a1433c8bd7c9e3b9f0c4d13718367"
+        },
+        "src/cpp/src/continuous_batching/scheduler.hpp": {
+          "after": "d9c7e9f54d5980cde7c6884d1a7c674d42aab39b8a4a3882e03ccb27a5ed12be",
+          "before": "9793dfebcf28783fcc47be89ad01cf06fc1380dc065023ca3beed76de5d35c08"
+        },
+        "src/cpp/src/prompt_lookup/continuous_batching_for_prompt_lookup.cpp": {
+          "after": "253770fef029585f0a3e472f8e795141d4ffaf77f4e55b3beedc36f806a5db74",
+          "before": "c13661102baaf4f6ea65b5c22255334252de7f4e45d8fbc43e81876e3e588cc2"
+        },
+        "src/cpp/src/speculative_decoding/continuous_batching/fast_draft_strategy.cpp": {
+          "after": "a8f8a1abb9e0cef6d90d5db10cf2a43738d12b55e05e92548301841a68375e42",
+          "before": "352c20b788ec68369b3fd45c8b4e6a042f1bdc0676ed28ba4ee5b68d2eb38461"
+        },
+        "src/cpp/src/speculative_decoding/continuous_batching/pipeline_impl.cpp": {
+          "after": "2ca63b7b16d809871165be706a793db6006534c689346f129c301c70d14e186e",
+          "before": "84acbbcf233a228e39b8995b7e018a91cf6c25c12e840e770d69d290b647a2ab"
+        },
+        "src/cpp/src/speculative_decoding/continuous_batching/pipeline_impl.hpp": {
+          "after": "1793797dccee230ac6bd31c3f383f2f3cbe3b981dcf132797f6e1de28d9c41c6",
+          "before": "0a1005df0b14532c68511b49216f293b2da576f68b94153ea0a3276a082ed2db"
+        },
+        "src/cpp/src/visual_language/embedding_model.cpp": {
+          "after": "35f25198a493811e33f52cf32b4abfc84efac5f1c25f347edaa7b2ab0042dca8",
+          "before": "1abeab3caedd8884381f66c22ea862f9572e44b74210ccbbcc9a0049f2748c09"
+        },
+        "src/cpp/src/visual_language/inputs_embedder.cpp": {
+          "after": "21fcdc7c9911728a60012ab708375c52013601a1391dd2db27c6a6f99bc2eb79",
+          "before": "2c3d84f5149f3c62e79a6b3ca055ef0c43f0a345246ae01728516b0e10027977"
+        },
+        "src/cpp/src/visual_language/qwen4/classes.cpp": {
+          "after": "05afeeb0eb9c9f4aaacd71258290b6adb40218376b5675b80de7e74de3af5957",
+          "before": "5bb540da32513f3bb627d7c4373b1cc4eeae7387437b12c01a26aad6b5b781b8"
         }
       },
-      "modifications": "Modified by LazyRig. See NOTICE and the file version resource.",
-      "pe_surface_hash_convention": "SHA-256 of sorted JSON export name-to-ordinal, import symbol lists and PE delay import directory size",
-      "pe_surface_sha256": "f1cb48dc045776f9dbfdf0f2d903d1de93f99d0d44a2d4c91cec4c478a6ccb2f",
       "project": "OpenVINO GenAI",
       "runtime_link": "MultiThreadedDLL",
-      "sha256": "fc5bf689bd192dfa556f5f529863b7eb5a217c54726a007c25f51820154e52ae",
-      "upstream": "https://github.com/openvinotoolkit/openvino.genai/tree/b5dd304ac5b08c43e2ee59cad53e23b1712c4181",
-      "upstream_archive_sha256": "6a4ac8117cadc9f992f603fb31ea9cf1e57d59cf699a4792aa4705af22300923",
+      "sha256": "9b5811be17a049f115818ddd82ec18bebb489b17731f69212f03fcfd7b09d662",
+      "upstream": "https://github.com/openvinotoolkit/openvino.genai/tree/f445a9cbccdeb5bddf955a1375b12cf3b6ad3046",
+      "upstream_archive_sha256": "bf128e40ea11efe15dcd8a9807ea5108293a9c77cb501f95e0318df1eed6abc1",
       "upstream_changes": {
         "cmake/templates/vs_version.rc.in": {
           "base_file_sha256": "b6cf11c66074f4034f62fe4f98e0ff538fe73880167b97c6516781b0dbb871ae",
@@ -191,39 +322,83 @@
         },
         "src/cpp/src/continuous_batching/cache/block_manager.hpp": {
           "base_file_sha256": "49f37f75da6f1266bc4b6bbd816ca1be877620b1e1d18e5defe9e3a5a6ef8226",
-          "build_input_sha256": "e4cefe9f423fb393fe9402242cfe5da7a3b765a2fb14edd26dbc8ef3e3579a13"
+          "build_input_sha256": "331dad849b09121aa594f43777d69913de9e6f685971b413d4d5034d9368baa6"
         },
         "src/cpp/src/continuous_batching/cache/cache_orchestrator.hpp": {
           "base_file_sha256": "b04943c2c701a03cbda4784aae2e957286c91725a162c7ccd2926efd675a8e13",
-          "build_input_sha256": "8b944c13a36acaf60982871081b6a1ada432c50233a68675abb012e70dae0ad5"
+          "build_input_sha256": "d65280f3411de09810e3e0846e945e9d6402ff241ba767ce08f61fa52fe5b786"
         },
         "src/cpp/src/continuous_batching/cache/kv_cache_manager.hpp": {
-          "base_file_sha256": "477cee67b1e927a7d048a924287db09395cf8865fc0167526ad3e2e549569894",
-          "build_input_sha256": "44baaabad1c1cb053320ee88f9b65ac80249e3b3ef8ebad29f358b5cc18c5e7a"
+          "base_file_sha256": "aa6241e792f92d3349edf17b07b6d2ab19fc48fcb0f55c64adbb9f8c52a93312",
+          "build_input_sha256": "13c86ebfe135db0238c364a1a6400501a27d3e856e90bf183b2d7a4ad914d9f9"
+        },
+        "src/cpp/src/continuous_batching/cache/linear_attention_cache_manager.hpp": {
+          "base_file_sha256": "9fd2ce2318e2f837f21a8ae3c9ee95c95aa465ea77cd4ea44bd3f0e69fbd11e6",
+          "build_input_sha256": "8a707cdf3013999d16cc3d104413e8cbdf127718ed1df6e265f4d261cd87b47f"
+        },
+        "src/cpp/src/continuous_batching/cache/lr_adaptive_placement.hpp": {
+          "base_file_sha256": null,
+          "build_input_sha256": "66c31ef0f9d7970bdf2e290ef455cf407f8b3fbede2773a3fed957987b448f14"
+        },
+        "src/cpp/src/continuous_batching/cache/lr_d11_paired_prompt.hpp": {
+          "base_file_sha256": null,
+          "build_input_sha256": "9624601064d5acf786ab19f237c777b89893ed68f161005315cde88f2b114789"
+        },
+        "src/cpp/src/continuous_batching/cache/lr_kv_live.cpp": {
+          "base_file_sha256": null,
+          "build_input_sha256": "dd9d9f65724829aa597908b40389464b51a36272daa2bf153c179488790ac9a8"
+        },
+        "src/cpp/src/continuous_batching/cache/lr_kv_live.hpp": {
+          "base_file_sha256": null,
+          "build_input_sha256": "4c819d68dcfc7096b40377b57b3e07c317c76e4cfe8266b8c8325c9214d45775"
+        },
+        "src/cpp/src/continuous_batching/cache/lr_kv_pages.hpp": {
+          "base_file_sha256": null,
+          "build_input_sha256": "4282ab7c22b32c32a7a61623050360f317da6d0a216ba4b4f4d254ac6db4ce61"
+        },
+        "src/cpp/src/continuous_batching/cache/lr_kv_policy.hpp": {
+          "base_file_sha256": null,
+          "build_input_sha256": "cb4a69863042ed0e66163c01124509885e82980098f32b49b63d0954e65313e2"
+        },
+        "src/cpp/src/continuous_batching/lr_compact_tail_session.hpp": {
+          "base_file_sha256": null,
+          "build_input_sha256": "b15baff9ff856dada6736ddf4e13863d1177a7e0282032bbb11aa7422dd1c33f"
+        },
+        "src/cpp/src/continuous_batching/lr_d10_host_activity.hpp": {
+          "base_file_sha256": null,
+          "build_input_sha256": "2bcb44e626b427c01be24e5a22ee7a91d7b3b4de510b89d9f52795538be73f1a"
+        },
+        "src/cpp/src/continuous_batching/lr_full_disposable_probe.hpp": {
+          "base_file_sha256": null,
+          "build_input_sha256": "7fd2efc1366914c2d03939eac4aa94598eefc243187ef0644bcfd59af1b3ec21"
+        },
+        "src/cpp/src/continuous_batching/lr_qsa_verify_transport_v1.hpp": {
+          "base_file_sha256": null,
+          "build_input_sha256": "42854bbeacafd62da5d5ca6a927f2deed095612ba91bfe54068a5762307abb85"
         },
         "src/cpp/src/continuous_batching/model_runner.hpp": {
           "base_file_sha256": "f74acaf3a4e7a33a84268019fbed626466a22f239fc90947382dde6039c676f2",
           "build_input_sha256": "a1a5f6bedf62c5f7260ca4c92f01b0783f1cec3d839b7255ee2553f992d7c483"
         },
         "src/cpp/src/continuous_batching/pipeline_base.cpp": {
-          "base_file_sha256": "d6b856319f1874a7be4adea82150f232201a58d20e134d699598b328a5304655",
-          "build_input_sha256": "ebd298580d28434718fa5701d7a1d0aa9f3a7861737aeb6217b5d8af0662dbc1"
+          "base_file_sha256": "dca43c4200b81fffa9e9f361baec32e12d113e9f958419ccd76b9c05fc9cc9c4",
+          "build_input_sha256": "7ce31af7e664decb0ac1c51c0e6d30d10b4de88fc1179aae9dbff599060b5a9e"
         },
         "src/cpp/src/continuous_batching/pipeline_base.hpp": {
           "base_file_sha256": "efab94d36e6cdb1043546e4f5db44f95144f8854c51d03c719ded8836692c55f",
           "build_input_sha256": "03f273745cb2d406e2cb6d171b8e5db81c2932f25e5268340396a2548137baf8"
         },
         "src/cpp/src/continuous_batching/pipeline_impl.cpp": {
-          "base_file_sha256": "25eecc7e2ef5d2f46342621490b08eaf9bdff597f3c0025bfc3df28b51ec03ed",
-          "build_input_sha256": "e67474d13ae51cc82b813fc2eac4916ac9939cd0fd22fde07ff3fb71cc184f4f"
+          "base_file_sha256": "018508121bfd00a78aa7e680b53fcdae3a9f122e265e1c9e86d8a18479b36781",
+          "build_input_sha256": "942f1865d14211584ba2f655f79245cb57f9d5b9ec66bab060babaf9f1153366"
         },
         "src/cpp/src/continuous_batching/pipeline_impl.hpp": {
-          "base_file_sha256": "0e9c8ce794f429752d8209f073c6585b04d9e2fad52627b94bb2b8d1512974ec",
-          "build_input_sha256": "824154ae967e703a1150adb88cc4ff71929540bb820c073164857ff44dd43cfc"
+          "base_file_sha256": "1e761ba8a54cb0fe39717e59027e59120a6a1433c8bd7c9e3b9f0c4d13718367",
+          "build_input_sha256": "2045986f36df9cbda4b0cf6740a0aa7aff5a0509f3cabe103c85339c5d5e51e7"
         },
         "src/cpp/src/continuous_batching/scheduler.hpp": {
           "base_file_sha256": "9793dfebcf28783fcc47be89ad01cf06fc1380dc065023ca3beed76de5d35c08",
-          "build_input_sha256": "5370fadffb30e87bb6c8ad2c57db2a1f04746bc74c72104bbc1320f7bf424f20"
+          "build_input_sha256": "d9c7e9f54d5980cde7c6884d1a7c674d42aab39b8a4a3882e03ccb27a5ed12be"
         },
         "src/cpp/src/prompt_lookup/continuous_batching_for_prompt_lookup.cpp": {
           "base_file_sha256": "c13661102baaf4f6ea65b5c22255334252de7f4e45d8fbc43e81876e3e588cc2",
@@ -246,12 +421,12 @@
           "build_input_sha256": "35f25198a493811e33f52cf32b4abfc84efac5f1c25f347edaa7b2ab0042dca8"
         },
         "src/cpp/src/visual_language/inputs_embedder.cpp": {
-          "base_file_sha256": "32d8bc2abc58d1d1837870cc2e1e9957f0b496b7a09985c7995fe2a73a5d6245",
-          "build_input_sha256": "ab47c7f6822ca63feeef194b59bc1ffdd08e89be476f238e1d4473ac25fbc826"
+          "base_file_sha256": "2c3d84f5149f3c62e79a6b3ca055ef0c43f0a345246ae01728516b0e10027977",
+          "build_input_sha256": "21fcdc7c9911728a60012ab708375c52013601a1391dd2db27c6a6f99bc2eb79"
         },
-        "src/cpp/src/visual_language/qwen4_exp/classes.cpp": {
-          "base_file_sha256": "7ceced6df18477b99183276f920b95482d54726268b36c8af2baf0011063a186",
-          "build_input_sha256": "2f8af03b35f82ffb67da8381cff2063dc7ff18baa4b55a78f8eb91f4231386da"
+        "src/cpp/src/visual_language/qwen4/classes.cpp": {
+          "base_file_sha256": "5bb540da32513f3bb627d7c4373b1cc4eeae7387437b12c01a26aad6b5b781b8",
+          "build_input_sha256": "05afeeb0eb9c9f4aaacd71258290b6adb40218376b5675b80de7e74de3af5957"
         }
       }
     },
@@ -297,96 +472,213 @@
         "vcruntime.lib",
         "winspool.lib"
       ],
-      "additional_local_inputs": 8,
       "amd64": true,
-      "build_source_inventory_sha256": "a8206de15ec177d892e57b13415e24cffca2cd45593f13241ac9217d61d08e49",
+      "build_source_inventory_sha256": "82430bda2dc2b769619df177d1b77556d4564fa8137456f1d91756c1b31a9d20",
       "delay_imports": {},
-      "exports": 7,
-      "generated_kernel_snapshots": {
-        "cm_xetla.h": "221277fb0be766837fd24ba4b95720d97c7b273941bbb00c8f462346ddcbfe9d",
-        "gpu_cm_kernel_headers.inc": "4604b9cc0aea1fea864b2a1b927452b8bd3445023e2d7de2e7f764d78e56da24",
-        "gpu_cm_kernel_sources.inc": "cb399f13fb6f06c12c26b58ee587f4b1879ecc23278349eb8c39ba01db3b1e2c",
-        "gpu_ocl_kernel_headers.inc": "4384e3ac40dcf6252897a78937abb24d55d097a43edc83d3aec90e9ff372aa2a",
-        "gpu_ocl_kernel_sources.inc": "98c49901202a8cdee3a858d7da373a47c05059a2971bb4325579835fac171f1d",
-        "ks_primitive_db.inc": "9df01601741eabecc1780d2425adebaa2fe8a2726f7871369513b4b51977bce5",
-        "ks_primitive_db_batch_headers.inc": "470b834fc38983b6ab5f1305004cc10aae07003d34458753a784152ec38eec52",
-        "ternocl_int2_kernels.inc": "a372f8ce9d766f7a596d950d311d972740eaa9fb2d0b2c28e55533eb4a1a4934"
-      },
+      "exports": 8,
       "imports": {
-        "api-ms-win-crt-convert-l1-1-0.dll": 4,
+        "api-ms-win-crt-convert-l1-1-0.dll": 3,
         "api-ms-win-crt-environment-l1-1-0.dll": 1,
         "api-ms-win-crt-filesystem-l1-1-0.dll": 3,
         "api-ms-win-crt-heap-l1-1-0.dll": 6,
         "api-ms-win-crt-locale-l1-1-0.dll": 1,
-        "api-ms-win-crt-math-l1-1-0.dll": 25,
+        "api-ms-win-crt-math-l1-1-0.dll": 27,
         "api-ms-win-crt-runtime-l1-1-0.dll": 15,
         "api-ms-win-crt-stdio-l1-1-0.dll": 19,
         "api-ms-win-crt-string-l1-1-0.dll": 16,
         "kernel32.dll": 75,
         "msvcp140.dll": 181,
         "opencl.dll": 63,
-        "openvino.dll": 2479,
+        "openvino.dll": 2493,
         "setupapi.dll": 5,
         "tbb12.dll": 12,
         "vcruntime140.dll": 21,
         "vcruntime140_1.dll": 1
       },
-      "link_inputs": [
-        "openvino_shutdown.lib",
-        "openvino_intel_gpu_graph.lib",
-        "pugixml.lib",
-        "openvino_intel_gpu_common_backend.lib",
-        "openvino_intel_gpu_cpu_backend.lib",
-        "openvino_intel_gpu_ocl_backend.lib",
-        "openvino_intel_gpu_ocl_v2_backend.lib",
-        "openvino_intel_gpu_onednn_backend.lib",
-        "openvino_intel_gpu_cm_backend.lib",
-        "openvino_shape_inference.lib",
-        "openvino_intel_gpu_kernels.lib",
-        "openvino_intel_gpu_runtime.lib",
-        "openvino.lib",
-        "setupapi.lib",
-        "openvino_reference.lib",
-        "openvino_itt.lib",
-        "libittnotify.lib",
-        "openvino_util.lib",
-        "Shlwapi.lib",
-        "openvino_onednn_gpu.lib",
-        "tbb12.lib",
-        "OpenCL.lib",
-        "kernel32.lib",
-        "user32.lib",
-        "gdi32.lib",
-        "winspool.lib",
-        "shell32.lib",
-        "ole32.lib",
-        "oleaut32.lib",
-        "uuid.lib",
-        "comdlg32.lib",
-        "advapi32.lib"
-      ],
-      "modifications": "Modified by LazyRig. See NOTICE and the file version resource.",
-      "pe_surface_sha256": "7a03c17144356538c41426d9a4d3e570d2968979caec39c99493acd2a7afd22c",
+      "link_manifest_sha256": "2a10327009ef6b85ec41a028e57fa1103bfa8c8adf2406ad35660bd68e23ceea",
+      "modifications": "K/V placement and synchronized graph rebinding, indexed-attention staging, hierarchical selection and direct runtime activity.",
+      "pe_surface_hash_convention": "SHA-256 of compact sorted-key JSON {name,exports,imports,delay}. Exports include ordinal, name list and forwarder.",
+      "pe_surface_sha256": "3f6be17215921249e9c45fc99804c3818c4fc52751417c867e2322215852f8bf",
+      "private_base_module_sha256": "4a0d9cbd9ac71fe38244b94ee25fd89861409f66c45c53dcd01442f3f5629ec0",
+      "private_delta": {
+        "cmake/developer_package/vs_version/vs_version.rc.in": {
+          "after": "cb400078508f0af27d7c6a0d114f9571a5a6a642596caee00bf8f8fab740ae90",
+          "before": "90f167e12f7bc2ac49bca11f223e73b3e024b3117243873832796f10dc3e07fa"
+        },
+        "src/plugins/intel_gpu/include/intel_gpu/graph/lr_qsa_inspect_plane.hpp": {
+          "after": "a84fd245a28bc711aa786c931442f7a576055245cec0d81eff3d7efeb258abe0",
+          "before": null
+        },
+        "src/plugins/intel_gpu/include/intel_gpu/graph/lr_qsa_inspect_reader_views.hpp": {
+          "after": "cf0b284080091616c96c861a823c27114bbcc7f8de15355c8687b42ce96d53d5",
+          "before": null
+        },
+        "src/plugins/intel_gpu/include/intel_gpu/graph/lr_qsa_shadow_stages.hpp": {
+          "after": "52c162ad2a515a0a2712c2b4b784d901feaa50075ba30a7b4196fec24186dde3",
+          "before": null
+        },
+        "src/plugins/intel_gpu/include/intel_gpu/graph/lr_qsa_verify_transport_v1.hpp": {
+          "after": "42854bbeacafd62da5d5ca6a927f2deed095612ba91bfe54068a5762307abb85",
+          "before": null
+        },
+        "src/plugins/intel_gpu/include/intel_gpu/graph/network.hpp": {
+          "after": "6d61e86623f9b7c0be6e5b3152e80dd44d588bc4cf4d908af75b617e211c437b",
+          "before": "3efc4d3e3d74f4e2449c7df83b00db5d2c56a35abfe2590e7746b451d86c0b9a"
+        },
+        "src/plugins/intel_gpu/include/intel_gpu/runtime/lr_live_activity.hpp": {
+          "after": "0b554927f6683f8b43eda6cbc37e6238978e8910f8f738cd9b2c4fa52ef5866d",
+          "before": null
+        },
+        "src/plugins/intel_gpu/include/intel_gpu/runtime/lr_prep_census.hpp": {
+          "after": "c0cd58c50d8de9131fd8663ce01716850128b1bdaea83b96f8e9444c0ab142f7",
+          "before": null
+        },
+        "src/plugins/intel_gpu/include/intel_gpu/runtime/lr_stage_bound_census.hpp": {
+          "after": "5b3fbf0a4cfcb1230f4ae001f2eb00fb9ef4232c197a7d5bbdf8e291f0a1fdce",
+          "before": null
+        },
+        "src/plugins/intel_gpu/src/graph/impls/ocl_v2/gather_matmul/gather_matmul.cpp": {
+          "after": "70b09c46ab6ad6a32ed2e962ad3de522948fb99ae2af3be03f5312cb73cce49a",
+          "before": "5b5ba9018f61770fba49be03b27e8e187a7c9b767b4093a6918f4fcde0a75f1e"
+        },
+        "src/plugins/intel_gpu/src/graph/impls/ocl_v2/moe/moe_3gemm_swiglu_opt.cpp": {
+          "after": "c268b72b29267cb956117aa2337ffee2f91f30b5cd83c96a6cb978eac360c294",
+          "before": "7a60b0913682a230c51ac4d1c7780c93d62ce5f7132c86700b2e45ba4752b1a9"
+        },
+        "src/plugins/intel_gpu/src/graph/impls/ocl_v2/paged_gated_delta_net.cpp": {
+          "after": "415a11910df4cb9f0d15b69fcdcced5f71316c03d7d233f3ce2bf82c5b90e73f",
+          "before": "19505586517f49af72ebd83429f6457ce54b112c3e5674ebbb633166053a9f39"
+        },
+        "src/plugins/intel_gpu/src/graph/impls/ocl_v2/paged_gated_delta_net_short.cl": {
+          "after": "d7d4c01a534f9389805d011459ec3c9406f451fbd48265bb606a7cfa2d5ea8b9",
+          "before": "c7efa89887fa0760b9e4cacff6a0a99226562ccf8682e608a18300933197939e"
+        },
+        "src/plugins/intel_gpu/src/graph/impls/ocl_v2/primitive_ocl_base.hpp": {
+          "after": "7ef8bbd705e86718295ac663c5036f2401947e015f9484c012ad448c3d0c958c",
+          "before": "bcfedd74aed751ea87a68be0b90a449b648b44c2f6dc70ae7d1f4a4850e510ac"
+        },
+        "src/plugins/intel_gpu/src/graph/impls/ocl_v2/qsa_indexer/paged_qsa_indexer.cpp": {
+          "after": "4899ea341db321be342a0ef6566b7e855d6be666ec0a2603e6c176a4443bfd5d",
+          "before": "310f0d7db87445dda803cdeaa0caf6a819888dcececf266db3963744347423a9"
+        },
+        "src/plugins/intel_gpu/src/graph/impls/ocl_v2/qsa_indexer/paged_qsa_indexer.hpp": {
+          "after": "1ff1695866539fb5c05285bc29707f932478c92e0f69fdf6e0bfc58d433d4882",
+          "before": "c77916483d1fc5f05ab88aace493a1bfa7f73c19c5c88f592bd9f5b6b5d1b548"
+        },
+        "src/plugins/intel_gpu/src/graph/impls/ocl_v2/qsa_indexer_shadow_copy.cl": {
+          "after": "6adc4c026b30e1361f3fb135e67f867f960b70318cf97ff23b1c8559be943d2a",
+          "before": null
+        },
+        "src/plugins/intel_gpu/src/graph/impls/ocl_v2/qsa_indexer_topk.cl": {
+          "after": "72e40135999f54a2d747c442f6dfe4f2fb84260f42efeeb3bf0b3cace3f87bef",
+          "before": "f1d50415bb66d7e8172661c4e64d95d44ed375e6f9f485137a86695b00d64965"
+        },
+        "src/plugins/intel_gpu/src/graph/impls/ocl_v2/sources.cmake": {
+          "after": "82462c218368295d6da9a0b0227f4d44a21e1f28a1cd6230c4c377e303e2bd38",
+          "before": "569b83f8cee64e913fac66f0c51352f8b9818d4441ed76f46f27decbffbff41a"
+        },
+        "src/plugins/intel_gpu/src/graph/impls/ocl_v2/sparse_attention/sparse_pa.cpp": {
+          "after": "d2ffb00ef430fef5b6b804029ceae400763a871c75355cf2ec0b5c7c2bbf3a27",
+          "before": "8180547d30af0ffd691620d72ed07a11aa8395f8b9d2fc18352acc2afc9eb1eb"
+        },
+        "src/plugins/intel_gpu/src/graph/impls/ocl_v2/sparse_attention_kv_write.cl": {
+          "after": "5518e76e21b162303779475a211e4907b9fc3e72fd0434b1c4c7e284c031ba98",
+          "before": "f3aab2b2ff7ec390fdacf4e6d162c84b520c5c3447aeb9f93135136f03d7200e"
+        },
+        "src/plugins/intel_gpu/src/graph/impls/onednn/primitive_onednn_base.h": {
+          "after": "e874de3b3bc9921c5c8911293194cb6794ca6119ee6c250cccd58a7730a64f04",
+          "before": "d4ff1908bd1538b21339b64f36d8a76b366018255127547a2c1d4a2d92512cff"
+        },
+        "src/plugins/intel_gpu/src/graph/network.cpp": {
+          "after": "65fe3956c9c2151c7a970913344bf0bc588a7bf2b0076b8f4e64743337449b43",
+          "before": "cea590177558c7f526fbcdfae4423fcc1a1b57eec4401981e0d140eecfdfa4b1"
+        },
+        "src/plugins/intel_gpu/src/graph/primitive_inst.cpp": {
+          "after": "66a815be357e0b6a01baae22c360c6d22a12e888892573dc3b8245b28eb90ec5",
+          "before": "e8135c3e2f6fda5900ee2b27b5120d7976ee95645073494718250c753ea1d6db"
+        },
+        "src/plugins/intel_gpu/src/plugin/async_infer_request.cpp": {
+          "after": "c6c042a0ec3d78ec4e113505eea47267f138618bea9f982ce25d46fd3342b840",
+          "before": "3177ae9fe8169074ebe077e8cfb2843efb80774c65bcab5f1ea58486452770eb"
+        },
+        "src/plugins/intel_gpu/src/plugin/compiled_model.cpp": {
+          "after": "4d0df564804a589132bbe1c5b594a4ffffe0178c94112d7d6cc1cecc2c4b41cb",
+          "before": "a7e617dbc4d9eae6582090a11090700076b7f0fa118d28d872eb999d95ea84a3"
+        },
+        "src/plugins/intel_gpu/src/plugin/ops/paged_gated_delta_net.cpp": {
+          "after": "39868462cb22301be6b09594d57d182ea9497d91d2b7ee453066de1ce562f12b",
+          "before": "7536fea005b8251f876d6c4e8bb0662a64bd5df75448ba41b4935b239eff3fb4"
+        },
+        "src/plugins/intel_gpu/src/plugin/plugin.cpp": {
+          "after": "03dd8d22689a7538ff74026c61b465ed7611fcfcca5b0e1a628806503ba55ff1",
+          "before": "e2f700c4c59ccf140fd32a048bf92ca4f3cde93548c7777269276c4fc419cb68"
+        },
+        "src/plugins/intel_gpu/src/plugin/sync_infer_request.cpp": {
+          "after": "94ebc0c4b5602b10f83a51257337a4d7faa01437d59b6c0ea576bf2e24412f26",
+          "before": "3771d660abde8bc08f7fbd32c615c3d89c7a4bad9c67758d7757931816be9ee4"
+        },
+        "src/plugins/intel_gpu/src/runtime/layout.cpp": {
+          "after": "d89f61ce0044c3e335837b546fb1fa24a2de397c8d314135e7e4edb9e70b2569",
+          "before": "1fc2e2e77b3b75a6cd0fb6b0a13ae6fe7a19aaf0ee020300aab3585bd08027e0"
+        },
+        "src/plugins/intel_gpu/src/runtime/ocl/ocl_event.cpp": {
+          "after": "c740a4b27e67fe82588638cafaccc547d673e75e914819e933b2a329a3f7b646",
+          "before": "c6faa6a3505d2af53e162751ae30348c1957570693ee9a4314e10b1b0b690940"
+        },
+        "src/plugins/intel_gpu/src/runtime/ocl/ocl_stream.cpp": {
+          "after": "bd8d29bef320749322b2e6847ab377d8d54666014d2ce162ee1f90e3d4fba471",
+          "before": "44b549053e242c9641cb90a14266841afed05f5ad133917e1f9aeac1037ae0b2"
+        }
+      },
       "project": "OpenVINO Intel GPU plugin",
       "runtime_link": "MultiThreadedDLL",
-      "sha256": "384a109c3b85f4d16b9f1e87f48ee279af956890af9ff6c4cf25d5b5bf5e64ea",
-      "upstream": "https://github.com/openvinotoolkit/openvino/tree/50d1f85770d4fd9822018afdaceea00ec3689572",
+      "sha256": "91d66cf435829c8b5d56943882428970878f0c077e5d07c82109889299319034",
+      "upstream": "https://github.com/openvinotoolkit/openvino/tree/e4f6380e1d7978af2cb76fa121e1a2b78ffadcbd",
+      "upstream_archive_sha256": "359f34038dd43994570f6bd19f2a17a5adca132ed5f345357abe63c2f0a8e89f",
       "upstream_changes": {
         "cmake/developer_package/vs_version/vs_version.rc.in": {
           "base_file_sha256": "90f167e12f7bc2ac49bca11f223e73b3e024b3117243873832796f10dc3e07fa",
           "build_input_sha256": "cb400078508f0af27d7c6a0d114f9571a5a6a642596caee00bf8f8fab740ae90"
         },
+        "src/plugins/intel_gpu/include/intel_gpu/graph/lr_qsa_inspect_plane.hpp": {
+          "base_file_sha256": null,
+          "build_input_sha256": "a84fd245a28bc711aa786c931442f7a576055245cec0d81eff3d7efeb258abe0"
+        },
+        "src/plugins/intel_gpu/include/intel_gpu/graph/lr_qsa_inspect_reader_views.hpp": {
+          "base_file_sha256": null,
+          "build_input_sha256": "cf0b284080091616c96c861a823c27114bbcc7f8de15355c8687b42ce96d53d5"
+        },
+        "src/plugins/intel_gpu/include/intel_gpu/graph/lr_qsa_shadow_stages.hpp": {
+          "base_file_sha256": null,
+          "build_input_sha256": "52c162ad2a515a0a2712c2b4b784d901feaa50075ba30a7b4196fec24186dde3"
+        },
+        "src/plugins/intel_gpu/include/intel_gpu/graph/lr_qsa_verify_transport_v1.hpp": {
+          "base_file_sha256": null,
+          "build_input_sha256": "42854bbeacafd62da5d5ca6a927f2deed095612ba91bfe54068a5762307abb85"
+        },
         "src/plugins/intel_gpu/include/intel_gpu/graph/network.hpp": {
           "base_file_sha256": "3efc4d3e3d74f4e2449c7df83b00db5d2c56a35abfe2590e7746b451d86c0b9a",
           "build_input_sha256": "6d61e86623f9b7c0be6e5b3152e80dd44d588bc4cf4d908af75b617e211c437b"
+        },
+        "src/plugins/intel_gpu/include/intel_gpu/runtime/lr_live_activity.hpp": {
+          "base_file_sha256": null,
+          "build_input_sha256": "0b554927f6683f8b43eda6cbc37e6238978e8910f8f738cd9b2c4fa52ef5866d"
+        },
+        "src/plugins/intel_gpu/include/intel_gpu/runtime/lr_prep_census.hpp": {
+          "base_file_sha256": null,
+          "build_input_sha256": "c0cd58c50d8de9131fd8663ce01716850128b1bdaea83b96f8e9444c0ab142f7"
+        },
+        "src/plugins/intel_gpu/include/intel_gpu/runtime/lr_stage_bound_census.hpp": {
+          "base_file_sha256": null,
+          "build_input_sha256": "5b3fbf0a4cfcb1230f4ae001f2eb00fb9ef4232c197a7d5bbdf8e291f0a1fdce"
         },
         "src/plugins/intel_gpu/src/graph/impls/ocl_v2/gather_matmul/gather_matmul.cpp": {
           "base_file_sha256": "5b5ba9018f61770fba49be03b27e8e187a7c9b767b4093a6918f4fcde0a75f1e",
           "build_input_sha256": "70b09c46ab6ad6a32ed2e962ad3de522948fb99ae2af3be03f5312cb73cce49a"
         },
         "src/plugins/intel_gpu/src/graph/impls/ocl_v2/moe/moe_3gemm_swiglu_opt.cpp": {
-          "base_file_sha256": "14bdd5767258a7e18a4f181c89b4e58c9e36dd08d3b6a4b095b564d105a4fcac",
-          "build_input_sha256": "76a1499503d9a84098a7e6dec8ec4f165d6c3dce1fd0bb13ba2395212be60a3a"
+          "base_file_sha256": "7a60b0913682a230c51ac4d1c7780c93d62ce5f7132c86700b2e45ba4752b1a9",
+          "build_input_sha256": "c268b72b29267cb956117aa2337ffee2f91f30b5cd83c96a6cb978eac360c294"
         },
         "src/plugins/intel_gpu/src/graph/impls/ocl_v2/paged_gated_delta_net.cpp": {
           "base_file_sha256": "19505586517f49af72ebd83429f6457ce54b112c3e5674ebbb633166053a9f39",
@@ -401,40 +693,44 @@
           "build_input_sha256": "7ef8bbd705e86718295ac663c5036f2401947e015f9484c012ad448c3d0c958c"
         },
         "src/plugins/intel_gpu/src/graph/impls/ocl_v2/qsa_indexer/paged_qsa_indexer.cpp": {
-          "base_file_sha256": "cd437a864b7e4189c982cebc08138961ca0f73c0f57f56e5a02fc9900bcdb839",
-          "build_input_sha256": "5f9b93c0ca22329ea768e47ec8bd683cf7f46b09f75eca05269f42bfd0ffebb3"
+          "base_file_sha256": "310f0d7db87445dda803cdeaa0caf6a819888dcececf266db3963744347423a9",
+          "build_input_sha256": "4899ea341db321be342a0ef6566b7e855d6be666ec0a2603e6c176a4443bfd5d"
         },
         "src/plugins/intel_gpu/src/graph/impls/ocl_v2/qsa_indexer/paged_qsa_indexer.hpp": {
-          "base_file_sha256": "705172af144c6325bbafd770660e18028056c7bdac86e2c7c36199c641704c52",
-          "build_input_sha256": "48bf6b5115b7b9b131ed4e6a5cb1aceeddb538ac027a1898dac54edce0f8b334"
+          "base_file_sha256": "c77916483d1fc5f05ab88aace493a1bfa7f73c19c5c88f592bd9f5b6b5d1b548",
+          "build_input_sha256": "1ff1695866539fb5c05285bc29707f932478c92e0f69fdf6e0bfc58d433d4882"
+        },
+        "src/plugins/intel_gpu/src/graph/impls/ocl_v2/qsa_indexer_shadow_copy.cl": {
+          "base_file_sha256": null,
+          "build_input_sha256": "6adc4c026b30e1361f3fb135e67f867f960b70318cf97ff23b1c8559be943d2a"
         },
         "src/plugins/intel_gpu/src/graph/impls/ocl_v2/qsa_indexer_topk.cl": {
           "base_file_sha256": "f1d50415bb66d7e8172661c4e64d95d44ed375e6f9f485137a86695b00d64965",
           "build_input_sha256": "72e40135999f54a2d747c442f6dfe4f2fb84260f42efeeb3bf0b3cace3f87bef"
         },
         "src/plugins/intel_gpu/src/graph/impls/ocl_v2/sources.cmake": {
-          "base_file_sha256": "b433bd4acfed73e26b8b71e6c92defeeb10bac0045407a01c0f3395ba78ecb04",
-          "build_input_sha256": "04c40e31225f365120c5871c0083925e0f551c67bf2ea9cbc2d65a4f01c994a0"
+          "base_file_sha256": "569b83f8cee64e913fac66f0c51352f8b9818d4441ed76f46f27decbffbff41a",
+          "build_input_sha256": "82462c218368295d6da9a0b0227f4d44a21e1f28a1cd6230c4c377e303e2bd38"
         },
         "src/plugins/intel_gpu/src/graph/impls/ocl_v2/sparse_attention/sparse_pa.cpp": {
-          "base_file_sha256": "717c21255a3b6b4a799cea8f1cfbccf369479f68c173e9bfcb9da73e8837b403",
-          "build_input_sha256": "c835ef12b28fb8e53bfdb724c0401011038d14ed0a248cef55837da4ac497ea7"
+          "base_file_sha256": "8180547d30af0ffd691620d72ed07a11aa8395f8b9d2fc18352acc2afc9eb1eb",
+          "build_input_sha256": "d2ffb00ef430fef5b6b804029ceae400763a871c75355cf2ec0b5c7c2bbf3a27"
         },
         "src/plugins/intel_gpu/src/graph/impls/ocl_v2/sparse_attention_kv_write.cl": {
-          "base_file_sha256": "69172a78fd7a1995de2013b44a73cd1193271fbf6a6a3aeb5ff6b3e7d098baa4",
-          "build_input_sha256": "8f240a098111d25437ee2ffb793634a82322af090b1ac6105f84082066476bb6"
+          "base_file_sha256": "f3aab2b2ff7ec390fdacf4e6d162c84b520c5c3447aeb9f93135136f03d7200e",
+          "build_input_sha256": "5518e76e21b162303779475a211e4907b9fc3e72fd0434b1c4c7e284c031ba98"
         },
         "src/plugins/intel_gpu/src/graph/impls/onednn/primitive_onednn_base.h": {
-          "base_file_sha256": "c659f00638598d802a30dbb6e63914cedee76effb84547faf03d8f70a5235f40",
-          "build_input_sha256": "4f13842ea97262a5695f2419f379103d38fe162afa2c6fdfa4f9f499f407f0a2"
+          "base_file_sha256": "d4ff1908bd1538b21339b64f36d8a76b366018255127547a2c1d4a2d92512cff",
+          "build_input_sha256": "e874de3b3bc9921c5c8911293194cb6794ca6119ee6c250cccd58a7730a64f04"
         },
         "src/plugins/intel_gpu/src/graph/network.cpp": {
           "base_file_sha256": "cea590177558c7f526fbcdfae4423fcc1a1b57eec4401981e0d140eecfdfa4b1",
           "build_input_sha256": "65fe3956c9c2151c7a970913344bf0bc588a7bf2b0076b8f4e64743337449b43"
         },
         "src/plugins/intel_gpu/src/graph/primitive_inst.cpp": {
-          "base_file_sha256": "1c37030eec071a9d510722d5f6708bffdeb1d892bfd68cea69342b166feb5b9d",
-          "build_input_sha256": "d7cdceb4ccb5abefd0cbc8288b3348de7eb296e875a362e1cec29f585c16dbae"
+          "base_file_sha256": "e8135c3e2f6fda5900ee2b27b5120d7976ee95645073494718250c753ea1d6db",
+          "build_input_sha256": "66a815be357e0b6a01baae22c360c6d22a12e888892573dc3b8245b28eb90ec5"
         },
         "src/plugins/intel_gpu/src/plugin/async_infer_request.cpp": {
           "base_file_sha256": "3177ae9fe8169074ebe077e8cfb2843efb80774c65bcab5f1ea58486452770eb",
@@ -453,8 +749,8 @@
           "build_input_sha256": "03dd8d22689a7538ff74026c61b465ed7611fcfcca5b0e1a628806503ba55ff1"
         },
         "src/plugins/intel_gpu/src/plugin/sync_infer_request.cpp": {
-          "base_file_sha256": "f1a1c4d5e3c8347dbf57d108f9361bbd08f96a931b5b9265943b8c81b7ec28bc",
-          "build_input_sha256": "a633b0158bd3c8a992f8777528d531fb4360bc0ee3add4ba61875351c3da8e96"
+          "base_file_sha256": "3771d660abde8bc08f7fbd32c615c3d89c7a4bad9c67758d7757931816be9ee4",
+          "build_input_sha256": "94ebc0c4b5602b10f83a51257337a4d7faa01437d59b6c0ea576bf2e24412f26"
         },
         "src/plugins/intel_gpu/src/runtime/layout.cpp": {
           "base_file_sha256": "1fc2e2e77b3b75a6cd0fb6b0a13ae6fe7a19aaf0ee020300aab3585bd08027e0",
@@ -465,21 +761,9 @@
           "build_input_sha256": "c740a4b27e67fe82588638cafaccc547d673e75e914819e933b2a329a3f7b646"
         },
         "src/plugins/intel_gpu/src/runtime/ocl/ocl_stream.cpp": {
-          "base_file_sha256": "b68b08f96d467990fa3e0b7a4bb884998aa5fc8183f9aef34d2adac6b358bdf5",
-          "build_input_sha256": "194acc2c7624457279ce6efd8cad25f3047048f2ad27928481995bb2b51d16b0"
+          "base_file_sha256": "44b549053e242c9641cb90a14266841afed05f5ad133917e1f9aeac1037ae0b2",
+          "build_input_sha256": "bd8d29bef320749322b2e6847ab377d8d54666014d2ce162ee1f90e3d4fba471"
         }
-      },
-      "verified_submodules": {
-        "src/plugins/intel_gpu/thirdparty/TernOCL": "38684a5d5a980d374401a5b6aa8e0023cb94f4df",
-        "src/plugins/intel_gpu/thirdparty/onednn_gpu": "e9da9c648e494186bf76bb206bbacf02c05a8183",
-        "thirdparty/ittapi/ittapi": "ca45fef1a12cef3316e6ff362a4d36571270e392",
-        "thirdparty/json/nlohmann_json": "9cca280a4d0ccf0c08f47a99aa71d1b0e52f8d03",
-        "thirdparty/level_zero/level-zero": "934714b278f850d164627eeaaa043eee02785a9e",
-        "thirdparty/ocl/cl_headers": "6fe718c31a45fe25151362a72ef041c3a1047cbd",
-        "thirdparty/ocl/clhpp_headers": "5661a0efc215b1e05d3b90315c64f670101fdbde",
-        "thirdparty/ocl/icd_loader": "b7bd2803acc779c03d96588e9ca9e9568a18698a",
-        "thirdparty/pugixml": "ee86beb30e4973f5feffe3ce63bfa4fbadf72f38",
-        "thirdparty/xbyak": "431abd865e70a46d56f5aa0e1f87572decb60169"
       }
     }
   },
@@ -487,6 +771,7 @@
     "architecture": "Windows AMD64",
     "cmake": "4.3.2",
     "compiler": "19.44.35226",
+    "compiler_input_mapping": "Clean native reconstruction, distinct Release targets, linked against the official OpenVINO import library.",
     "configuration": "Release",
     "generator": "Visual Studio 17 2022 x64",
     "language": "C++20",
@@ -497,8 +782,36 @@
       "openvino_genai",
       "openvino_intel_gpu_plugin"
     ],
+    "tool_sha256": {
+      "MSBuild": {
+        "program": "MSBuild.exe",
+        "sha256": "58fbe0acac5265fe9a93acb291e1dbd50432c4ebf00ff9b9fb4c34bc0f247c73"
+      },
+      "cl": {
+        "program": "cl.exe",
+        "sha256": "a80f5e7a24049a8f9a8931f83fc3d13ca417ad901e074c50cca71fcb12ba10be"
+      },
+      "cmake": {
+        "program": "cmake.EXE",
+        "sha256": "9eb660bd159bb79ae45110b4af67392bb510c9be3e91e01f3ba3c8254436fe3c"
+      },
+      "lib": {
+        "program": "lib.exe",
+        "sha256": "0185f55b7f5eb8752f3de620cd4018126a91d4adf6f02ae16623315f7800411a"
+      },
+      "link": {
+        "program": "link.exe",
+        "sha256": "e388eb34fe4d280633609f6acec12a3e73c288f8b69ce402c3d24c0d0f5524f3"
+      },
+      "python": {
+        "program": "python.exe",
+        "sha256": "08a64dc73ac3e3776b49f0097c6306bdb9c8f7990a037065213324d328467bf5"
+      }
+    },
     "toolset": "MSVC v143 14.44.35207"
   },
+  "preview": true,
+  "prior_native_source_kit": "43c8a220359e777b3bf2888a7478da81eee69c38cf01017019d4fe39921bdeda",
   "schema": 1,
-  "source_scope": "Sources in the two experimental modules are identified by their locally measured file ledgers. The open upstream files in each changes list were modified by LazyRig. Application source includes the observer and the two prebuilt modules. Local native changes are not distributed as a patch set."
+  "source_scope": "New development build using the December 17 Windows release inputs listed here. The prior native kit identifies ancestry only. All modified files for these two components are included in the matching standalone kit. The observer is unchanged. The separate validation receipt records the tested scenarios."
 }

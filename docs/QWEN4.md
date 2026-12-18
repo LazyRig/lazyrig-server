@@ -3,12 +3,12 @@
 ## Install and check the runtime
 
 1. Start LazyRig normally (on Windows, run `start-server.bat`). There is no separate Qwen4 launcher.
-2. In **Update runtime**, allow nightly builds and select `2027.0.0.0.dev20261204` or a newer build that supports Qwen4. The December 4 OpenVINO, GenAI and Tokenizers wheels were tested together on Windows. The December 3 Windows wheels rejected the `qwen4_moe` model type.
+2. In **Update runtime**, allow nightly builds and select `2027.0.0.0.dev20261204` or a newer build that supports Qwen4. The December 4 OpenVINO, GenAI and Tokenizers wheels were tested together for stock inference on Windows. For K/V offload, see the [December 17 Windows runtime](RUNTIME-UPDATES.md#offline-recovery). The December 3 Windows wheels rejected the `qwen4_moe` model type.
 3. Register an already-converted OpenVINO export in **Models**, preserving its model files and configuration. Run a short text request, then try one image. Only change context size or add runtime options after those checks pass.
 
 [Qwen4 support in OpenVINO GenAI](https://github.com/openvinotoolkit/openvino.genai/pull/5139)
 
-The 128K choice in Model Settings uses stock settings on compatible Qwen4 exports across weight formats. On eligible Windows systems an indexed model with a compatible N-gram interface also offers [512K with K/V offload (Experimental)](KV-OFFLOAD.md#arc-pro-b60-preset). Both presets enable prompt reuse and disable MTP. They preserve Expert offload and sampling. You can edit the values before saving.
+The 128K choice in Model Settings uses stock settings on compatible Qwen4 exports across weight formats. On eligible Windows systems an indexed model with a compatible N-gram interface also offers [512K Manual and 512K Auto](KV-OFFLOAD.md#long-context-presets) on compatible devices. These presets enable prompt reuse and disable MTP. They preserve Expert offload and sampling. You can edit the values before saving.
 
 ## Starting profiles: Arc Pro B60 with 24 GB
 

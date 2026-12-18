@@ -30,7 +30,7 @@ with ExitStack() as stack:
         pick=row.locator('#d10-preset')
         expect(pick).to_be_enabled()
         expect(pick).to_have_value('stock')
-        labels=['128K context (default)','512K context K/V Offload']
+        labels=['128K context (default)','512K Manual', '512K Auto']
         reports=[]
         for named in [False,True]:
             if named:
@@ -39,7 +39,7 @@ with ExitStack() as stack:
                 labels=labels+[item['name']]
                 expect(row.locator('[data-delete-preset]')).to_be_visible()
             expect(pick.locator('option')).to_have_text(labels)
-            assert pick.locator('option').evaluate_all('a=>a.slice(0,2).map(o=>o.value)')==['stock','0']
+            assert pick.locator('option').evaluate_all('a=>a.slice(0,3).map(o=>o.value)')==['stock','0','1']
             expect(form.locator('#sampling-preset option').first).to_have_text('Custom / keep current settings')
             for width in [1440,860,720,540,450,390,360,320]:
                 page.set_viewport_size(dict(width=width,height=920))

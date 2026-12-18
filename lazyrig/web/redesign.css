@@ -824,6 +824,24 @@ img[data-image-preview]:focus-visible{outline:2px solid var(--amber);outline-off
   border: 1px solid color-mix(in srgb,currentColor 22%,transparent);
   border-radius: 12px;
 }
+#model-form .kv-placement-switch { display:flex; flex-direction:row; align-items:center; gap:12px; width:fit-content; max-width:100%; margin:12px 0 6px; min-height:28px; color:var(--text); cursor:pointer; }
+#model-form .kv-placement-switch > .field-heading { margin:0; }
+#model-form .kv-placement-switch:has(input:disabled) { cursor:default; }
+#model-form .kv-placement-switch input { appearance:none; position:relative; flex:0 0 48px; width:48px; height:28px; margin:0; padding:0; border:1px solid var(--line); border-radius:999px; background:var(--raised); cursor:inherit; }
+#model-form .kv-placement-switch input::after { content:""; position:absolute; top:3px; left:3px; width:20px; height:20px; border-radius:50%; background:var(--muted); }
+#model-form .kv-placement-switch input:checked { background:var(--amber); border-color:var(--amber); }
+#model-form .kv-placement-switch input:checked::after { left:23px; background:var(--bg); }
+#model-form .kv-placement-switch input:focus-visible { outline:2px solid var(--amber); outline-offset:3px; }
+#model-form .kv-placement-switch input:disabled { opacity:.6; }
+@media(forced-colors:active) {
+  #model-form .kv-placement-switch input { forced-color-adjust:none; border-color:ButtonText; background:ButtonFace; }
+  #model-form .kv-placement-switch input::after { background:ButtonText; }
+  #model-form .kv-placement-switch input:checked { border-color:Highlight; background:Highlight; }
+  #model-form .kv-placement-switch input:checked::after { background:HighlightText; }
+  #model-form .kv-placement-switch input:focus-visible { outline-color:Highlight; }
+}
+.r4b-control #kv-manual[hidden], .r4b-control #kv-live-state[hidden] { display:none; }
+.r4b-control #kv-live-state { overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
 .r4b-control :is(input,select):focus-visible { outline:2px solid currentColor; outline-offset:3px; }
 .r4b-control .fine, .model-settings-dialog .r4b-note { margin:8px 0; line-height:1.5; }
 
@@ -900,3 +918,16 @@ dialog.model-preset-dialog { width:min(445px, calc(100vw - 30px)); padding:0; }
 .model-preset-dialog label { display:grid; gap:6px; min-width:0; }
 .model-preset-dialog [role=alert] { color:var(--danger); }
 .model-preset-dialog .settings-footer { padding:14px 22px; display:flex; justify-content:flex-end; gap:10px; }
+
+/* Chat files share the compact attachment strip and the user-message surface. */
+.chat-file-chip{display:inline-flex;align-items:center;gap:10px;min-height:54px;max-width:100%;box-sizing:border-box;padding:8px 12px 8px 9px;border-radius:12px;border:1px solid var(--line);background:var(--raised);vertical-align:top}
+.chat-file-chip>span{min-width:0;max-width:min(208px,50vw)}
+.chat-file-chip strong,.chat-file-chip small{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;text-align:left}
+.chat-file-chip strong{font-size:13px;font-weight:550;color:var(--text)}
+.chat-file-chip small{font-size:11px;color:var(--muted);margin-top:2px}
+.chat-file-chip svg{width:24px;height:24px;flex:none;color:var(--accent)}
+.chat-composer .attachment .chat-file-chip img,.message-images .chat-file-chip img{object-fit:cover;width:44px;height:36px;flex:none;border:0;border-radius:6px}
+.chat-composer .attachment:has(.chat-file-chip){max-width:100%;min-width:0}
+.chat-composer .attachment .chat-file-chip{padding-right:16px}
+.chat-composer .attachment .chat-file-chip>span{max-width:min(190px,46vw)}
+@media(max-width:560px){.message-images .chat-file-chip>span{max-width:42vw}.chat-file-chip{gap:6px}}

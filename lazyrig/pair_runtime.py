@@ -19,7 +19,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 STORE = ROOT / '.runtime' / 'paired'
 SEED = ROOT / 'runtime-packs' / 'seed'
-SEED_ID = '97b84ceef6c8f4344410ae43a6535d06526ffed38f312eb21bb8dc280aa6b2cd'
+SEED_ID = 'acc52ba511911408a55eeb85cf80a1c4132dbdc7522a1544470a24d59a1ec921'
 PROFILE = '512k'
 ABI = 'lazyrig-d11-win-cp313-v1'
 REPLACE = ('openvino_genai.dll', 'openvino_intel_gpu_plugin.dll')
@@ -117,8 +117,27 @@ def root_for(key):
     return SEED if key == SEED_ID else STORE / 'packs' / parse_id(key)
 
 
+class _DetachedPatch(ValueError):
+    """A complete, byte-verified view still links to pre-extraction DLLs."""
+
+
+def _relinked_view(key):
+    # Re-extracting an identical ZIP can give each patch DLL a new NTFS file
+    # ID. Keep the provenance/approval key unchanged. The link generation only
+    # selects a candidate directory and never authorizes a single byte.
+    source = runtime_source(key)
+    links = []
+    for name in REPLACE:
+        info = checked_member(source, name).stat()
+        links.append((info.st_dev, info.st_ino))
+    slot = stable_id({'runtime': parse_id(key), 'patch_files': links})
+    return STORE / 'views' / slot
+
+
 def view(key):
-    return STORE / 'views' / parse_id(key)
+    original = STORE / 'views' / parse_id(key)
+    repaired = _relinked_view(key)
+    return repaired if os.path.lexists(repaired) else original
 
 
 def contract(bundle):
@@ -280,9 +299,14 @@ def validate_view(key, path=None):
         check(original.samefile(member) and digest(member) == sha,
               f'Mixed or stale official runtime component {src}. Use Update runtime or Revert.')
         entries.add(rel)
+    detached = False
     for name in REPLACE:
         rel = 'profiles/' + PROFILE + '/' + name
-        check((runtime_source(key) / name).samefile(checked_member(base, rel)), f'Wrong patch file {name}.')
+        member = checked_member(base, rel)
+        if not checked_member(runtime_source(key), name).samefile(member):
+            check(digest(member) == row['bundle']['profiles'][PROFILE]['native'][name],
+                  f'Unexpected experimental worker bytes for {name}. Extract a clean copy of LazyRig.')
+            detached = True
         entries.add(rel)
     if SITE_MARKER in row['bundle']['python']:
         rel = 'site/' + SITE_MARKER
@@ -291,6 +315,8 @@ def validate_view(key, path=None):
     for f in base.rglob('*'):
         check(not f.is_junction() and not f.is_symlink()
               and (f.is_dir() or f.relative_to(base).as_posix() in entries), 'Unexpected file in worker view.')
+    if detached:
+        raise _DetachedPatch('The experimental worker still links to an earlier extraction. Retry Load.')
     return row
 
 
@@ -300,9 +326,16 @@ def build_view(key):
     row = runtime_row(key, files=True)
     site = check_base(row)
     final = view(key)
-    if final.exists():
-        validate_view(key, final)
-        return
+    if os.path.lexists(final):
+        try:
+            validate_view(key, final)
+            return
+        except _DetachedPatch:
+            # No writes through hard links, and no moving or deleting paths
+            # that another worker might be using. Stage and validate first.
+            fresh = _relinked_view(key)
+            check(fresh != final, 'The replacement worker view changed. Extract a clean copy of LazyRig.')
+            final = fresh
     final.parent.mkdir(parents=True, exist_ok=True)
     tmp = Path(tempfile.mkdtemp(dir=final.parent, prefix='.stage-'))
     try:
@@ -322,6 +355,7 @@ def build_view(key):
         try:
             os.rename(tmp, final)
         except FileExistsError:
+            # Another process won publication. Only use a fully valid winner.
             validate_view(key, final)
     finally:
         if tmp.exists():
@@ -331,8 +365,9 @@ def build_view(key):
 def unlink_views(except_key=None):
     directory = STORE / 'views'
     if directory.is_dir() and directory.resolve() == directory:
+        keep = {except_key, view(except_key).name} if except_key else set()
         for f in directory.iterdir():
-            if ID.fullmatch(f.name) and f.name != except_key and f.is_dir() and f.resolve() == f:
+            if ID.fullmatch(f.name) and f.name not in keep and f.is_dir() and f.resolve() == f:
                 shutil.rmtree(f)
 
 

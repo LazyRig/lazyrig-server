@@ -343,6 +343,10 @@ def _native_text(conn, pipeline, model, request, genai, streamer_type, memory_sn
             with Image.open(info["path"]) as im:
                 tensors.append(ov.Tensor(np.array(im.convert("RGB"), dtype=np.uint8)[None]))
         image_options["images"] = tensors
+    if prepared.get("videos"):
+        from .video import check_context, native_options
+        check_context(model, prepared, request["max_tokens"])
+        image_options.update(native_options(prepared["videos"], genai, ov, np))
     result = pipeline.generate(inputs, generation_config=config, streamer=streamer, **image_options)
     streamer.end()
     if streamer.poll_stop():
@@ -374,7 +378,7 @@ def _native_text(conn, pipeline, model, request, genai, streamer_type, memory_sn
         if counts:
             timings["mtp"] = counts
     vision_metrics = {}
-    if prepared.get("images"):
+    if prepared.get("images") or prepared.get("videos"):
         # Optional native diagnostic. Never substitute a placeholder token
         # count or a wall-clock estimate when the backend omits this metric.
         try:
@@ -390,7 +394,8 @@ def _native_text(conn, pipeline, model, request, genai, streamer_type, memory_sn
                **({"timings": timings} if timings is not None else {})})
 
 
-def _child(conn, mode, model, job_name=None, activity_words=None):
+def _child(conn, mode, model, job_name=None, activity_words=None, kv_words=None):
+    kv_detach = None
     placement_report = {}
     properties = {}
     loading_target = None
@@ -420,6 +425,9 @@ def _child(conn, mode, model, job_name=None, activity_words=None):
             cls = genai.Image2ImagePipeline
         if dev_profile:
             properties, loading_target, placement_report = long_context_dev.pipeline_setup(dev_profile, genai, ov, model)
+            if long_context_dev.live_kv.active(model):
+                from . import live_kv
+                kv_detach = live_kv.bind(kv_words, dev_profile, model)
         else:
             properties, loading_target, placement_report = _pipeline_setup(genai, ov, model)
         if dev_profile:
@@ -441,6 +449,13 @@ def _child(conn, mode, model, job_name=None, activity_words=None):
         if dev_profile:
             long_context_dev.verify_loaded_components(dev_profile)
         active_profile = long_context_dev.handshake(model) if dev_profile else None
+        if kv_detach:
+            current = live_kv.snapshot(kv_words)
+            if (not current or current["poisoned"] or current["total_banks"] != active_profile["kv_packed_bank_total"]
+                    or current["initial_banks"] != active_profile["kv_ram_offload_banks"]
+                    or current["ceiling_pages"] != active_profile["num_kv_blocks"]
+                    or current["budget_bytes"] != active_profile["kv_budget_bytes"]):
+                raise RuntimeError("The adaptive K/V allocator did not acknowledge the selected configuration.")
         if active_profile:
             schedule = properties["scheduler_config"]
             if (schedule.max_num_batched_tokens != active_profile["batch"]
@@ -499,7 +514,7 @@ def _child(conn, mode, model, job_name=None, activity_words=None):
                 if streamer_type is None:
                     streamer_type = _text_streamer_type(genai)
                 if observer is not None:
-                    observer.lr_begin(int(bool(request['prepared'].get('images'))))
+                    observer.lr_begin(int(bool(request['prepared'].get('images') or request['prepared'].get('videos'))))
                 try:
                     _native_text(conn, pipeline, model, request, genai, streamer_type, memory_snapshot)
                 finally:
@@ -537,6 +552,8 @@ def _child(conn, mode, model, job_name=None, activity_words=None):
         except (BrokenPipeError, EOFError, OSError):
             pass
     finally:
+        if kv_detach is not None:
+            kv_detach(None, 0)
         if observer is not None:
             observer.lr_stop()
         conn.close()
@@ -545,10 +562,10 @@ def _child(conn, mode, model, job_name=None, activity_words=None):
             faulthandler.disable()
             fault_stream.close()
 
-def _spawn_child(conn, mode, model, job_name, activity_words=None):
+def _spawn_child(conn, mode, model, job_name, activity_words=None, kv_words=None):
     if os.name != 'nt':
         os.setsid()
-    _child(conn, mode, model, job_name, activity_words)
+    _child(conn, mode, model, job_name, activity_words, kv_words)
 
 
 class ProcessWorker:
@@ -557,6 +574,7 @@ class ProcessWorker:
         self._placement_view = None
         self._closed = False
         self.activity_view = None
+        self.kv_view = None
         self.activity_status = 'unavailable'
         self.load_memory = {}
         self.worker_diagnostics = {}
@@ -613,9 +631,14 @@ class ProcessWorker:
             from .native_activity import ActivityView, eligible
             self.activity_view = ActivityView(ctx, model, observe=eligible(model))
             words = self.activity_view.words
+            if model.get("experimental_long_context") and model.get("kv_adaptive", True):
+                from . import live_kv
+                self.kv_view = live_kv.new_view(ctx, model)
             self.conn, child = ctx.Pipe()
-            self.process = ctx.Process(target=_spawn_child,
-                args=(child, mode, model, self._job.name if self._job else None, words), daemon=True)
+            args = (child, mode, model, self._job.name if self._job else None, words)
+            if self.kv_view is not None:
+                args += (self.kv_view,)
+            self.process = ctx.Process(target=_spawn_child, args=args, daemon=True)
             try:
                 self.process.start()
             finally:

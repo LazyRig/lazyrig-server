@@ -315,7 +315,15 @@ async function checkAliasRecovery({screenshotAvailable,earlierRepair=false}){
  assert.match(collapsed,/&lt;not markup&gt;/);
  assert.match(divider({task:'chat',compactionCheckpoints:[checkpoint]},new Set([checkpoint.id])),/\sopen\s*\>/);
  assert.doesNotMatch(divider({task:'chat'},new Set()),/Context compacted/);
- const historySource=chatSource.slice(chatSource.indexOf('  function requestHistory('),chatSource.indexOf('  async function send('));
+ // Run the real picker classifiers and media checks used by requestBody, without DOM setup.
+ function chatSection(start,end){
+   const lo=chatSource.indexOf(start),hi=chatSource.indexOf(end,lo+1);
+   assert.ok(lo>=0&&hi>lo,'Missing chat section: '+start);
+   return chatSource.slice(lo,hi);
+ }
+ const historySource=chatSection('  const isPicture=','  const imageMimes=')+
+   chatSection('  function checkMedia(','  async function addFiles(')+
+   chatSection('  function requestHistory(','  async function send(');
  const settings={system_prompt:'',image_model:'',thinking:'',max_tokens:'',temperature:'',top_p:'',top_k:'',min_p:'',presence_penalty:'',repetition_penalty:'',seed:''};
  const historyState={models:[{id:'qwen',long_context:{enabled:false}}]};
  const history=vm.runInNewContext(historySource+';requestBody',{InferenceClient:window.InferenceClient,state:historyState,chatSettings:()=>settings,selectedModelInfo:()=>({pipeline:'llm'})});
@@ -350,15 +358,32 @@ async function checkAliasRecovery({screenshotAvailable,earlierRepair=false}){
    assert.deepEqual(JSON.parse(JSON.stringify(body.messages[0])),{role:'user',content:[
      {type:'text',text:'Use this road reference'},{type:'image_url',image_url:{url:'/api/artifacts/road-reference.png'}}]});
    assert.equal(body.messages.length,3);
-   assert.equal(body.messages[1].role,'assistant');assert.match(body.messages[1].content,/ended before completion/);
+   assert.equal(body.messages[1].role,'assistant');
+   if(status==='cancelled'){
+     assert.equal(body.messages[1].content,'partial output\n\n[This reply was stopped before completion.]');
+   }else{
+     assert.match(body.messages[1].content,/ended before completion/);
+     assert.doesNotMatch(JSON.stringify(body.messages),/partial output/);
+   }
    assert.equal(body.messages.at(-1).content,'continue');
-   assert.doesNotMatch(JSON.stringify(body.messages),/partial/);
+   assert.doesNotMatch(JSON.stringify(body.messages),/partial reasoning|partial API history/);
    saved.messages.at(-1).content='papanata';
    const arbitrary=visionHistory(saved);
    assert.equal(arbitrary.messages.at(-1).content,'papanata');
    assert.equal(JSON.stringify(arbitrary.messages.slice(0,-1)),JSON.stringify(body.messages.slice(0,-1)));
    saved.messages[0].attachments=[];
    assert.equal(history(saved).messages[0].content,'Use this road reference');
+ }
+ const stopped=(extra={})=>history({task:'chat',model:'llm',messages:[
+   {role:'user',task:'chat',content:'Tell me a story.'},
+   {role:'assistant',task:'chat',status:'cancelled',content:'Visible sentence.<tool_call>NEVER_REPLAY',...extra},
+   {role:'user',task:'chat',content:'Continue.'}]}).messages;
+ const stoppedText=stopped({status:'interrupted',stopRequested:true});
+ assert.equal(stoppedText[1].content,'Visible sentence.\n\n[This reply was stopped before completion.]');
+ for(const extra of [{apiMessage:{tool_calls:[{id:'UNFINISHED'}]}},{content:'{"name":"UNFINISHED"'}]){
+   const unsafe=stopped(extra);
+   assert.match(unsafe[1].content,/ended before completion/);
+   assert.doesNotMatch(JSON.stringify(unsafe),/NEVER_REPLAY|UNFINISHED|Visible sentence/);
  }
  const effects=Array.from({length:256},(_,i)=>({id:'saved_call_'+i,server:'Blender',name:'execute',status:i===255?'interrupted':'completed',arguments:{code:'x'.repeat(5000)},resultText:'r'.repeat(10000),execution_unknown:i===255}));
  for(const status of ['failed','cancelled','interrupted']){

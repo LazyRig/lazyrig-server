@@ -223,7 +223,16 @@ window.InferenceClient = (() => {
   function userContent(text, attachments) {
     if (!attachments?.length) return text;
     const content = text?.trim() ? [{type: 'text', text}] : [];
-    for (const item of attachments) content.push({type: 'image_url', image_url: {url: item.url}});
+    for (const item of attachments) {
+      if (item.kind === 'document') {
+        const name = JSON.stringify(item.name);
+        content.push({type: 'text', text: '[Document ' + name + ' · extracted text]\n' + item.text + '\n[End of document]'});
+      } else if (item.kind === 'video') {
+        content.push({type: 'video_frames', video_frames: item.video_frames});
+      } else {
+        content.push({type: 'image_url', image_url: {url: item.url}});
+      }
+    }
     return content;
   }
 
@@ -243,7 +252,7 @@ window.InferenceClient = (() => {
     (m.apiHistory ||= []).push(turn);
     if (f.imageModel) {
       f.sources = f.sources.map(({picture, ...source}) => source);
-      for (const [i, image] of note.attachments.entries()) {
+      for (const [i, image] of note.attachments.filter(item => item.kind !== 'document' && item.kind !== 'video').entries()) {
         f.sources.push({id: 'image_' + (f.sources.length + 1), url: image.url, picture: i + 1,
           description: ('Steering attachment ' + (image.name || 'image')).slice(0, 512)});
       }
@@ -581,7 +590,11 @@ window.InferenceClient = (() => {
           try {
             const response = await fetchAPI('/api/jobs/' + step.id + '/events?after=' + step.seq, {signal: controller.signal});
             if (!response.ok) await responseJSON(response);
-            reader = response.body.getReader(); const decoder = new TextDecoder(); let buffer = '', saved = Date.now();
+            // The frozen submission and accepted ID are already durable.
+            // Keep progress in memory. Reopening fetches the server snapshot
+            // and replays from the last durable cursor. Steering, tool steps,
+            // stop intent and terminal results keep their explicit saves.
+            reader = response.body.getReader(); const decoder = new TextDecoder(); let buffer = '';
             for (;;) {
               if (stopped()) await cancel();
               const {value, done} = await reader.read(); clearTimeout(watchdog); watchdog = setTimeout(() => controller.abort(), 35000);
@@ -608,7 +621,6 @@ window.InferenceClient = (() => {
                 else if (['loading', 'loaded', 'unloading', 'unloaded'].includes(e.kind)) m.phase = e.message || e.kind[0].toUpperCase() + e.kind.slice(1) + ' ' + (e.model || '');
                 render();
               }
-              if (Date.now() - saved > 1000) { await save(); saved = Date.now(); }
             }
           } finally { clearTimeout(watchdog); if (reader) { reader.cancel().catch(() => {}); reader.releaseLock(); } }
           delay = 500;

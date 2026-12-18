@@ -99,8 +99,8 @@ def run_composer(page, base, vision_id='qwen-chat', text_id='text-chat', *, lose
     prompt.fill('  ')
     prompt.press('Enter')
     prompt.fill('')
-    page.locator('#chat-files').set_input_files({'name': 'bad.txt', 'mimeType': 'text/plain', 'buffer': b'bad'})
-    expect(page.get_by_text('Use PNG, JPEG, WebP or GIF.', exact=True)).to_be_visible()
+    page.locator('#chat-files').set_input_files({'name': 'bad.bin', 'mimeType': 'application/octet-stream', 'buffer': b'bad'})
+    expect(page.get_by_text('Use PNG, JPEG, WebP, GIF, MP4, PDF or a supported text file.', exact=True)).to_be_visible()
     expect(page.locator('#chat-attachments img')).to_have_count(0)
     assert not bodies
     attach()
@@ -123,7 +123,12 @@ def run_composer(page, base, vision_id='qwen-chat', text_id='text-chat', *, lose
     if text_id:
         page.locator('#chat-new').click()
         model.select_option(text_id)
-        expect(page.locator('#chat-attach')).to_be_hidden()
+        # Chat also supports documents, but a text-only model cannot consume the picture.
+        expect(page.locator('#chat-attach')).to_be_visible()
+        assert 'image/' not in page.locator('#chat-files').get_attribute('accept')
+        page.locator('#chat-files').set_input_files({'name':'blue.png', 'mimeType':'image/png', 'buffer':data})
+        expect(page.locator('#toast')).to_contain_text('vision model')
+        expect(page.locator('#chat-attachments img')).to_have_count(0)
         assert prompt.evaluate('e => e.required && e.validity.valueMissing')
         send.click()
         prompt.fill('Plain text')

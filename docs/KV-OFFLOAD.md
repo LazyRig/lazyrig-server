@@ -2,42 +2,124 @@
 
 Use this option to move some attention keys and values from a compatible Intel GPU to system RAM. A bank is a complete key and value pair for one attention layer. Moving more banks can free GPU memory, increase RAM use and slow responses. Integrated GPUs already share system memory.
 
+## Placement on Windows
+
+K/V offload is optional. The experimental components target Windows x64,
+CPython 3.13 and the [December 17 runtime](RUNTIME-UPDATES.md). Stock
+OpenVINO is the default on both Windows and Linux. See the
+[hardware checks](#hardware-checks) before planning a long request.
+
+### Automatic and Manual
+
+Use the **Automatic K/V placement** switch under **K/V offload (Experimental)**.
+On selects Automatic. Off selects Manual and shows the bank slider. Save,
+then use **Load** when ready. Changing the mode can unload the affected worker.
+An already running Automatic worker can move cache banks between scheduler
+steps in the same request without reloading its model.
+
+- **Automatic** is the initial choice when no mode was saved, including profiles
+  that only recorded a bank count. The last Manual count remains available.
+  The context limit sets the upper bound. The worker starts with GPU-backed
+  packed banks and grows the physical cache in increments. Indexed models can
+  still use host RAM for index data from the first allocation.
+- **Manual** keeps a fixed number of banks in RAM and reserves the full cache
+  geometry. Select zero for all packed banks on the GPU. Choose Manual to
+  reproduce an earlier fixed-bank recipe, or for a supported integrated GPU
+  or MTP configuration.
+- Automatic requires one dedicated GPU, one stream, one sequence, dynamic split
+  and fuse, a step size no larger than 4,096, and no draft head. Model layout,
+  host memory, device features, token counts and attention rules still apply.
+  A missing capability or a failed memory check stops the operation. The server
+  never changes precision, retries on stock or shortens the prompt to fit.
+
+The worker checks physical adapter residency, process usage and Windows budget,
+OpenVINO accounting and the configured device budget. It retains at least
+256 MiB plus applicable staging space for guarded moves. It also checks host
+RAM and commit. During normal growth the worker checks space for all old and new buffers.
+If all packed banks are in RAM and that GPU overlap would exceed a limit,
+the worker can copy, bind and verify one GPU plane at a time. It charges
+the host overlap in full. A recoverable failure restores the old geometry.
+This keeps retained data and can leave spare capacity allocated. A move to RAM changes one complete key/value pair. While
+headroom remains available, the worker restores one useful host pair at a time
+after a cooldown. It can shrink the backing for smaller requests. Existing
+prefix retention rules still apply. An unrelated chat cannot access old data
+simply because it reused a physical address.
+
+See the model row and the placement details in Settings for the last native
+sample. The API exposes a `kv_live` object on a loaded Automatic model.
+The nominal bytes per bank describe packed storage. Observed changes in adapter,
+process and allocator bytes can disagree. Other programs, the driver and
+retained buffers affect these measurements. Negative drops mean increased use.
+Resize stalls are reported separately from moves. An unverifiable rollback
+stops the worker before it can use the uncertain cache.
+
+### Chat persistence
+
+Streaming progress stays in memory in the browser. The durable submission,
+accepted job ID, explicit changes to the conversation, tool work and final
+result remain saved. On reconnection, the browser uses committed events or
+the terminal result. Only unpublished worker progress can wait for a short
+server-side batch. The normal bounds are 75 ms, 16 events or 256 KiB of
+encoded event data, whichever comes first. The first text, lifecycle changes
+and terminal state force a flush. Disk stalls can delay delivery. An abrupt
+process or power loss can discard the unpublished tail. SQLite settings and
+the replay schema are unchanged.
+
 ## Start with a registered model
 
 1. Start LazyRig normally with `start-server.bat`. Register a local OpenVINO model. Select **one physical GPU** under Devices, without automatic fallback or split placement. Save the standard settings first.
-2. In **Models → Model settings → General**, turn on **K/V offload (Experimental)** for an eligible model. Choose the number of **K/V banks in RAM**. **Zero keeps experimental mode on.** The number of available banks depends on the model.
+2. In **Models → Model settings → General**, turn on **K/V offload (Experimental)** for an eligible model. Choose **Automatic**, or select **Manual** and choose the number of **K/V banks in RAM**. **Zero keeps experimental mode on.** The number of available banks depends on the model.
 3. Review the context limit, output budget, batch size, prompt reuse and device reservation. Save. The first save can take time while LazyRig verifies the export. Changing the runtime can unload the affected worker. Saving does not start inference. Choose **Load** when ready.
 4. To use the standard runtime, turn off K/V offload and save. Review the resulting values. Choose a stock preset or apply your own saved settings if desired. Change the GPU from the model row or Devices. Choose only a compatible adapter. LazyRig rechecks the selection before using it. A failed experimental load leaves the model unloaded and reports the reason.
 
 The checkbox does not apply a preset. It keeps the current values and enforces one sequence. If a carried option is incompatible, review the warning and change the option explicitly. To save a whole configuration, use [Model presets](MODEL-SETTINGS.md#model-presets).
 
-The optional worker requires a managed Windows x64 installation, CPython 3.13, an NTFS volume supporting hard links, a supported model layout and an Intel GPU advertising remote USM. The standard path uses the official runtime. [Update runtime](RUNTIME-UPDATES.md) operates independently of this switch. **Verified** describes the matched runtime files. An unverified combination can fail when the worker starts or when a model loads.
+The optional worker requires a managed Windows x64 installation, CPython 3.13, an NTFS volume supporting hard links, a supported model layout and an Intel GPU advertising remote USM. The standard path uses the official runtime. [Update runtime](RUNTIME-UPDATES.md) operates independently of this switch. The bundled experimental route remains labeled **Unverified** even with the matching Dec 17 base. A particular combination can fail at startup or model load.
 
 ## Memory and feature limits
 
 - A newly detected discrete Intel Arc Pro B60 reporting at least 22.5 GiB dedicated starts with a **22.5 GiB planning budget**. Existing values, including 19.8 GiB, stay in place. To change one, open **Devices → Device settings → Use device default**, review and save. The scheduler checks this budget. Memory already in use can still prevent allocation.
-- OpenVINO checks the configured cache capacity even for a short question. If a cache allocation fails, try moving more banks to RAM within the host limit, increasing checkpoint spacing when reuse is enabled, or reducing the context limit. Adjustments are manual.
+- In Manual, OpenVINO checks the configured cache capacity even for a short question. If a cache allocation fails, try moving more banks to RAM within the host limit, increasing checkpoint spacing when reuse is enabled, or reducing the context limit. Adjustments are manual.
 - K/V offload requires one sequence. Dense caches require U4. Indexed caches accept U4, U8 or FP16 when the compiled graph supports them. The runtime requires a fresh prompt with multi-token prediction (MTP) off for dense or indexed caches without the bounded N-gram callback.
 - Compatible dense vision exports, including the tested Qwen3.8 27B INT4 layout, can take a picture with or without text. LazyRig checks the RGB image grid, embedding and position inputs, and merger output before accepting images. Select **VLM · text + images** and check for **Chat & vision** in Models. The native worker checks the compiled cache and GPU again on load. Image history is processed again on each turn. Allow space for visual tokens and the reply. If the image interface is unsupported, turn off K/V offload to use stock vision.
 - For indexed Qwen4 exports, LazyRig reads the decoder, validates the rolling N-gram input and output contracts, and checks the number of banks against the compiled model. The worker reads the original N-gram data in bounded chunks. Raw index keys and rotary position data remain in RAM even at zero packed banks. The tiled path checks for 38 GiB free on the app and compiled-cache volumes, 35 GiB of free RAM and 50 GiB of available commit before load. Host cache admission also checks physical RAM and commit headroom.
 - With the indexed, tiled path and recurrent states, prompt reuse can restore completed checkpoints from one previous text prompt. Generated checkpoints are excluded. Image requests bypass reuse. Choose either prompt reuse or MTP. The combination is unsupported. Visual embeddings, history and output count toward the configured context limit. A short vision check does not establish full-context image support.
 
-## Arc Pro B60 preset
+## Long-context presets
 
-The **Preset** menu uses the model’s declared context limit and interfaces. Compatible Qwen4 exports can use the 128K recipe across weight formats. The experimental 512K choice also needs an eligible runtime and device, at least four indexed K/V banks, recurrent state and a compatible N-gram graph. The worker verifies the local files and checks the compiled layout again. An available preset is not proof of fit on a particular card.
+The **Preset** menu uses the model’s declared context limit and interfaces. Compatible Qwen4 exports can use the 128K recipe across weight formats. The 512K choices also need an eligible runtime and device, indexed K/V banks, recurrent state and a compatible N-gram graph. The Manual recipe needs at least five banks. Choosing it explicitly puts five banks in RAM. Previously saved counts, including four, remain editable. Auto requires a dedicated GPU. Eligibility follows the interfaces of each export regardless of its name, publisher or weight format. The worker verifies the local files and checks the compiled layout again. An available preset is not proof of fit on a particular card.
 
-The table shows the settings for the ten-bank GPU example. Both choices use one sequence, dynamic split and fuse, U4 and prompt reuse with MTP off. The prompt and generated tokens share the context limit. You can edit the values before saving.
+The table shows the settings for the ten-bank GPU example. All three use one sequence, dynamic split and fuse, U4 and prompt reuse with MTP off. The prompt and generated tokens share the context limit. You can edit the values before saving.
 
 | Preset | Context tokens | Output ceiling | K/V placement | Checkpoint spacing | Batch |
 | --- | ---: | ---: | --- | --- | ---: |
 | 128K context (default) | 131,072 | 65,536 | Stock, dynamic | Adaptive | 2,048 |
-| 512K context K/V Offload | 524,288 | 131,072 | Experimental, 4 of 10 banks in RAM | 32,768 tokens | 256 |
+| 512K Manual | 524,288 | 131,072 | 5 of 10 banks in RAM | 32,768 tokens | 256 |
+| 512K Auto | 524,288 | 131,072 | Start with all packed banks on GPU, then adapt | 32,768 tokens | 256 |
 
-The 128K choice turns off K/V offload and uses the selected device’s planning budget. The 512K choice reserves 22.5 GiB in the scheduler. Neither built-in preset changes your Expert offload percentage. The reference run used resident expert weights. Your saved device budget is unchanged. Check it before loading.
+The 128K choice turns off K/V offload and uses the selected device’s planning budget. Both 512K presets request a 22.5 GiB scheduler reservation. The Auto preset keeps your last manual slider value for later. All three presets leave your Expert offload percentage unchanged. The reference run used resident expert weights. Your saved device budget is unchanged. Check it before loading.
 
-Both choices preserve the sampling and thinking controls you see in Generation. New Qwen4 4-bit registrations use [Qwen4 Thinking](QWEN4.md#sampling) by default. You can change the sampling preset independently of these two built-in choices.
+All three choices preserve the sampling and thinking controls you see in Generation. New Qwen4 4-bit registrations use [Qwen4 Thinking](QWEN4.md#sampling) by default. You can change the sampling preset independently of these built-in choices.
 
-The earlier text-only retrieval comparison on one B60 used the matched runtime and greedy decoding at temperature 0. Sampled answers can vary. With 523,264 input tokens, the second 512K request reused 491,520 tokens and matched all 1,024 generated IDs and four facts. Keep the card otherwise free. That historical check does not qualify a rebuilt library, long image requests, combined expert streaming at full depth or other drivers. See the [distribution notes](DISTRIBUTION.md).
+### Hardware checks
+
+Earlier tests with the same December 17 native modules used one Arc Pro B60
+and a Qwen4 35B INT4M export, U4 K/V, batch 256, one sequence, a 32,768-token
+checkpoint interval and MTP off. With 522,240 prompt tokens and a 2,048-token
+generation, Manual with five RAM banks and Automatic each completed a cold
+and a warm request. All four outputs matched by token ID and recovered all
+four markers. Each warm run reused 491,520 tokens.
+
+With a 1,048,576-token ceiling, the same test system completed 1,046,528
+input tokens and 2,048 generated tokens using Automatic. The entire output
+allowance went to reasoning. No visible answer was returned and cold recall
+was 0/4. A separate warm recall-only request recovered 4/4. A context ceiling
+does not guarantee memory fit or reliable retrieval. Results can change with
+model exports, runtime versions, drivers and other activity.
+
+A long cancellation can unload the worker if it exceeds the cooperative
+stop deadline. Choose **Load** again if needed. See the
+[distribution notes](DISTRIBUTION.md) for native module identities.
 
 **Custom** appears when no preset matches. You can edit the context and MTP controls manually. To use MTP on this profile, disable prompt reuse first. Keep Expert offload at 0%. Use temperature 0 for greedy MTP. Saved custom settings remain available when you reopen the model.
 

@@ -39,6 +39,9 @@ def launcher_error():
         import psutil  # noqa: F401
     except (ImportError, OSError):
         return "Converter activity monitoring is unavailable. Start LazyRig with its normal launcher to repair it."
+    from .attachments import decoders
+    if not all(decoders().values()):
+        return "Local PDF or MP4 support is missing. Start LazyRig normally to install the dashboard dependencies."
     return None
 
 
@@ -67,7 +70,7 @@ def ensure_client(check_only=False):
         with environment_lock(exclusive=True):
             if launcher_error() is None:
                 return 0
-            print("Installing dashboard dependencies for Chat tools and converter monitoring...", flush=True)
+            print("Installing dashboard dependencies for chat tools, local attachments and converter monitoring...", flush=True)
             subprocess.run(command, check=True)
             # A repair can replace modules already imported by the check above.
             subprocess.run([sys.executable, "-m", "lazyrig.mcp_runtime", "--check"], check=True, cwd=ROOT)

@@ -76,6 +76,25 @@ def job_summary(job):
     return result
 
 
+# Only unpublished worker progress may wait. Direct writes, receipt creation,
+# tool transitions and terminal statuses retain their synchronous contract.
+_STREAM_DELAY = .075
+_STREAM_LIMIT = 16
+_STREAM_BYTES = 256 * 1024
+
+
+class _EventBatch:
+    """Encoded deltas, one cumulative head and one small immutable projection."""
+
+    def __init__(self):
+        self.due = time.monotonic() + _STREAM_DELAY
+        self.entries = []
+        self.size = 0
+        self.head = None
+        self.update = None
+        self.failed = False
+
+
 class Store:
     def __init__(self, directory):
         self.directory = Path(directory).resolve()
@@ -85,6 +104,9 @@ class Store:
         self._closed = False
         self._storage_error = None
         self._health_checked = time.time()
+        self._stream_batches = {}
+        self._stream_wakeup = threading.Condition(self.lock)
+        self._stream_writer = None
         self._write_heads = OrderedDict()
         self._replay_cache = OrderedDict()
         # Recovery below changes live job states. Acquire ownership first, even
@@ -176,6 +198,8 @@ class Store:
                         'checked_at': self._health_checked, 'free_disk_bytes': None}
             if probe:
                 try:
+                    for jid in tuple(self._stream_batches):
+                        self._flush_stream(jid)
                     with self.db:
                         self.db.execute("INSERT OR REPLACE INTO store_metadata VALUES('write_probe',?)", (str(time.time()),))
                     self._storage_error = None
@@ -275,6 +299,7 @@ class Store:
         values = (job['id'], json.dumps(job), json.dumps(job_summary(job)), job['status'],
                   job.get('updated', job.get('created', 0)))
         with self.lock, self.db:
+            self._flush_stream(job['id'])
             if retry_identity is None:
                 self.db.execute('INSERT OR REPLACE INTO jobs(id,body,summary,status,updated) VALUES(?,?,?,?,?)', values)
             else:
@@ -495,17 +520,100 @@ class Store:
                 sum(len(value) for cached in self._replay_cache.values() for value in cached.values()) > 2 * 1024 * 1024):
             self._replay_cache.popitem(last=False)
 
+    def _commit_events(self, jid, batch):
+        """Assign durable cursors and expose the entire prefix in one transaction."""
+        text_seq = None
+        with self.db:
+            for body, encoding, checkpoint, kind in batch.entries:
+                seq = self.db.execute('INSERT INTO events(job,body,encoding,checkpoint,kind) VALUES(?,?,?,?,?)',
+                                      (jid, body, encoding, checkpoint, kind)).lastrowid
+                if kind == 'text':
+                    text_seq = seq
+            if batch.update is not None:
+                # The latest metadata and the exact text it references become
+                # visible together, or not at all. No large jobs blob rewrite.
+                self.db.execute('''INSERT INTO job_streams(job,body,text_seq) VALUES(?,?,?)
+                    ON CONFLICT(job) DO UPDATE SET body=excluded.body,
+                    text_seq=COALESCE(excluded.text_seq,job_streams.text_seq)''',
+                    (jid, batch.update, text_seq))
+        if batch.head is not None:
+            self._write_heads[jid] = (*batch.head, text_seq)
+            self._write_heads.move_to_end(jid)
+            while len(self._write_heads) > 32:
+                self._write_heads.popitem(last=False)
+
+    def _flush_stream(self, jid):
+        # Always called under self.lock. Preserve unacknowledged deltas on
+        # failure. The next writer, lifecycle barrier or health probe retries.
+        batch = self._stream_batches.get(jid)
+        if batch is None:
+            return
+        try:
+            self._commit_events(jid, batch)
+        except Exception as exc:
+            batch.failed = True
+            self._storage_error = str(exc)
+            self._health_checked = time.time()
+            raise
+        del self._stream_batches[jid]
+
+    def _flush_due(self):
+        # One condition for the store, not a timer thread per event. Flush
+        # even when inference stalls, with no need for a polling HTTP client.
+        with self._stream_wakeup:
+            try:
+                while not self._closed:
+                    ready = [(b.due, jid) for jid, b in self._stream_batches.items() if not b.failed]
+                    if not ready:
+                        if (not self._stream_wakeup.wait(.5) and
+                                not any(not b.failed for b in self._stream_batches.values())):
+                            return
+                        continue
+                    when, jid = min(ready)
+                    remaining = when - time.monotonic()
+                    if remaining > 0:
+                        self._stream_wakeup.wait(remaining)
+                        continue
+                    try:
+                        self._flush_stream(jid)
+                    except Exception:
+                        LOGGER.exception("Could not commit buffered progress for job %s", jid)
+            finally:
+                self._stream_writer = None
+
+    def _schedule_stream(self, jid):
+        if self._stream_writer is None:
+            writer = threading.Thread(target=self._flush_due, name='stream-commit', daemon=True)
+            try:
+                writer.start()
+            except RuntimeError:
+                # If thread creation is unavailable, keep durability.
+                self._flush_stream(jid)
+                return
+            self._stream_writer = writer
+        self._stream_wakeup.notify()
+
     @storage_operation
-    def event(self, jid, kind, *, job_update=None, **data):
+    def event(self, jid, kind, *, job_update=None, batch_progress=False, **data):
+        """Append an event. Only internal producers can defer visibility of progress."""
         if job_update is not None and (job_update['id'] != jid or kind not in STREAM_JOB_EVENTS):
             raise ValueError('Invalid streaming job update')
+        if batch_progress and job_update is None:
+            raise ValueError('Only job progress may be batched')
         item = {'kind': kind, 'time': time.time(), **data}
         with self.lock:
+            if self._closed:
+                raise sqlite3.ProgrammingError('Storage is closed')
+            pending = self._stream_batches.get(jid)
+            if pending and (not batch_progress or pending.failed):
+                self._flush_stream(jid)
+                pending = None
+            batch = pending or _EventBatch()
+            head = batch.head or self._write_heads.get(jid)
             state = None
             checkpoint_size = 0
             encoding, checkpoint, body = 1, 0, item
             if kind == 'text':
-                head = self._write_heads.get(jid)
                 if head is None:
                     # Reconstruct only this job's prefix on a cold writer. This
                     # also keeps deltas compact if active jobs exceed the cache.
@@ -513,7 +621,7 @@ class Store:
                     previous = self._state_at(jid, latest)
                     checkpoint_size = max(2048, sum(len(v) for v in previous.values()))
                 else:
-                    previous, checkpoint_size, _ = head
+                    previous, checkpoint_size = head[:2]
                 state = dict(previous)
                 fields = {}
                 rest = dict(item)
@@ -541,27 +649,31 @@ class Store:
                 else:
                     body = {'item': rest, 'fields': fields}
                 encoding = 2
-            with self.db:
-                seq = self.db.execute('INSERT INTO events(job,body,encoding,checkpoint,kind) VALUES(?,?,?,?,?)',
-                                      (jid, json.dumps(body), encoding, checkpoint, kind)).lastrowid
-                if job_update is not None:
-                    # Keep metadata on separate, small pages. Updating a column
-                    # in jobs can still rewrite its large JSON overflow pages.
-                    # The event and its latest-state pointer commit atomically;
-                    # no timer or in-memory buffer can lose acknowledged text.
-                    update = {key: job_update[key] for key in STREAM_JOB_FIELDS if key in job_update}
-                    self.db.execute('''INSERT INTO job_streams(job,body,text_seq) VALUES(?,?,?)
-                        ON CONFLICT(job) DO UPDATE SET body=excluded.body,
-                        text_seq=COALESCE(excluded.text_seq,job_streams.text_seq)''',
-                        (jid, json.dumps(update), seq if kind == 'text' else None))
-            # Only cache a prefix after its corresponding transaction commits.
+            payload = json.dumps(body)
+            update = None
+            if job_update is not None:
+                update = json.dumps({key: job_update[key] for key in STREAM_JOB_FIELDS if key in job_update})
+            # Freeze only compact payloads. Worker context/progress dictionaries
+            # are mutable and must never be observed by the background writer.
+            batch.entries.append((payload, encoding, checkpoint, kind))
+            batch.size += len(payload)
+            batch.update = update
             if state is not None:
-                self._write_heads[jid] = (state, checkpoint_size, seq)
-                self._write_heads.move_to_end(jid)
-                while len(self._write_heads) > 32:
-                    self._write_heads.popitem(last=False)
-            if kind == 'finished':
-                self._write_heads.pop(jid, None)
+                batch.head = state, checkpoint_size
+            if not batch_progress:
+                self._commit_events(jid, batch)
+                if kind == 'finished':
+                    self._write_heads.pop(jid, None)
+                return
+
+            self._stream_batches[jid] = batch
+            last_step = kind == 'progress' and data.get('step') is not None and data.get('step') == data.get('steps')
+            if (data.get('final') or last_step or (kind == 'text' and head is None) or
+                    len(batch.entries) >= _STREAM_LIMIT or batch.size >= _STREAM_BYTES or
+                    time.monotonic() >= batch.due):
+                self._flush_stream(jid)
+            elif pending is None:
+                self._schedule_stream(jid)
 
     @storage_operation
     def events(self, jid, after=0):
@@ -616,12 +728,24 @@ class Store:
         with self.lock:
             if self._closed:
                 return
-            self._closed = True
+            # One bad stream must not strand independent jobs or the directory lock.
+            failure = None
             try:
-                if self.db is not None:
-                    self.db.close()
+                for jid in tuple(self._stream_batches):
+                    try:
+                        self._flush_stream(jid)
+                    except Exception as exc:
+                        failure = failure or exc
+                if failure is not None:
+                    raise failure
             finally:
-                self._owner.close()
+                self._closed = True
+                self._stream_wakeup.notify_all()
+                try:
+                    if self.db is not None:
+                        self.db.close()
+                finally:
+                    self._owner.close()
 
     def __del__(self):
         # Explicit close remains the normal lifecycle; failed initialization or

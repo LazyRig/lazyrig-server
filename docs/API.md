@@ -1,6 +1,6 @@
 # LazyRig API
 
-v0.43 includes an **MCP client for external tools in Chat**. Configure external tool
+v0.43.1 includes an **MCP client for external tools in Chat**. Configure external tool
 servers and select them for a conversation using [MCP connections](MCP.md).
 MCP administration and tool execution require the owner credential when
 authentication is enabled; the inference-only key cannot use `/api/mcp/*`.
@@ -151,6 +151,48 @@ PNG, JPEG, WebP and nonanimated GIF are supported. There is no fixed image-count
 Images are normalized, stored in `server-data/inputs/`, and represented by internal references in persisted jobs. They remain available after unloading/reloading a model. The server renders the model's chat template with ordered image placeholders and supplies the corresponding RGB tensors to `VLMPipeline.generate`. All historical images are supplied again for each stateless public chat request. Clients must continue sending the complete original conversation and images; internal `lazyrig-input:` references are not accepted from public callers. Plain LLM pipelines reject image parts with an instruction to select VLM.
 
 The same content parts work with streaming chat, `/api/chat/jobs` and `/api/context`. Image preflight counts are estimates; see **Context preflight** below. `/v1/models` exposes `pipeline`, `input_modalities`, `output_modalities`, and `capabilities.vision` / `capabilities.image_input` for frontend discovery. A frontend may need its cached model list refreshed.
+
+### Local files and ordered video
+
+Use the selected LazyRig server only. These requests use the same access checks as
+chat. Send a JSON object to POST /api/chat/attachments with the text model ID in
+`model`, a base file name in `name` and base64 file bytes in `data`.
+This route accepts no file paths, remote URLs, audio, archives or executables.
+It prepares the attachment without starting an inference job or loading a model.
+
+- TXT, MD, LOG, CSV, TSV and JSON must be readable UTF-8 and at most 256 KiB.
+  Text PDFs must be at most 8 MiB and 32 pages. Documents return `kind` equal
+  to `document` and up to 65,536 extracted characters in `text`. Include this
+  as an ordinary user text part. Pages with no extracted text appear in
+  `pages_without_text`. No OCR, page rendering, embedded files or layout fidelity.
+- On an eligible VLM, local MP4 returns `kind` equal to `video` and a
+  `video_frames` object with a uniformly sampled PNG data-URL array `frames` and
+  effective sample rate `fps`. The response includes original presentation times
+  for each selected frame in `sample_times`. Up to 16 MiB, 0.25–15 seconds,
+  one video track, 720 decoded frames, 1920×1080 pixels (or portrait), maximum
+  dimension 1920 and aspect ratio at most 8:1. H.264 is the recommended codec.
+  HEVC, MPEG-4 Part 2, VP9 and AV1 require an available decoder. No audio is sent.
+  Sampling can miss fast events.
+- Forward the returned object as a user content part with `type` equal to
+  `video_frames` and `video_frames` equal to that object. This extension works
+  with /v1/chat/completions, /api/chat/jobs and /api/context. The worker passes
+  one ordered RGB tensor and metadata per clip to GenAI. Do not send URLs,
+  independent images or audio in its place. Frames must be equal-size RGB PNGs
+  of up to 384 px per side and 512 KiB each. The sample count is even, 4–16 per
+  clip, within the export's frame and token bounds. Limit two clips, 24 frames
+  and 24 MiB of combined image and frame bytes per complete conversation request.
+  The HTTP JSON limit remains 32 MiB. When continuing a chat, include earlier
+  media parts. Start a new chat to leave earlier clips out.
+- On /v1/models, `attachments.mp4` advertises local decoding for this model.
+  `attachments.native_video` checks the declarative processor and installed
+  runtime contract. A backend can still reject a particular clip or device.
+  The context estimate includes placeholders. The worker separately reserves
+  visual headroom and reports actual token usage when available.
+
+Original uploads are processed locally in memory. Chat history stores extracted
+text and sampled frames. The server keeps normalized images in its existing input
+store. Use only trusted documents, especially with enabled tools. External tools
+you enable can receive information supplied to the model.
 
 ### Images returned by client tools
 

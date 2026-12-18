@@ -1,6 +1,7 @@
 browser_activity_signals.py
 browser_activity_transitions.py
 browser_artifact_models.py
+browser_attachments.py
 browser_authenticated_startup.py
 browser_cancellation.py
 browser_chat_defaults.py
@@ -27,6 +28,7 @@ browser_image_tools.py
 browser_import_logs.py
 browser_inherited_budgets.py
 browser_kv_settings.py
+browser_live_kv.py
 browser_mcp.py
 browser_mcp_bundles.py
 browser_mcp_preparing_history.py
@@ -48,6 +50,7 @@ browser_settings_layout.py
 browser_sparse_prefill.py
 browser_storage_compatibility.py
 browser_storage_queue.py
+browser_stream_persistence.py
 browser_toggle_registration.py
 browser_workspace.py
 capture_tutorial.py
@@ -56,6 +59,7 @@ klein_size_client_contract.cjs
 mcp_client_contract.cjs
 mcp_fixture.py
 mcp_test_support.py
+media_fixtures.py
 model_presets_fixture.py
 native_text_fixture.py
 smoke_cancellation.py
@@ -71,6 +75,7 @@ smoke_response_format.py
 smoke_sampling.py
 smoke_vision.py
 support.py
+test_attachments.py
 test_attention_cache.py
 test_beta41_admission.py
 test_beta41_deadlines.py
@@ -109,6 +114,7 @@ test_image_settings.py
 test_import_and_templates.py
 test_klein_multi_reference.py
 test_klein_view.py
+test_live_kv.py
 test_manual_affinity.py
 test_mcp_bundle.py
 test_mcp_bundle_http.py

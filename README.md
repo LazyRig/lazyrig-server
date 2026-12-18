@@ -1,4 +1,4 @@
-# LazyRig Server v0.43
+# LazyRig Server v0.43.1
 
 **Local chat, vision and image generation in one browser workspace.**
 
@@ -22,7 +22,13 @@ choose their devices from the same interface.
 - **Manage models.** Import a supported checkpoint from Hugging Face or register a local OpenVINO export. Choose the device, set the context limit and control how long each model stays loaded.
 - **Serve other applications.** Connect clients to the chat and image endpoints using the registered model alias. [Supported endpoints](docs/API.md)
 
-### New in v0.43
+### New in v0.43.1
+
+- **Attach local files.** Use the Chat picker or drop in text PDFs, plain text or short MP4 clips. Video requires a compatible vision model. It uses ordered frames and ignores audio. Scanned documents need a separate OCR tool. [Formats and limits](docs/API.md#local-files-and-ordered-video)
+- **Continue a stopped reply.** The next request includes the visible part of the answer, even after reopening the chat. Streaming also writes less data to browser and server storage.
+- **Choose how the cache moves.** On compatible Windows systems, [K/V offload (Experimental)](docs/KV-OFFLOAD.md) can automatically move complete cache banks between GPU and system memory. Turn off Automatic for a fixed count. Stock OpenVINO remains the default.
+
+### In v0.43
 
 - **Send a picture on its own.** Choose a vision model, attach a supported image and click **Send** or press **Enter**. A question is optional.
 - **[Save model presets](docs/MODEL-SETTINGS.md#model-presets).** Keep named settings for each registered model and recall them in another browser. Check the hardware choice before applying one.
@@ -43,7 +49,7 @@ choose their devices from the same interface.
 
 ## Start on Windows
 
-1. Use the **LazyRig_Server_v0.43.zip** application package. Verify the SHA-256 against the release receipt.
+1. Use the **LazyRig_Server_v0.43.1.zip** application package. Compare its SHA-256 with the digest on the GitHub release.
 2. **Extract the whole ZIP** into a writable folder, then open `lazyrig-server`.
 3. Double-click **`start-server.bat`**. The first run prepares Python and installs
    dependencies; leave the console open.
@@ -61,6 +67,7 @@ to stop the server. [Windows installation help](docs/WINDOWS-SETUP.md).
 
 **Linux:** setup scripts are included. See the
 [Linux instructions](docs/GETTING-STARTED.md#linux) for Python 3.12/3.13 and driver requirements.
+Linux uses stock OpenVINO. K/V offload and native per-block activity reporting are Windows-only. Linux can show request progress and the model layout when available.
 
 ## Hardware scope
 
@@ -151,7 +158,7 @@ Models are not bundled and retain their own licenses; see
 [distribution and source notes](docs/DISTRIBUTION.md) for the included
 Windows components and their exact license texts. Maintainers can reconstruct
 both modified native libraries from the pinned upstream inputs and the
-separate `LazyRig_Native_Source_v0.43.zip` kit.
+separate `LazyRig_Native_Source_v0.43.1.zip` kit.
 
 LazyRig is an independent project and is not affiliated with or endorsed by Intel.
 OpenVINO is a trademark of Intel Corporation or its subsidiaries.

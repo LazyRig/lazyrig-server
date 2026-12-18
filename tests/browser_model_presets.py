@@ -57,7 +57,7 @@ def run():
             form=open_form(page,mid,'general')
             preset=form.locator('#d10-preset')
             alert=page.locator('dialog[role=alertdialog]')
-            expect(preset.locator('option')).to_have_text(['128K context (default)','512K context K/V Offload'])
+            expect(preset.locator('option')).to_have_text(['128K context (default)','512K Manual', '512K Auto'])
             expect(preset).to_have_value('stock')
             assert_no_builtin_delete(form)
             for key in ('0','stock','0'):
@@ -107,19 +107,22 @@ def run():
                 expect(preset).to_be_focused()
                 expect(initial).to_have_value('131072' if cancel=='Replace' else '460000')
             assert not saves
-            preset.select_option('0')
+            preset.select_option('1')
+            # The unused manual bank preference must survive automatic mode.
+            expect(form.get_by_role("switch", name="Automatic K/V placement")).to_be_checked()
+            remembered=int(form.locator('#kv-ram-offload').input_value())
             # Expert settings are independently saved under Devices.
             page.locator('#model-tab-devices').click()
             expert=form.locator('#d11-expert-percent')
             expect(expert).to_be_visible()
             expect(form.locator('.r4b-control #d11-expert-percent')).to_have_count(0)
             expert.fill('35')
-            expect(preset).to_have_value('0')
+            expect(preset).to_have_value('1')
             page.locator('#model-tab-general').click()
             form.locator('[name=name]').fill('New local title')
             preset.select_option('stock')
             expect(form.locator('[data-device-caption]')).to_contain_text('Expert offload')
-            preset.select_option('0')
+            preset.select_option('1')
             expect(expert).to_have_value('35')
             expect(form.locator('[name=name]')).to_have_value('New local title')
             expect(form.locator('[name=runtime_enable_prefix_caching]')).to_have_value('true')
@@ -139,7 +142,8 @@ def run():
             expect(picker.locator('summary')).to_contain_text('GPU.2')
             assert svc.model(mid)['device']=='GPU.2'
             assert svc.model(mid)['placement']==kv.experts.route('GPU.2',35)
-            assert svc.model(mid)['memory_gib']==22.5 and svc.model(mid)[kv.SPLIT]==4
+            assert svc.model(mid)['memory_gib']==22.5 and svc.model(mid)[kv.SPLIT]==remembered
+            assert svc.model(mid)[kv.ADAPTIVE] is True and kv.handshake(svc.model(mid))['kv_ram_offload_banks']==0
             print('picker: stock -> experimental + expert -> second B60, preserved bank count and reservation',flush=True)
             # Snapshot from all five tabs, no change to any applied model.
             form=open_form(page,mid,'devices')
@@ -240,7 +244,7 @@ def run():
             assert svc.model(image)['generation']['steps']==37
             form=open_form(page,mid,'general')
             expect(form.locator('#d10-preset')).to_have_value('stock')
-            expect(form.locator('#d10-preset option')).to_have_count(2)
+            expect(form.locator('#d10-preset option')).to_have_count(3)
             assert not saves
         assert not dialogs
         print(json.dumps({'typed_saves':True,'image':True,'non_qwen_text':True,'experimental':True,

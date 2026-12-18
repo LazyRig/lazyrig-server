@@ -42,14 +42,15 @@ def check_messages(messages, model=None):
     last = messages[-1]
     content = last.get("content")
     if content is None:
-        raise ValueError("The final message needs text or an image")
+        raise ValueError("The final message needs text or visual input")
     if last["role"] == "user" and not text_content(content).strip() and not check_content([last], model):
-        raise ValueError("Enter a message or attach an image")
+        raise ValueError("Enter a message or attach an image or video")
 
 def _prepare_chat(service, body, model, messages, budget, auto, tools):
     prepared = service.tokens.prepare(model, messages, budget, auto, tools=tools, add_system=False)
-    if active(model):
+    if active(model) or prepared.get("videos"):
         check_media_room(model, prepared, budget)
+    if active(model):
         body = {**body, "auto_compact": False}
     plan = (service.compactor.cache_recovery_target(model, messages, budget, tools, False)
             if compaction_enabled(service.config, body) else None)

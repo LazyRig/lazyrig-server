@@ -30,9 +30,12 @@ class IllustratedCheckoutTests(unittest.TestCase):
                     self.assertFalse(any('/docs/assets/' in n or n.endswith(pack.ARCHIVE_NOTES)
                                          for n in archive.namelist()))
                     notes = (root / pack.ARCHIVE_NOTES).read_bytes().rstrip()
-                    history = (root / 'CHANGELOG.md').read_bytes().split(b'## v0.42.1\n', 1)[1]
+                    text = (root / 'CHANGELOG.md').read_bytes()
+                    prefix = text.split(b'## v0.43\n', 1)[0]
+                    self.assertTrue(prefix.startswith(b'# Changelog\n\n## v0.43.1\n'))
+                    history = text.split(b'## v0.42.1\n', 1)[1]
                     self.assertEqual(archive.read('lazyrig-server/CHANGELOG.md'),
-                                     b'# Changelog\n\n' + notes + b'\n\n## v0.42.1\n' + history)
+                                     prefix + notes + b'\n\n## v0.42.1\n' + history)
                     for name, data in articles.items():
                         original = data.decode()
                         expected = re.sub(r'(?m)^[ \t]*!\[[^]\n]*\]\((?:docs/)?images/'

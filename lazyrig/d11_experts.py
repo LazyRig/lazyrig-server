@@ -99,13 +99,23 @@ def _costs(cache, files, rate):
     mapped = language + (ngram.stat().st_size if ngram else 0)
     # Round only after summing. Mapped files are a conservative host budget,
     # not private commit. Index tails are already included in host K/V.
-    host = math.ceil((mapped + cache["kv_host_bytes_estimate"]) / GIB)
+    # Automatic can move every packed pair. Reserve that maximum on the
+    # storage side; actual GPU admission still includes every resident plane.
+    host = math.ceil((mapped + cache.get("kv_host_max_bytes", cache["kv_host_bytes_estimate"])) / GIB)
     # Planning floor, not an allocation promise. Dense constants, actual slot
     # eligibility, workspace and driver memory remain runtime decisions.
-    gpu = (language * (100 - rate) + 99) // 100 + cache["kv_device_bytes_estimate"]
+    gpu = (language * (100 - rate) + 99) // 100
+    pages = cache["num_kv_blocks"]
+    rows = cache["num_linear_attention_blocks"]
+    if cache.get("kv_adaptive"):
+        start = min(64, pages)
+        gpu += (cache["kv_device_bytes_estimate"] // pages) * start
+        pages, rows = start, min(1, rows)
+    else:
+        gpu += cache["kv_device_bytes_estimate"]
     if cache["kv_family"] == "trusted_indexed":
-        gpu += cache["num_kv_blocks"] * (cache.get("index_summary_bytes_per_page") or 10240)
-        gpu += cache["num_linear_attention_blocks"] * (cache.get("recurrent_bytes_per_row") or 33587200)
+        gpu += pages * (cache.get("index_summary_bytes_per_page") or 10240)
+        gpu += rows * (cache.get("recurrent_bytes_per_row") or 33587200)
     return mapped, host, gpu
 
 
@@ -128,7 +138,7 @@ def reserve(model, hardware, files):
                          "Increase the reservation or offload, or reduce context. Leave room for runtime buffers.")
     plan["reservations"]["CPU"] = host
     plan["expert_adapter"] = adapter_key(target, gpu.get("memory_adapter"))
-    plan["label"] += f" · {cache['kv_ram_offload_banks']}/{cache['kv_packed_bank_total']} K/V banks in RAM"
+    plan["label"] += " + automatic K/V" if cache.get("kv_adaptive") else f" · {cache['kv_ram_offload_banks']}/{cache['kv_packed_bank_total']} K/V banks in RAM"
     plan["notes"].append("Host budget includes the selected K/V cache. CPU is reserved for storage only.")
 
 

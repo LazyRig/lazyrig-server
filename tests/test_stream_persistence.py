@@ -162,6 +162,115 @@ class StreamStorageTests(unittest.TestCase):
             self.assertEqual(listing[0]['progress'], job['progress'])
             self.assertEqual(len({item['id'] for item in listing}), 200)
 
+    def batch(self, store, job, n, **extra):
+        s = str(n) + ' s' * n
+        job.update(text=s, content=s, context={'generated_tokens': n}, updated=2+n)
+        store.event(job['id'], 'text', job_update=job, batch_progress=True, text=s,
+                    content=s, context=job['context'], **extra)
+
+    def test_delayed_progress_frozen_not_visible_until_commit(self):
+        store = self.store()
+        job = running_job()
+        store.save_job(job)
+        with store.lock:
+            self.batch(store, job, 1)
+            self.batch(store, job, 2)
+            second = copy.deepcopy(job)
+            job['context']['generated_tokens'] = 9000
+            self.assertEqual(len(store.events('job')), 1)
+            self.assertEqual(store.job('job')['context']['generated_tokens'], 1)
+        # No polling client drives the commit.
+        time.sleep(.25)
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline and store.job('job') != second:
+            time.sleep(.01)
+        self.assertEqual(store.job('job'), second)
+        self.assertEqual(store.events('job')[-1]['context'], second['context'])
+
+    def test_interleaved_batches_have_per_job_lifecycle_barriers(self):
+        store = self.store()
+        a, b = running_job('a'), running_job('b')
+        for j in (a, b):
+            store.save_job(j)
+        with patch('lazyrig.storage._STREAM_DELAY', 60):
+            for n in range(1, 20):
+                for j in (a, b):
+                    self.batch(store, j, n)
+            self.assertEqual(len(store.events('a')), 17)
+            store.event('a', 'artifact', artifact={'url': '/artifacts/1.png'})
+            self.assertEqual(store.events('a')[-2]['text'], a['text'])
+            self.assertEqual(store.events('a')[-1]['kind'], 'artifact')
+            self.assertEqual(len(store.events('b')), 17)
+            self.batch(store, b, 20, final=True)
+            self.assertEqual(store.events('b')[-1]['text'], b['text'])
+            self.batch(store, b, 21)
+            b.update(status='cancelled', cancel_requested=True)
+            store.save_job(b)
+            self.assertEqual(store.job('b'), b)
+            self.assertEqual(len(store.events('b')), 21)
+            self.batch(store, a, 20)
+            store.close()
+        new = self.store()
+        self.assertEqual(new.job('a')['text'], a['text'])
+        self.assertEqual(new.job('b')['status'], 'cancelled')
+        self.assertEqual(len(new.events('a')), 21)
+
+    def test_failed_commit_exposes_nothing_and_retry_has_no_gap(self):
+        store = self.store()
+        job = running_job()
+        store.save_job(job)
+        def deny(op, table, *args):
+            if table == 'job_streams' and op == sqlite3.SQLITE_INSERT:
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        with patch('lazyrig.storage._STREAM_DELAY', 60):
+            self.batch(store, job, 1)
+            first = copy.deepcopy(job)
+            self.batch(store, job, 2)
+            store.db.set_authorizer(deny)
+            with self.assertRaises(sqlite3.DatabaseError):
+                self.batch(store, job, 3, final=True)
+            store.db.set_authorizer(None)
+            self.assertEqual(len(store.events('job')), 1)
+            self.assertEqual(store.job('job'), first)
+            self.assertFalse(store.health()['ok'])
+            self.assertTrue(store.health(probe=True)['ok'])
+            self.batch(store, job, 4, final=True)
+            self.assertEqual(store.job('job'), job)
+            events = store.events('job')
+            self.assertEqual([e['context']['generated_tokens'] for e in events], [1, 2, 3, 4])
+            self.assertEqual(len({e['seq'] for e in events}), 4)
+
+    def test_crash_preserves_all_visible_batch_events_and_cursor(self):
+        script = """import os, sys
+from lazyrig.storage import Store
+import lazyrig.storage as module
+module._STREAM_DELAY = 60
+s = Store(sys.argv[1])
+job = dict(id='j', status='running', phase='Generating response', created=1, updated=1,
+           request={}, prompt='input', text='', content='', reasoning_content='')
+s.save_job(job)
+with s.lock:
+    for n in range(1, 22):
+        job.update(updated=1+n, text='part '*n, content='part '*n)
+        s.event('j','text',batch_progress=True,job_update=job,text=job['text'],content=job['content'])
+    rows = s.events('j')
+    assert len(rows)==17 and len(s._stream_batches['j'].entries)==4
+    print(rows[-1]['seq'], flush=True)
+    os._exit(0)
+"""
+        sub = subprocess.run([sys.executable, '-c', script, str(self.path)], check=True,
+                             capture_output=True, text=True, timeout=15)
+        store = self.store()
+        visible = store.events('j')
+        self.assertEqual(len(visible), 17)
+        self.assertEqual(visible[-1]['seq'], int(sub.stdout.strip()))
+        self.assertEqual(store.job('j')['text'], 'part '*17)
+        self.assertEqual(store.job('j')['status'], 'interrupted')
+        self.assertEqual([e['text'] for e in visible], ['part '*i for i in range(1,18)])
+        self.assertEqual(store.events('j', int(sub.stdout.strip())), [])
+
     def test_abrupt_process_exit_recovers_latest_committed_text_and_cancellation(self):
         script = '''import os, sys
 from lazyrig.storage import Store
@@ -253,20 +362,34 @@ class StreamServiceTests(unittest.TestCase):
         self.service.scheduler.factory = factory
         receipt = start_chat(self.service, {'model': 'qwen-chat', 'max_tokens': 1024,
                             'messages': [{'role': 'user', 'content': 'Generate text.'}]})
-        # All 512 durable commits must finish before inspecting/cancelling the
-        # stream. This is a persistence contract, not a disk-speed benchmark;
-        # shared Windows runners can need more than five seconds for this work.
+        admission = copy.deepcopy(receipt)
+        # Preserve all 512 durable, ordered events across transaction boundaries.
+        # The final partial batch must publish even if the worker goes idle.
         if not entered.wait(60):
             current = self.service.job(receipt['id'])
             self.fail('Streaming fixture did not finish within 60 seconds: '
-                      f"{counts['commits']}/512 commits, status={current['status']}, "
+                      f"{counts['commits']} commits, status={current['status']}, "
                       f"error={current.get('error')!r}")
+        deadline = time.monotonic() + 5
         live = self.service.job(receipt['id'])
+        while live.get('text') != output and time.monotonic() < deadline:
+            time.sleep(.01)
+            live = self.service.job(receipt['id'])
         self.assertEqual(live['status'], 'running')
+        self.assertEqual(receipt, admission)
+        self.assertNotEqual(receipt.get('text'), output)
         self.assertEqual(live['text'], output)
         self.assertEqual(live['context']['generated_tokens'], 512)
         self.assertEqual(self.service.state(summary=True)['jobs'][0]['context']['generated_tokens'], 512)
-        self.assertEqual(counts, {'snapshots': 0, 'commits': 512})
+        self.assertEqual(counts['snapshots'], 0)
+        self.assertGreaterEqual(counts['commits'], 33)
+        self.assertLess(counts['commits'], 512)
+        events = []
+        while page := self.service.store.events(receipt['id'], events[-1]['seq'] if events else 0):
+            events.extend(page)
+        self.assertEqual([e['text'] for e in events if e['kind'] == 'text'],
+                         ['response fragment '*i for i in range(1, 513)])
+        self.assertEqual(len({e['seq'] for e in events}), len(events))
         self.service.store.db.set_trace_callback(None)
         if outcome == 'cancelled':
             self.service.cancel(receipt['id'])
@@ -281,23 +404,21 @@ class StreamServiceTests(unittest.TestCase):
         if outcome == 'completed':
             self.assertEqual(terminal['usage']['completion_tokens'], 512)
 
-    def test_completion_keeps_exact_output_with_one_small_commit_per_update(self):
+    def test_completion_keeps_exact_output_across_batched_transactions(self):
         self.generation('completed')
 
     def test_cancellation_keeps_latest_text_without_per_chunk_snapshots(self):
         self.generation('cancelled')
 
     def test_cancellation_keeps_latest_text_with_slow_durable_writes(self):
-        # Real commits still run. Their combined latency exceeds the former
-        # five-second fixture deadline, as it can on a busy Windows runner.
-        event = self.service.store.event
+        commit = self.service.store._commit_events
 
-        def slow_event(jid, kind, **data):
-            if kind == 'text':
-                time.sleep(.012)
-            return event(jid, kind, **data)
+        def slow_commit(jid, batch):
+            if batch.head:
+                time.sleep(.16)
+            return commit(jid, batch)
 
-        with patch.object(self.service.store, 'event', side_effect=slow_event):
+        with patch.object(self.service.store, '_commit_events', side_effect=slow_commit):
             self.generation('cancelled')
 
     def test_worker_failure_keeps_latest_text_without_per_chunk_snapshots(self):

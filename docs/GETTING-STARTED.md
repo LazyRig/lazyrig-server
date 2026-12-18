@@ -2,7 +2,7 @@
 
 **From a fresh download to your first local conversation.**
 
-Complete steps **1–3** to start chatting. Then try vision, image editing or an external tool. The instructions below follow the v0.43 dashboard.
+Complete steps **1–3** to start chatting. Then try vision, image editing or an external tool. The instructions below follow the v0.43.1 dashboard.
 
 The examples use **Qwen3.8-27B-int4-ov** for chat and vision and **Qwen-Image-2.1**
 for image generation. Choose compatible exports that fit your device. Install the device driver and download the model weights separately.
@@ -17,7 +17,7 @@ for image generation. Choose compatible exports that fit your device. Install th
 
 ### Windows
 
-1. Use the supplied **`LazyRig_Server_v0.43.zip`** package. Published builds are
+1. Use the supplied **`LazyRig_Server_v0.43.1.zip`** package. Published builds are
    available in [release assets](https://github.com/lazyrig/lazyrig-server/releases).
    Choose this named application download.
 2. Use **Extract All**, then open the extracted **`lazyrig-server`** folder.
@@ -47,8 +47,9 @@ chmod +x setup.sh start-server.sh
 ./start-server.sh
 ```
 
-Linux setup installs dependencies into a local environment; it does not install
-Python or GPU drivers. Later starts only need `./start-server.sh`. On a desktop,
+Linux setup installs the Python dependencies in a local environment. Install
+Python and any required GPU drivers separately. Linux uses stock OpenVINO.
+K/V offload and native per-block activity reporting require Windows. Later starts only need `./start-server.sh`. On a desktop,
 the launcher opens your browser. Use `./start-server.sh --no-browser` for a
 headless server. Press **Ctrl+C** to stop it.
 
@@ -363,3 +364,16 @@ from shared logs. [Current limits](BETA-TEST.md#current-limits).
 
 [README](../README.md) · [Model settings](MODEL-SETTINGS.md) ·
 [Image settings](IMAGE-SETTINGS.md) · [Runtime updates](RUNTIME-UPDATES.md) · [API](API.md)
+
+## Attach local files in Chat
+
+Choose a text model and use the plus button, paste or drop files into the composer.
+TXT, MD, LOG, CSV, TSV, JSON and text PDFs become user text. Scans require a separate
+OCR tool. Selected vision models can take still images and short MP4 clips together.
+Look for MP4 in the attachment picker. The model receives a chronological sample of
+frames without audio. The file card shows the duration and how many frames were kept.
+
+An existing installation uses its normal dashboard dependency check on startup for
+the two local readers. In offline environments install the pinned dashboard packages
+in the application environment first. See [API](API.md#local-files-and-ordered-video)
+for limits, supported formats and what is retained in history.

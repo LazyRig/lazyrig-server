@@ -18,7 +18,8 @@ window.ModelPresets=(()=>{
         <button type="button" class="secondary" data-save-preset>Save preset…</button>
         <button type="button" class="text-button danger" data-delete-preset hidden>Delete preset</button>
       </div>
-    </div>`;
+    </div>
+    <p class="fine" id="model-preset-device-note" hidden></p>`;
   }
   let nextId=0;
   function dialog(title,description,fields,action){
@@ -53,9 +54,10 @@ window.ModelPresets=(()=>{
   function builtins(model){
     const recipes=[],lc=model.long_context,stock=model.stock_context_preset;
     if(stock)recipes.push({id:'stock',name:stock.label,on:false,settings:stock.settings});
-    for(const [i,p] of (lc?.context_presets||[]).entries()){
+    for(const p of (lc?.context_presets||[])){
       const d=lc.runtime_defaults;
-      recipes.push({id:String(i),name:p.label,on:true,banks:p.banks,settings:{
+      const automatic=p.adaptive===true;
+      recipes.push({id:automatic?'1':'0',name:p.label,on:true,automatic,banks:p.banks,settings:{
         context_limit:p.context,memory_gib:d.memory_gib,pipeline:d.pipeline,
         generation:{max_tokens:p.max_tokens},mtp:{enabled:p.mtp,num_assistant_tokens:p.draft},
         plugin_config:d.plugin_config,
@@ -71,6 +73,7 @@ window.ModelPresets=(()=>{
       v.scheduler_config={...defaults?.scheduler_config,...v.scheduler_config,max_num_seqs:1};
       v.plugin_config={...defaults?.plugin_config,...v.plugin_config};
       v.experimental_expert_percent??=0;
+      v.kv_adaptive??=true;
       v.pipeline??=model.pipeline; // Snapshots saved before pipeline editing.
     }
     if(v.mtp&&!v.mtp.device)delete v.mtp.device;
@@ -107,7 +110,7 @@ window.ModelPresets=(()=>{
     if(p.on!==!!v.experimental_long_context||v.context_limit!==w.context_limit||v.memory_gib!==w.memory_gib||
         (v.pipeline??model.pipeline)!==w.pipeline||v.mtp?.enabled!==w.mtp.enabled||
         v.generation.max_tokens!==w.generation.max_tokens)return false;
-    if(p.on&&v.kv_ram_offload_banks!==p.banks)return false;
+    if(p.on&&(v.kv_adaptive!==p.automatic||(!p.automatic&&v.kv_ram_offload_banks!==p.banks)))return false;
     if(v.plugin_config?.ATTENTION_BACKEND==='SDPA'||cfg?.use_sparse_attention===true)return false;
     return v.plugin_config?.KV_CACHE_PRECISION===w.plugin_config.KV_CACHE_PRECISION&&
       cfg?.cache_interval_multiplier===w.scheduler_config.cache_interval_multiplier&&
@@ -116,7 +119,7 @@ window.ModelPresets=(()=>{
 
   // The switch only changes how the *current* draft is routed. Never
   // substitute a previous draft or a recipe when changing cache placement.
-  function routed(v,on,banks,stockPlacement){
+  function routed(v,on,banks,stockPlacement,automatic){
     const next=structuredClone(v);
     if(!!v.experimental_long_context===on)return next;
     if(on){
@@ -125,7 +128,7 @@ window.ModelPresets=(()=>{
         throw new Error('Choose one GPU without split placement or fallback before enabling K/V offload.');
       delete next.device;
       delete next.placement;
-      Object.assign(next,{experimental_long_context:true,experimental_device:v.device,
+      Object.assign(next,{experimental_long_context:true,experimental_device:v.device,kv_adaptive:automatic,
         kv_ram_offload_banks:banks,experimental_expert_percent:p?.mode==='expert_offload'?p.expert_offload_percent:0});
     }else{
       const device=v.experimental_device, rate=v.experimental_expert_percent??0;
@@ -134,19 +137,22 @@ window.ModelPresets=(()=>{
         (stockPlacement.mode==='expert_offload'?stockPlacement.expert_offload_percent:0)===rate;
       next.device=device;
       next.placement=stock?structuredClone(stockPlacement):route(device,rate);
-      for(const key of ['experimental_long_context','experimental_device','kv_ram_offload_banks','experimental_expert_percent'])
+      for(const key of ['experimental_long_context','experimental_device','kv_ram_offload_banks','kv_adaptive','experimental_expert_percent'])
         delete next[key];
     }
     return next;
   }
-  function toRecipe(p,v,stockPlacement){
-    const s=p.settings, next=routed(v,p.on,p.banks,stockPlacement);
+  function toRecipe(p,v,stockPlacement,automatic,banks){
+    const s=p.settings, next=routed(v,p.on,banks,stockPlacement,automatic);
     next.context_limit=s.context_limit;
     next.memory_gib=s.memory_gib;
     next.mtp={...v.mtp,enabled:s.mtp.enabled};
     next.generation.max_tokens=s.generation.max_tokens;
     Object.assign(next.plugin_config,s.plugin_config);
-    if(p.on)next.kv_ram_offload_banks=p.banks;
+    if(p.on){
+      next.kv_adaptive=p.automatic;
+      if(!p.automatic)next.kv_ram_offload_banks=p.banks;
+    }
     delete next.scheduler_config.checkpoint_spacing_tokens;
     delete next.scheduler_config.num_kv_blocks;
     delete next.scheduler_config.num_linear_attention_blocks;
@@ -170,16 +176,25 @@ window.ModelPresets=(()=>{
       menu.prepend(display);
     }
     const built=builtins(model),lc=model.long_context;
+    const automaticRecipe=built.find(p=>p.automatic);
     const send=body=>api(apiPath,{model:model.id,scope:model.presets?.scope,...body});
-    const custom=form.querySelector('#model-preset-custom');
+    const custom=form.querySelector('#model-preset-custom'),deviceNote=form.querySelector('#model-preset-device-note');
+    const autoDeviceReason=id=>lc?.targets?.find(row=>row.id===id)?.shared_memory
+      ?'512K Auto requires a dedicated GPU. Select a dedicated GPU or use 512K Manual.' : '';
     const stockPlacement=preview?.stockPlacement??lc?.stock?.placement;
     const baselines=preview?.baselines??{};
     const openingBanks=form.elements.kv_ram_offload_banks?.valueAsNumber??lc?.banks;
+    const openingMode=preview?.automatic??lc?.adaptive??true;
     let items=preview?.items||[],match;
     let listed=!!preview?.items||!model.presets?.scope;
     function options(){
       menu.length=0;
-      for(const p of [...built,...items])menu.add(new Option(p.name,p.id));
+      const names=new Set(built.map(p=>p.name.toLowerCase()));
+      for(const p of built)menu.add(new Option(p.name,p.id));
+      for(const p of items){
+        const duplicate=names.has(p.name.toLowerCase());
+        menu.add(new Option(duplicate?p.name+' (saved)':p.name,p.id));
+      }
       menu.disabled=!menu.length;
     }
     function sync(){
@@ -191,12 +206,22 @@ window.ModelPresets=(()=>{
         // definition wins a tie across equivalent recipes, even after restart.
         match=items.find(p=>same(now,canonical(p.values,model)))||built.find(p=>matches(now,p,model));
       }catch{} // An incomplete field is custom until valid.
+      // Re-evaluate for the current device draft, without hiding recipes on other targets.
+      const autoOption=automaticRecipe&&Array.from(menu.options).find(option=>option.value===automaticRecipe.id);
+      const reason=autoOption?autoDeviceReason(form.elements.device.value):'';
+      if(autoOption){
+        autoOption.disabled=!!reason;
+        autoOption.title=reason;
+      }
+      deviceNote.textContent=reason;
+      deviceNote.hidden=!reason;
       // Custom describes an unmatched draft. It is never a menu command.
       if(match)menu.value=match.id;
       else menu.selectedIndex=-1;
       custom.hidden=!!match;
-      if(match)menu.removeAttribute('aria-describedby');
-      else menu.setAttribute('aria-describedby',custom.id);
+      const descriptions=[!match&&custom.id,reason&&deviceNote.id].filter(Boolean);
+      if(descriptions.length)menu.setAttribute('aria-describedby',descriptions.join(' '));
+      else menu.removeAttribute('aria-describedby');
       del.hidden=!match?.values;
     }
     function replace(itemsFromServer){
@@ -227,6 +252,10 @@ window.ModelPresets=(()=>{
       sync();
       if(!p)return;
       try{
+        if(p.automatic){
+          const reason=autoDeviceReason(form.elements.device.value);
+          if(reason)throw new Error(reason);
+        }
         if(!switching&&match?.id===p.id)return;
         if(lc?.blocked&&switching){
           editModel(model.id,'general',{on:p.on,items});focusEditor(origin.id);return;
@@ -237,7 +266,8 @@ window.ModelPresets=(()=>{
         const stockSequences=on
           ? (preview?.stockSequences!==undefined?preview.stockSequences:lc.stock?.scheduler_config?.max_num_seqs??null)
           : current.scheduler_config?.max_num_seqs??null;
-        const next=switching?routed(current,p.on,banks,stock):p.values??toRecipe(p,current,stock);
+        const automatic=current.kv_adaptive??openingMode;
+        const next=switching?routed(current,p.on,banks,stock,automatic):p.values??toRecipe(p,current,stock,automatic,banks);
         if(switching&&!p.on){
           if(stockSequences===null)delete next.scheduler_config.max_num_seqs;
           else next.scheduler_config.max_num_seqs=stockSequences;
@@ -247,7 +277,7 @@ window.ModelPresets=(()=>{
         // scheduler default or a placement wrapper is not an unsaved edit.
         const baseline=baselines[on];
         if(switching&&baseline&&!baselines[p.on]){
-          const base=routed(baseline,p.on,openingBanks,stockPlacement);
+          const base=routed(baseline,p.on,openingBanks,stockPlacement,openingMode);
           if(!p.on){
             if(stockSequences===null)delete base.scheduler_config.max_num_seqs;
             else base.scheduler_config.max_num_seqs=stockSequences;
@@ -264,7 +294,7 @@ window.ModelPresets=(()=>{
         }
         if(!form.isConnected)return;
         editModel(model.id,'general',{on:!!next.experimental_long_context,values:next,items:listed?items:undefined,banks,
-          stockPlacement:stock,stockSequences,baselines:switching?baselines:undefined,
+          stockPlacement:stock,stockSequences,automatic:next.kv_adaptive??automatic,baselines:switching?baselines:undefined,
           pendingPath:switching?form.elements.path.value:undefined});
         focusEditor(origin.id);
       }catch(error){sync();toast(error.message,'error');}

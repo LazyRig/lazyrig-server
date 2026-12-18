@@ -1,5 +1,9 @@
 # Distribution and source notes
 
+The v0.43.1 application includes the December 17 Windows components.
+The embedded native build ID identifies their original compilation and
+stays unchanged in the pinned manifest and source kit.
+
 Use the [component inventory](../licenses/COMPONENTS.json) to look up the
 origin and notices for each file in the Server and Source ZIPs. Both include
 [LICENSE](../LICENSE), [NOTICE](../NOTICE), the [third-party guide](../THIRD_PARTY_NOTICES.md)
@@ -15,18 +19,17 @@ the Server ZIP. It does not contain a complete native development checkout,
 a build of the official runtime, or the local changes as C++ patch files.
 Repacking the application does not recompile the native libraries.
 
-The separate `LazyRig_Native_Source_v0.43.zip` provides the changes to the
+The separate `LazyRig_Native_Source_v0.43.1.zip` provides the changes to the
 two replacement libraries, source and dependency checksums, build instructions,
 notices and offline reconstruction checks. Its README lists the exact upstream
 inputs to supply. It contains neither the complete upstream trees nor the
 compiler, SDK, official wheels or credentials. A reconstructed tree matches the
 recorded inputs. A new binary still needs its own validation.
 
-The native input record is part of the runtime identity. Its source-scope
-statement describes the original application ZIPs when the libraries were
-qualified. The companion kit distributes the native changes separately.
-For this distribution the kit's SHA-256 is
-`43c8a220359e777b3bf2888a7478da81eee69c38cf01017019d4fe39921bdeda`.
+The native input record is part of the runtime identity. The companion kit
+contains all 60 modified files, the full input digests and offline replay
+tools. For this distribution its SHA-256 is
+`7fff09191d55354cb1daaed6c2fa14fce4b5aab70ed1c8c27e0a794394dcfd3c`.
 
 The [native input record](../licenses/NATIVE-SOURCES.json) identifies the
 upstream revisions, changed upstream paths, build inputs, compiler and

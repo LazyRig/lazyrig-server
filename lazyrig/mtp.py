@@ -149,6 +149,7 @@ def configure_generation(config, model, request):
 
 def model_capabilities(model):
     from .long_context_dev import supports_images
+    from .video import capabilities as attachment_capabilities
     from .image_lora import public_preset
     from .image_edit import capabilities as edit_capabilities
     from .image_sizes import constraints as image_size_constraints
@@ -156,7 +157,12 @@ def model_capabilities(model):
     text = model["task"] == "text-generation"
     vision = text and supports_images(model)
     edit = edit_capabilities(model)
-    return {"input_modalities": ["text", "image"] if vision or edit['available'] else ["text"],
+    attachments = attachment_capabilities(model, vision) if text else {}
+    inputs = ["text", "image"] if vision or edit['available'] else ["text"]
+    if attachments.get("native_video"):
+        inputs.append("video")
+    return {"input_modalities": inputs,
+            **({"attachments": attachments} if text else {}),
             "output_modalities": ["text"] if text else ["image"],
             **({'lora_preset': public_preset(model)} if 'lora' in model else {}),
             **({'image_editing': edit, 'image_size_constraints': image_size_constraints(model),

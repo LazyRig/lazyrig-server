@@ -1,4 +1,4 @@
-"""OpenAI image parts, bounded image ingestion, and ordered VLM inputs."""
+"""OpenAI image parts, bounded visual inputs, and ordered VLM prompts."""
 import base64
 import copy
 import hashlib
@@ -11,7 +11,7 @@ import ssl
 import uuid
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
-from . import __version__
+from . import __version__, video
 from .deadlines import RequestDeadline, check_deadline, time_budget
 
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
@@ -31,13 +31,13 @@ def text_content(content):
 
 
 def check_content(messages, model=None, internal=False):
-    image_count = 0
+    image_count = video_count = frame_count = 0
     for message in messages:
         content = message.get("content", "")
         if isinstance(content, str) or (content is None and message.get("tool_calls")):
             continue
         if not isinstance(content, list) or not content:
-            raise ValueError("Message content must be text or a nonempty array of text/image_url parts")
+            raise ValueError("Message content must be text or a nonempty array of text, image_url or video_frames parts")
         for part in content:
             if not isinstance(part, dict):
                 raise ValueError("Message parts must be objects")
@@ -63,9 +63,16 @@ def check_content(messages, model=None, internal=False):
                 if scheme not in ({"https", "http", "data", "lazyrig-input"} if internal else {"https", "http", "data"}):
                     raise ValueError("Use an image data URL or a public HTTP(S) image URL")
                 image_count += 1
+            elif part.get("type") == "video_frames":
+                if message.get("role") != "user" or set(part) != {"type", "video_frames"}:
+                    raise ValueError("Use video_frames in user messages only.")
+                video_count += 1
+                frame_count += video.check_part(part.get("video_frames"), model, internal)
+                if video_count > video.MAX_CLIPS or frame_count > video.MAX_REQUEST_FRAMES:
+                    raise ValueError("Use up to two clips and 24 sampled frames per conversation. Start a new chat.")
             else:
-                raise ValueError("Supported message parts are text and image_url; audio/video input is not implemented")
-    return image_count
+                raise ValueError("Supported message parts are text, image_url and video_frames. Audio is not supported.")
+    return image_count + video_count
 
 
 def fetch_image(url):
@@ -169,6 +176,10 @@ class ImageStore:
                 continue
             image_index = 0
             for part in message["content"]:
+                if part["type"] == "video_frames":
+                    part["video_frames"], used = video.capture(part["video_frames"], self, MAX_TOTAL_BYTES - total)
+                    total += used
+                    continue
                 if part["type"] != "image_url":
                     continue
                 image_index += 1
@@ -228,7 +239,7 @@ class ImageStore:
         with Image.open(path) as image:
             return {"path": str(path.resolve()), "sha256": digest, "width": image.width, "height": image.height}
 
-    def flatten(self, messages, model):
+    def flatten(self, messages, model, *, videos=None):
         check_content(messages, model, internal=True)
         result, images = copy.deepcopy(messages), []
         for message in result:
@@ -239,6 +250,11 @@ class ImageStore:
             for part in content:
                 if part["type"] == "text":
                     text.append(part["text"])
+                elif part["type"] == "video_frames":
+                    if videos is None:
+                        raise ValueError("This request path cannot accept video.")
+                    text.append(f"<ov_genai_video_{len(videos)}>")
+                    videos.append(video.describe(part["video_frames"], self))
                 else:
                     info = self.describe(part["image_url"]["url"])
                     text.append(f"<ov_genai_image_{len(images)}>")

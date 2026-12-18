@@ -1,4 +1,4 @@
-"""Build the v0.43 Server and Source ZIPs from this illustrated checkout.
+"""Build the v0.43.1 Server and Source ZIPs from this illustrated checkout.
 
 The standalone Source ZIP ships release_archive.py under the command name
 build_release.py. It already has the text edition of the documentation.
@@ -73,13 +73,14 @@ def _project(destination, root, source):
                 notes = root / ARCHIVE_NOTES
                 if notes not in files:
                     raise ValueError('Missing packaged release notes: ' + ARCHIVE_NOTES)
-                current, marker, history = path.read_bytes().partition(b'## v0.42.1\n')
+                prefix, header, earlier = path.read_bytes().partition(b'\n## v0.43\n')
+                current, marker, history = earlier.partition(b'## v0.42.1\n')
                 entry = notes.read_bytes()
-                if (not current.startswith(b'# Changelog\n\n## v0.43\n') or not marker
-                        or current.count(b'\n## ') != 1 or not entry.startswith(b'## v0.43\n')
+                if (not prefix.startswith(b'# Changelog\n\n## v0.43.1\n') or not header or not marker
+                        or b'\n## ' in current or prefix.count(b'\n## ') != 1 or not entry.startswith(b'## v0.43\n')
                         or b'\n## ' in entry):
                     raise ValueError('Review the changelog editions before building a new release')
-                body = b'# Changelog\n\n' + entry.rstrip() + b'\n\n' + marker + history
+                body = prefix + b'\n' + entry.rstrip() + b'\n\n' + marker + history
                 dest.write_bytes(text_edition(body, name))
             elif name.endswith('.md'):
                 dest.write_bytes(text_edition(path.read_bytes(), name))

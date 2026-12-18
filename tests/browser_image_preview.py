@@ -57,6 +57,8 @@ def preview_bitmap(modal):
 def check_ink_color(modal):
     ink = modal.get_by_label('Ink color')
     ink.fill('#39c256')
+    # Compare the swatch after the dialog fades in so the backdrop does not tint its pixels.
+    expect(modal).to_have_css('opacity', '1')
     screen = Image.open(io.BytesIO(ink.screenshot())).convert('RGB')
     expected = (57, 194, 86)
     for xy in [(3, screen.height//2), (screen.width//2, 3),

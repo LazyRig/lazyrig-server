@@ -41,7 +41,8 @@ def fixture(root):
 
 def selection(model, preset):
     return {
-        'model': model['id'], kv.SWITCH: True, kv.SPLIT: preset['banks'],
+        # Existing fixed-placement cases explicitly choose Manual. Automatic is tested independently.
+        'model': model['id'], kv.SWITCH: True, kv.ADAPTIVE: preset.get("adaptive", False), kv.SPLIT: preset['banks'],
         'mtp': {'enabled': preset['mtp'], 'num_assistant_tokens': preset['draft']},
         'generation': {**model['generation'], 'max_tokens': preset['max_tokens']},
         'scheduler_config': {'enable_prefix_caching': preset['reuse'], 'max_num_batched_tokens': preset['batch']},
@@ -58,13 +59,16 @@ class ProfileTests(unittest.TestCase):
         self.enterContext(patch.object(kv, '_registered_layout', return_value=self.layout))
 
     def test_preset_accounting_edit_and_stock_round_trip(self):
-        preset, = kv.CONTEXT_PRESETS
-        self.assertEqual(preset['label'], '512K context K/V Offload')
+        preset, auto = kv.CONTEXT_PRESETS
+        self.assertEqual(preset['label'], '512K Manual')
+        self.assertIs(preset['adaptive'], False)
+        self.assertEqual(auto, dict(preset, label='512K Auto', adaptive=True, banks=4))
         self.assertTrue({'temperature', 'top_p', 'top_k', 'min_p', 'template_context'}.isdisjoint(preset))
         # Previously saved MTP settings must still validate and round-trip as Custom.
         custom = dict(context=393216, banks=3, reuse=False, mtp=True, draft=3,
                       max_tokens=131072, batch=256)
-        cases = ((preset, 524288, 4, True, 0, 18, 3059417088),
+        cases = ((preset, 524288, 5, True, 0, 18, 3404021760),
+                 (dict(preset, banks=4), 524288, 4, True, 0, 18, 3059417088),
                  (custom, 393216, 3, False, 3, 5, 2037432320))
         for profile, context, banks, reuse, draft, rows, host in cases:
             with self.subTest(context=context):
@@ -177,12 +181,12 @@ class ExportCompatibilityTests(unittest.TestCase):
                                       'candidate':'test'}}}))
         self.enterContext(patch('lazyrig.runtime_overlay.model_status', return_value={'status': 'Unverified'}))
 
-    def make_export(self, name, bits=4, maximum=1048576):
+    def make_export(self, name, bits=4, maximum=1048576, pairs=5):
         directory = self.temp / name
         directory.mkdir()
         (directory/'config.json').write_text(json.dumps({
             'model_type':'qwen4_moe', 'text_config':{'max_position_embeddings':maximum,
-            'hidden_size':2048, 'layer_types':['linear_attention', 'indexed_attention']*5},
+            'hidden_size':2048, 'layer_types':['linear_attention', 'indexed_attention']*pairs},
             'other_metadata':name}, indent=2))
         (directory/'openvino_config.json').write_text(json.dumps({'quantization_config':{'bits':bits}}))
 
@@ -204,7 +208,7 @@ class ExportCompatibilityTests(unittest.TestCase):
 
         ir = parameter(1,'ngram_embeddings','FP32',(-1,-1,1,2048))
         ir += parameter(2,'inputs_embeds','FP32',(-1,-1,2048)) + parameter(3,'position_ids','I64',(4,-1,-1))
-        for i in range(5):
+        for i in range(pairs):
             ir += plane(i,'key','-1,2,-1,256') + plane(i,'value','-1,2,-1,256')
             ir += plane(i,'ssm','-1,32,128,128') + plane(i,'conv','-1,8192,4')
             ir += ('<layer type="SparseAttention"/><layer type="SparseAttentionIndexer"/>'
@@ -229,7 +233,7 @@ class ExportCompatibilityTests(unittest.TestCase):
             model, directory = self.make_export(name,bits)
             saved = copy.deepcopy(model)
             ui = kv.profile_ui(model,self.devices)['long_context']
-            self.assertEqual(ui['context_presets'][0]['context'], 524288)
+            self.assertEqual(tuple(ui['context_presets']), kv.CONTEXT_PRESETS)
             self.assertEqual(ui['d11']['status'],'Unverified')
             self.assertFalse(ui['verified'])
             self.assertFalse(ui['cold_only'])
@@ -240,7 +244,14 @@ class ExportCompatibilityTests(unittest.TestCase):
             body = selection(model, kv.CONTEXT_PRESETS[0])
             kv.save_dev_settings(model,body,self.devices)
             proof = kv.handshake(model)
-            self.assertEqual(proof['kv_native_placement'],'indexed:5:2:256:u4:4')
+            self.assertEqual(proof['kv_native_placement'],'indexed:5:2:256:u4:5')
+            kv.save_dev_settings(model, selection(model, kv.CONTEXT_PRESETS[1]), self.devices)
+            automatic = kv.handshake(kv.live_kv.launch_model(model, self.devices['devices'][0]))
+            self.assertTrue(automatic['kv_native_placement'].startswith('live1:'))
+            self.assertTrue(automatic['kv_native_placement'].endswith(':indexed:5:2:256:u4:0'))
+            for prop in ('num_kv_blocks', 'num_linear_attention_blocks', 'kv_precision', 'target_device',
+                         'context_limit', 'batch', 'prefix_caching', 'checkpoint_multiplier', 'mtp_draft_tokens'):
+                self.assertEqual(automatic[prop], proof[prop], prop)
             self.assertEqual((proof['num_kv_blocks'],proof['num_linear_attention_blocks']), (32832,18))
             fingerprints.add(model[kv.PREFS]['layout_identity'][1])
             self.assertEqual(kv.verify_export(model),directory)
@@ -324,7 +335,7 @@ class ExportCompatibilityTests(unittest.TestCase):
         self.assertEqual(target, 'GPU.1')
         language = options['MODEL_PROPERTIES']['language_model']
         self.assertTrue(language['LR_PRIVATE_QSA_TRANSPORT_V1'])
-        self.assertEqual(language[kv.PRIVATE_KV_PLACEMENT], 'indexed:5:2:256:u4:4')
+        self.assertEqual(language[kv.PRIVATE_KV_PLACEMENT], 'indexed:5:2:256:u4:5')
         self.assertEqual(language['INFERENCE_PRECISION_HINT'], 'f16')
         self.assertEqual(options['MODEL_PROPERTIES']['ngram_embeddings'], {'INFERENCE_NUM_THREADS': 2})
         self.assertNotIn(kv.PRIVATE_KV_PLACEMENT, options)
@@ -332,6 +343,24 @@ class ExportCompatibilityTests(unittest.TestCase):
         self.assertEqual(options['scheduler_config'].num_linear_attention_blocks, 18)
         self.assertEqual(options['scheduler_config'].max_num_seqs, 1)
         guard.assert_called_once()
+        # Same compiled layout and original mode. Automatic changes only the
+        # launch contract, uses the selected budget and starts with no host pairs.
+        props['DEVICE_TYPE'] = 'DISCRETE'
+        auto = kv.live_kv.launch_model(dict(model, kv_adaptive=True), self.devices['devices'][0])
+        auto_args, target, _ = kv.pipeline_setup(kv.PROFILE, genai, ov, auto)
+        on = auto_args['MODEL_PROPERTIES']['language_model']
+        self.assertEqual(on[kv.PRIVATE_KV_PLACEMENT], f"live1:{auto[kv.live_kv.BUDGET]}:indexed:5:2:256:u4:0")
+        self.assertEqual(guard.call_args.kwargs["additional_host_bytes"], 256 * 2048 * 4)
+        self.assertEqual(auto_args['scheduler_config'].num_kv_blocks, 32832)
+        self.assertEqual(auto_args['scheduler_config'].max_num_seqs, 1)
+        self.assertEqual(on["NUM_STREAMS"], 1)
+        inherited = dict(auto, plugin_config={**auto["plugin_config"], "NUM_STREAMS": "AUTO"})
+        resolved, _, _ = kv.pipeline_setup(kv.PROFILE, genai, ov, inherited)
+        self.assertEqual(resolved["MODEL_PROPERTIES"]["language_model"]["NUM_STREAMS"], 1)
+        self.assertEqual(inherited["plugin_config"]["NUM_STREAMS"], "AUTO")
+        props['DEVICE_TYPE'] = 'INTEGRATED'
+        with self.assertRaisesRegex(ValueError, 'dedicated GPU'):
+            kv.pipeline_setup(kv.PROFILE, genai, ov, auto)
         props['LR_QSA_VERIFY_TRANSPORT_V1'] = 0
         with self.assertRaisesRegex(RuntimeError, 'indexed'):
             compile_args()
@@ -369,7 +398,18 @@ class ExportCompatibilityTests(unittest.TestCase):
         self.assertEqual(kv.prepare_enrollment(model, self.devices), directory)
         self.assertEqual(kv.verify_export(model), directory)
         self.assertEqual(model, before)
-        self.assertEqual(kv.profile_ui(model, self.devices)['long_context']['context_presets'][0]['banks'], 4)
+        self.assertEqual(kv.profile_ui(model, self.devices)['long_context']['context_presets'][0]['banks'], 5)
+
+    def test_auto_recipe_has_no_manual_bank_minimum(self):
+        model, _ = self.make_export('different-shape', pairs=2)
+        ui = kv.profile_ui(model,self.devices)['long_context']
+        self.assertEqual([p['label'] for p in ui['context_presets']], ['512K Auto'])
+        kv.prepare_enrollment(model,self.devices)
+        kv.save_dev_settings(model,{**selection(model,ui['context_presets'][0]),kv.SPLIT:1},self.devices)
+        self.assertEqual(kv.handshake(model)['kv_ram_offload_banks'], 0)
+        self.assertEqual(model[kv.SPLIT], 1)
+        with self.assertRaises(ValueError):
+            kv.save_dev_settings(model,selection(model,kv.CONTEXT_PRESETS[0]),self.devices)
 
     def test_small_model_keeps_custom_banks_but_no_oversize_recipe(self):
         model, _ = self.make_export('short', maximum=131072)

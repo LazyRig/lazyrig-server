@@ -28,9 +28,9 @@ USER_ASSETS = {
     'model-presets.js', 'model-activity.js', 'model-activity.css', 'imports.js', 'image-preview.js', 'mcp.js', 'client.js', 'chat.js',
 )}
 RUNTIME_MODULES = {
-    'adaptive_kv_layout', 'd11_experts', 'long_context_dev', 'model_presets', 'model_activity', 'native_activity',
+    'adaptive_kv_layout', 'd11_experts', 'long_context_dev', 'live_kv', 'model_presets', 'model_activity', 'native_activity',
     'public_diagnostics', 'pair_catalog', 'pair_probe', 'pair_runtime', 'pair_update', 'runtime_overlay', 'stock_inventory',
-    '__init__', '__main__', 'admission', 'catalog', 'chat_images', 'compaction', 'compat', 'config',
+    '__init__', '__main__', 'admission', 'attachments', 'catalog', 'chat_images', 'compaction', 'compat', 'config',
     'context', 'conversion', 'deadlines', 'device_info', 'device_memory', 'diffusion_settings', 'downloads',
     'export_activity', 'export_model', 'gpu_diagnostics', 'gpu_errors', 'http_transport',
     'idempotency', 'image_edit', 'image_lora', 'image_options', 'image_sizes', 'klein_multi', 'klein_profile', 'klein_view',
@@ -38,18 +38,18 @@ RUNTIME_MODULES = {
     'metrics', 'mtp', 'placement', 'placement_probe', 'placement_report', 'placement_view', 'probe',
     'profile_check', 'prompt_enhancement', 'reasoning', 'request_options', 'response_format',
     'runtime_settings', 'runtime_update', 'sampling', 'scheduler', 'server', 'service',
-    'state_order', 'storage', 'storage_lock', 'templates', 'terminal', 'tool_calls', 'vision',
+    'state_order', 'storage', 'storage_lock', 'templates', 'terminal', 'tool_calls', 'video', 'vision',
     'windows_job', 'windows_worker_qos', 'worker', 'worker_diagnostics', 'worker_memory', 'worker_status',
 }
 # Include only the reviewed native files and their matching notices. Never
 # collect arbitrary DLLs, caches or local pack revisions from a working tree.
 PINNED_ASSETS = {
     'NOTICE':
-        '07a6b6acbc14818bb38c27d6ac69f16d2b70b52cb7d6983608952c471ab2401c',
+        '3e6f0c45ffb87a032cb55542a4de267e032cd3bc3b289be6385505d5dfad60a3',
     'licenses/COMPONENTS.json':
-        '9b0316363a2811e2f2da3e25b16ffcbe6f0e7862bef1984fd4b51c066ff282fb',
+        'ccecd69fad052e4a4e0627d8993ae0cb58758b8f9347e1f64fee1915ff281819',
     'licenses/NATIVE-SOURCES.json':
-        'fa876a076b23cc9de1eb0ab9807546409ae79a5def11bed19152137c300b6a07',
+        '7a0b514abc51374e0fc33170a70f0660bf034b2537f91d51cdd5316a8d84e41a',
     'licenses/native/OpenCL/cl_headers/LICENSE':
         '3ddf9be5c28fe27dad143a5dc76eea25222ad1dd68934a047064e56ed2fa40c5',
     'licenses/native/OpenVINO/cm-sort-MIT.txt':
@@ -92,28 +92,28 @@ PINNED_ASSETS = {
         'cf48cdd9ed87c2031b68fb1b9f4cfb55d00dcf815b21a30bf8304aa1e5e6f76a',
     'diagnostics/native-source/itt-reference/ittnotify.h':
         'abb1155c0f2b9c338f7452952761cdc553b5e49e4c49d2490d4ac672c7dc54b0',
-    'licenses/vendors/openvino-2027.0.0.dev20261211.dist-info/licenses/LICENSE':
+    'licenses/vendors/openvino-2027.0.0.dev20261217.dist-info/licenses/LICENSE':
         'c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4',
-    'licenses/vendors/openvino-2027.0.0.dev20261211.dist-info/licenses/licensing/onednn_third-party-programs.txt':
+    'licenses/vendors/openvino-2027.0.0.dev20261217.dist-info/licenses/licensing/onednn_third-party-programs.txt':
         'f1b16991dfe8488f3f5f07cccba575c31c91175a9f2c8d9e1569665f86e0b2f6',
-    'licenses/vendors/openvino-2027.0.0.dev20261211.dist-info/licenses/licensing/onetbb_third-party-programs.txt':
+    'licenses/vendors/openvino-2027.0.0.dev20261217.dist-info/licenses/licensing/onetbb_third-party-programs.txt':
         'b10997cc50652ba6ab365e3bc43e13057681cd4a56533b46171529bd249749f3',
-    'licenses/vendors/openvino-2027.0.0.dev20261211.dist-info/licenses/licensing/runtime-third-party-programs.txt':
+    'licenses/vendors/openvino-2027.0.0.dev20261217.dist-info/licenses/licensing/runtime-third-party-programs.txt':
         'caf4040a8c3043c9fdc7638ccc61078b40ce623e69e3bcd2bc544ae70a368b2f',
-    'licenses/vendors/openvino_genai-2027.0.0.0.dev20261211.dist-info/LICENSE':
+    'licenses/vendors/openvino_genai-2027.0.0.0.dev20261217.dist-info/LICENSE':
         'c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4',
-    'licenses/vendors/openvino_genai-2027.0.0.0.dev20261211.dist-info/third-party-programs.txt':
+    'licenses/vendors/openvino_genai-2027.0.0.0.dev20261217.dist-info/third-party-programs.txt':
         'd9b815b6614fe936d53656b5e7a859ed38cf88646732ea739c121d82c074c4aa',
-    'licenses/vendors/openvino_tokenizers-2027.0.0.0.dev20261211.dist-info/LICENSE':
+    'licenses/vendors/openvino_tokenizers-2027.0.0.0.dev20261217.dist-info/LICENSE':
         'c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4',
-    'licenses/vendors/openvino_tokenizers-2027.0.0.0.dev20261211.dist-info/third-party-programs.txt':
+    'licenses/vendors/openvino_tokenizers-2027.0.0.0.dev20261217.dist-info/third-party-programs.txt':
         '2ff6b0591db27bd4fe22dc00312309f1eaae7fc79a8c3a84fbc2c1522cf9f8a4',
     'runtime-packs/seed/manifest.json':
-        '97b84ceef6c8f4344410ae43a6535d06526ffed38f312eb21bb8dc280aa6b2cd',
+        'acc52ba511911408a55eeb85cf80a1c4132dbdc7522a1544470a24d59a1ec921',
     'runtime-packs/seed/openvino_genai.dll':
-        'fc5bf689bd192dfa556f5f529863b7eb5a217c54726a007c25f51820154e52ae',
+        '9b5811be17a049f115818ddd82ec18bebb489b17731f69212f03fcfd7b09d662',
     'runtime-packs/seed/openvino_intel_gpu_plugin.dll':
-        '384a109c3b85f4d16b9f1e87f48ee279af956890af9ff6c4cf25d5b5bf5e64ea',
+        '91d66cf435829c8b5d56943882428970878f0c077e5d07c82109889299319034',
 }
 USER_FILES = (USER_ROOT_FILES | USER_ASSETS | set(PINNED_ASSETS) | {'docs/' + name for name in USER_DOCS}
               | {'lazyrig/' + name + '.py' for name in RUNTIME_MODULES})

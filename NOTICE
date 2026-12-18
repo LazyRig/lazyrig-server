@@ -1,4 +1,4 @@
-LazyRig Server v0.43
+LazyRig Server v0.43.1
 Copyright 2026 LazyRig contributors
 
 Original LazyRig code and documentation use the Apache License, Version 2.0.
@@ -13,12 +13,14 @@ The matching upstream names and versions identify compatibility.
 runtime-packs/seed/openvino_genai.dll
 Derived from OpenVINO GenAI, Intel Corporation and contributors.
 Modified by LazyRig for cache placement and checkpoint handling, embedding
-preparation, draft setup, request validation and activity reporting.
+preparation, draft setup, request validation, activity reporting and
+live placement of complete K/V banks.
 
 runtime-packs/seed/openvino_intel_gpu_plugin.dll
 Derived from the OpenVINO Intel GPU plugin, Intel Corporation and contributors.
 Modified by LazyRig for sparse selection, packed cache staging, dispatch and
-activity reporting. This includes changes to embedded kernel sources.
+activity reporting and synchronized remote cache binding. This includes
+changes to embedded kernel sources.
 
 The affected upstream paths and source identifiers appear in
 licenses/NATIVE-SOURCES.json. Each replacement carries an explicit modification

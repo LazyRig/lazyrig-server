@@ -250,10 +250,15 @@ class Service:
                                                  tuple(sorted(self.scheduler._resource_devices(model))),
                                                  self.scheduler.states.get(mid) == 'loaded', worker)
                                     for mid, (model, worker) in self.scheduler.resident.items())
+                from .live_kv import snapshot
+                live = {mid: snapshot(getattr(worker, 'kv_view', None))
+                        for mid, (model, worker) in self.scheduler.resident.items()
+                        if long_context_dev.live_kv.active(model) and self.scheduler.states.get(mid) == 'loaded'}
                 effective = {mid: copy.deepcopy(model.get('_placement'))
                              for mid, (model, _) in self.scheduler.resident.items()}
             models = [{**{k: copy.deepcopy(v) for k, v in m.items() if k != long_context_dev.PREFS},
                        **model_capabilities(m), **self._context_choices(m),
+                       **({'kv_live': live[m['id']]} if live.get(m['id']) else {}),
                        'presets': model_presets.summary(self.config, m),
                        **({'is_qwen4': True} if is_qwen4_export(m) else {}),
                        **({'is_qwen38': True} if is_qwen38_export(m) else {}),
@@ -412,7 +417,7 @@ class Service:
         dev = long_context_dev
         if dev.PREFS in body:
             raise ValueError("Experimental preferences are managed by the server.")
-        if {dev.SWITCH, dev.SPLIT, dev.LEGACY_SPLIT, dev.experts.FIELD, dev.TARGET, "restore_stock_settings"} & body.keys():
+        if {dev.SWITCH, dev.SPLIT, dev.ADAPTIVE, dev.LEGACY_SPLIT, dev.experts.FIELD, dev.TARGET, "restore_stock_settings"} & body.keys():
             if not body.get("model") or type(body.get(dev.SWITCH)) is not bool:
                 raise ValueError("Select a registered model and a boolean experimental switch.")
         # New clients send a set of values, never a preset ID. Keep the
@@ -422,7 +427,7 @@ class Service:
         if stock_transition and (body.get(dev.SWITCH) is not False or
                 (legacy_stock and body["apply_stock_context"] != "128k") or
                 (not legacy_stock and body["restore_stock_settings"] is not True) or
-                {"path", dev.SPLIT, dev.LEGACY_SPLIT, dev.experts.FIELD, dev.TARGET} & body.keys()):
+                {"path", dev.SPLIT, dev.ADAPTIVE, dev.LEGACY_SPLIT, dev.experts.FIELD, dev.TARGET} & body.keys()):
             raise ValueError("Restore stock settings in Model Settings.")
         original = replacement = None
         if "registration_edit" in body:
@@ -822,7 +827,7 @@ class Service:
                     values.pop(field, None)
 
     def register(self, body, from_download=False):
-        if {long_context_dev.SWITCH, long_context_dev.SPLIT, long_context_dev.LEGACY_SPLIT, long_context_dev.PREFS, long_context_dev.experts.FIELD} & body.keys():
+        if {long_context_dev.SWITCH, long_context_dev.SPLIT, long_context_dev.ADAPTIVE, long_context_dev.LEGACY_SPLIT, long_context_dev.PREFS, long_context_dev.experts.FIELD} & body.keys():
             raise ValueError("Register normally first, then opt in through Model Settings.")
         with self.lock:
             if (self.running or self._preparing) and not from_download:
@@ -1012,7 +1017,7 @@ class Service:
                     job["progress"] = data
                 job["updated"] = time.time()
                 if kind in STREAM_JOB_EVENTS:
-                    self.store.event(job["id"], kind, job_update=job, **data)
+                    self.store.event(job["id"], kind, job_update=job, batch_progress=True, **data)
                 else:
                     self.store.event(job["id"], kind, **data)
                     self.store.save_job(job)
@@ -1032,6 +1037,8 @@ class Service:
                 finally:
                     self._finish_job(job, cancel, reporter)
             thread = threading.Thread(target=target, daemon=True)
+            # The durable receipt must never point into the worker's live state.
+            receipt = public_job(copy.deepcopy(job))
             # Persist the job and retry identity together before inference can start.
             try:
                 self.store.save_job(job, retry_identity=retry_identity)
@@ -1049,7 +1056,7 @@ class Service:
                 job.update(status='failed', phase='Failed to start job', error=str(exc))
                 self._finish_job(job, cancel, reporter)
                 raise
-            return public_job(copy.deepcopy(job))
+            return receipt
 
     def image_parameters(self, model, body):
         generation = {**compatible_defaults(model), **body}
@@ -1317,7 +1324,7 @@ class Service:
                        (incoming.get("role") == "tool" or
                         (incoming.get("role") == "user" and check_content([incoming], llm, internal=True))))
         if not isinstance(prompt, str) or len(prompt.strip()) > character_limit or (not prompt.strip() and not allow_empty):
-            raise ValueError(f"Enter a prompt of 1-{character_limit} characters or attach an image to a vision chat")
+            raise ValueError(f"Enter a prompt of 1-{character_limit} characters or attach visual input to a vision chat")
         body = {**llm.get("generation", {}), **body}
         validate_sampling(body)
         prompt_model = template_model(llm, body)
@@ -1396,6 +1403,9 @@ class Service:
                         job.update(phase='Request deadline exceeded', error_code='request_timeout')
                     self._finish_job(job, cancelled, Reporter(self.config, job))
             thread = threading.Thread(target=target, daemon=True)
+            # Freeze before starting a fast worker. A response can be serialized
+            # later, while inference has new output awaiting its first commit.
+            receipt = public_job(copy.deepcopy(job))
             persisted = False
             try:
                 self.store.save_job(job, retry_identity=retry_identity, new_history_rows=history_rows)
@@ -1423,7 +1433,7 @@ class Service:
                 job.update(status='failed', phase='Failed to start job', error=str(exc))
                 self._finish_job(job, cancelled, Reporter(self.config, job))
                 raise
-            return job
+            return receipt
 
     def cancel(self, jid, reason="client_request"):
         with self.lock:
@@ -1489,7 +1499,7 @@ class Service:
             reporter.event(kind, **data)
             if kind in STREAM_JOB_EVENTS:
                 job['updated'] = time.time()
-                self.store.event(jid, kind, job_update=job, **data)
+                self.store.event(jid, kind, job_update=job, batch_progress=True, **data)
             else:
                 self.store.event(jid, kind, **data)
             if kind in {"loading", "unloading", "loaded", "unloaded"}:
@@ -1602,7 +1612,7 @@ class Service:
                         template_context=job["current_template_context"], template_notes=job["template_notes"])
                     if job.get('compaction'):
                         job['context']['compaction'] = job['compaction']
-                    if prepared.get("images"):
+                    if prepared.get("images") or prepared.get("videos"):
                         job["context"].update(image_count=len(prepared["images"]), visual_tokens_included=item.get("input_tokens") is not None)
                         if "vision_encoding_ms" in item:
                             job["context"]["vision_encoding_ms"] = item["vision_encoding_ms"]

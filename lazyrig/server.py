@@ -42,7 +42,7 @@ DEVTOOLS_DISCOVERY_PATH = "/.well-known/appspecific/com.chrome.devtools.json"
 
 def inference_path(path):
     return (path in {"/api/health", "/api/ready", "/v1/models", "/v1/chat/completions", "/v1/images/generations",
-                     "/v1/images/edits", "/api/image/edits", "/api/context", "/api/chat/jobs", "/api/image/jobs", "/api/artifacts"} or
+                     "/v1/images/edits", "/api/image/edits", "/api/context", "/api/chat/attachments", "/api/chat/jobs", "/api/image/jobs", "/api/artifacts"} or
             path in PROMPT_ROUTES or
             re.fullmatch(r"/api/jobs/[a-f0-9]{32}(?:/(?:result|events|cancel))?", path) is not None or
             re.fullmatch(r"/artifacts/[a-f0-9]{32}\.(?:svg|png)", path) is not None)
@@ -526,7 +526,11 @@ def handler(service):
                 body = parse_multipart(content_type, payload) if multipart else json.loads(payload, parse_constant=invalid_constant)
                 if not isinstance(body, dict):
                     raise ValueError("JSON body must be an object")
-                if path == "/api/mcp/bundles/install":
+                if path == "/api/chat/attachments":
+                    from .attachments import prepare_attachment
+                    model = service.model(body.get("model"), "text-generation")
+                    self.reply(prepare_attachment(body, model))
+                elif path == "/api/mcp/bundles/install":
                     self.reply(service.mcp.install_bundle(body))
                 elif match := re.fullmatch(r"/api/mcp/bundles/([a-f0-9]{32})/discard", path):
                     self.reply(service.mcp.discard_bundle(match[1]))

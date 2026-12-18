@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.43.1
+
+### Added
+- Choose Automatic or Manual placement under [K/V offload (Experimental)](docs/KV-OFFLOAD.md) on supported Windows systems. Automatic starts with the packed cache on the GPU and can move one bank at a time as memory use changes. It is the default when offload is enabled without a saved mode. Manual retains the saved bank count. The opt-in 512K Manual preset selects five RAM banks and the 512K Auto preset lets the worker decide.
+- Add text PDFs, UTF-8 documents and short MP4 clips alongside still images in Chat using the picker or drag and drop. Compatible vision models receive ordered video frames. Audio and OCR are outside this workflow. See [file limits](docs/API.md#local-files-and-ordered-video).
+
+### Fixed
+- Streaming no longer rewrites the whole browser thread and its attachments for routine progress. The server batches stream events before publishing them. Submissions, replay, steering and terminal results retain durable checkpoints. Addresses [issue #2](https://github.com/LazyRig/lazyrig-server/issues/2).
+- After Stop, the next turn includes the visible partial answer and an interruption note. This also works after reloading the chat. Private reasoning and incomplete tool actions stay out.
+- On Windows, replacing an experimental module with an identical file can break a retained hard link. The loader checks the bytes and creates a separate worker view when necessary. Mismatched checksums still fail.
+- Updated the optional GenAI and GPU components for the December 17 nightly. Staged cache growth can reduce temporary GPU memory use. Existing safety checks still apply. The official runtime updates independently.
+
 ## v0.43
 
 - K/V offload (Experimental) and the Qwen4 presets now check model interfaces and runtime capabilities independently of the exporter or weight recipe. The 512K preset does not impose a prompt cap. Model context and runtime memory checks still apply.

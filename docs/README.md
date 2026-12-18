@@ -7,7 +7,7 @@ belong to the v0.42.1 release history. The [offload settings](assets/v0.43/kv-of
 and [Model Activity](assets/v0.43/model-activity.png) screenshots illustrate v0.43.
 They also stay in the repository.
 
-The **Server** and **Source** ZIPs attached to the v0.43 release have text
+The **Server** and optional **Source** ZIPs built from v0.43.1 have text
 editions of those three documents. The dashboard, including its icon, is
 unchanged. The separate **Native Source** kit contains build inputs and
 source changes for the two replacement libraries. GitHub's automatically
@@ -19,10 +19,10 @@ revision and include the illustrations.
 Run `python tools/build_release.py --include-source --output-dir ../dist`
 from a clean checkout. The repository entry point checks the local image
 links and removes only standalone tutorial illustrations and the following
-blank lines in temporary copies. For v0.43 it also replaces the
+blank lines in temporary copies. Only for the historical v0.43 entry, it replaces the
 [online overview](../CHANGELOG.md#v043) with the
 [packaged release notes](../CHANGELOG-v0.43-packaged.md) to reproduce the
-tested download. All earlier changelog entries stay intact. The same
+tested download. The current and earlier entries stay intact. The same
 [standalone builder](../tools/release_archive.py) checks and packages each
 edition. It is also included as `tools/build_release.py` in the named Source
 ZIP so that its text edition can reproduce both archives directly. When

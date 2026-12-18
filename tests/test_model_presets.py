@@ -30,10 +30,10 @@ class Recipes(unittest.TestCase):
 
     def test_restricted_input_and_builtins(self):
         before=self.s.settings_path.read_bytes()
-        for name in ('Custom','128K context (default)','128K max context (default)','512K context K/V Offload','', 'X'*65,'bad\nname'):
+        for name in ('Custom','128K context (default)','128K max context (default)','512K context K/V Offload','512K Manual','512K Auto','', 'X'*65,'bad\nname'):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 self.call(action='save',values=self.v,name=name)
-        for identifier in ('stock','0','user-owned-by-someone-else'):
+        for identifier in ('stock','0','1','user-owned-by-someone-else'):
             for action in ('save','delete'):
                 with self.subTest(identifier=identifier,action=action),self.assertRaises(ValueError):
                     self.call(action=action,id=identifier,revision=1,values=self.v,name='abc')
@@ -44,6 +44,15 @@ class Recipes(unittest.TestCase):
             with self.subTest(fields=list(parts)),self.assertRaises((ValueError,TypeError)):
                 self.call(action='save',name='dev',values={**self.v,**parts})
         self.assertEqual(self.s.settings_path.read_bytes(),before)
+
+    def test_saved_name_preceding_new_recipe_remains_editable(self):
+        with patch.object(presets, 'BUILTINS', {'Custom'}):
+            row, = self.call(action='save', name='512K Auto', values=self.v)
+        updated, = self.call(action='save', id=row['id'], revision=row['revision'],
+                             name=row['name'], values={**self.v, 'name':'Existing user choice'})
+        self.assertEqual(updated['id'], row['id'])
+        self.assertEqual(updated['values']['name'], 'Existing user choice')
+        self.assertEqual(self.call(action='delete', id=updated['id'], revision=updated['revision']), [])
 
     def test_isolated_atomic_and_stale(self):
         before=copy.deepcopy(self.s.config)
@@ -67,7 +76,7 @@ class Recipes(unittest.TestCase):
             self.assertFalse(self.s.running or self.s.scheduler.resident)
 
     def test_move_keeps_expert_and_runtime_guard(self):
-        body={'model':self.mid,kv.SWITCH:True,kv.SPLIT:4,kv.experts.FIELD:34,'context_limit':524288}
+        body={'model':self.mid,kv.SWITCH:True,kv.ADAPTIVE:False,kv.SPLIT:4,kv.experts.FIELD:34,'context_limit':524288}
         self.s.settings(body)
         self.s.settings({'model':self.mid,kv.SWITCH:True,kv.TARGET:'GPU.2','expected_experimental_device':'GPU.1'})
         m=self.s.model(self.mid)

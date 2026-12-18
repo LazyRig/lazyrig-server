@@ -43,7 +43,9 @@ def reject_load(conn, mode, model, job_name, activity_words=None):
         'scheduler_config': SimpleNamespace(enable_prefix_caching=True, num_linear_attention_blocks=18,
                                             max_num_seqs=1),
     }
-    selected = {**model, lc.SWITCH: True, lc.SPLIT: 3, 'context_limit': 524288,
+    # Replay the original fixed three-bank load. Omitting the mode requests Auto,
+    # whose separate live control buffer this Manual fixture must never bind.
+    selected = {**model, lc.SWITCH: True, lc.ADAPTIVE: False, lc.SPLIT: 3, 'context_limit': 524288,
                 'mtp': {'enabled': False}, 'pipeline': 'vlm',
                 lc.PREFS: {'layout_identity': ['trusted_indexed', '0' * 64]}}
     with patch.dict(sys.modules, {'openvino': SimpleNamespace(), 'openvino_genai': stub}), \

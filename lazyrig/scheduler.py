@@ -41,8 +41,10 @@ def load_config(model):
     else:
         if model.get("experimental_long_context"):
             # This is also the cache key used for preferred placements and leases.
-            result.update(experimental_long_context=True, kv_ram_offload_banks=model["kv_ram_offload_banks"],
-                          context_limit=model["context_limit"])
+            result["kv_adaptive"] = model.get("kv_adaptive", True)
+            # In Automatic the saved slider is only a Manual preference.
+            result.update(experimental_long_context=True, context_limit=model["context_limit"])
+            result["kv_ram_offload_banks"] = 0 if result["kv_adaptive"] else model["kv_ram_offload_banks"]
         result.update(scheduler_config=model.get('scheduler_config', {}),
                       mtp_enabled=model.get('mtp', {}).get('enabled', False))
         if mtp_enabled(model):
@@ -95,7 +97,7 @@ class Scheduler:
         return {placement.canonical_device(device, self.config['devices'])
                 for device in placement.devices(model) | mtp_devices(model)}
 
-    def _reservations(self, model):
+    def _reservations(self, model, *, plan_budgets=None):
         result = {}
         for device, amount in placement.reservations(model).items():
             key = placement.canonical_device(device, self.config['devices'])
@@ -115,7 +117,11 @@ class Scheduler:
                     error_code="invalid_experimental_placement")
             # Reserve this GPU exclusively. The user reservation is still
             # enforced even when it exceeds the adapter's saved budget.
-            budget = float(self._device_config(target)['budget_gib'])
+            # During a live budget edit the exclusivity lease follows the
+            # candidate budget, not the former lease. A larger explicit
+            # model reservation still requires the normal eviction/admission.
+            budget = (plan_budgets[target] if plan_budgets is not None and model.get("kv_adaptive", True)
+                      else float(self._device_config(target)['budget_gib']))
             result[target] = max(result[target], budget)
         for device in mtp_devices(model):
             key = placement.canonical_device(device, self.config['devices'])
@@ -304,6 +310,10 @@ class Scheduler:
                 if old.get('_cpu_inference_threads') != desired.get('_cpu_inference_threads'):
                     self.unload(mid, emit, reason='CPU device inference threads changed')
                     continue
+                if desired.get("experimental_long_context") and desired.get("kv_adaptive", True):
+                    from .live_kv import limit_gib, update_budget
+                    update_budget(getattr(worker, "kv_view", None),
+                                  limit_gib(desired, new_budgets[desired["device"]]))
                 with self.condition:
                     self.resident[mid] = (desired, worker)
         for device in self._configured_devices(candidate):
@@ -311,11 +321,11 @@ class Scheduler:
             occupants = sorted(((mid, m) for mid, (m, _) in self.resident.items()
                                 if key in self._resource_devices(m)),
                                key=lambda item: self.last_used.get(item[0], 0))
-            used = sum(self._reservations(m).get(key, 0) for _, m in occupants)
+            used = sum(self._reservations(m, plan_budgets=new_budgets).get(key, 0) for _, m in occupants)
             while occupants and (used > float(device['budget_gib']) or (device['policy'] == 'exclusive' and len(occupants) > 1)):
                 mid, model = occupants.pop(0)
                 self.unload(mid, emit, reason='device budget or residency policy changed')
-                used -= self._reservations(model).get(key, 0)
+                used -= self._reservations(model, plan_budgets=new_budgets).get(key, 0)
         self.config = candidate
 
     def _admit(self, model, emit):
@@ -480,7 +490,11 @@ class Scheduler:
                 # ProcessWorker confirms native-process cleanup before raising.
                 # WorkerCleanupError retains the worker and forbids fallback.
                 with observe_load_memory(lambda data: emit('load_memory', model=mid, device=target, **data)):
-                    worker = self.factory(self.config['mode'], resolved, timeout, cancelled)
+                    worker_model = resolved
+                    if resolved.get("experimental_long_context") and resolved.get("kv_adaptive", True):
+                        from .live_kv import launch_model
+                        worker_model = launch_model(resolved, self._device_config(target))
+                    worker = self.factory(self.config['mode'], worker_model, timeout, cancelled)
             except WorkerCleanupError as exc:
                 with self.condition:
                     self.resident[mid] = (copy.deepcopy(resolved), exc.worker)

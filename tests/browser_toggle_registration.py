@@ -40,7 +40,7 @@ def expect_payload(m,body,banks):
     expected={k:m[k] for k in ('name','context_limit','memory_gib','idle_timeout_seconds',
                        'generation','plugin_config','scheduler_config','template_context')}
     expected.update(enabled=m.get('enabled',True),model=m['id'],experimental_long_context=True,
-                    experimental_device=m['device'],kv_ram_offload_banks=banks,
+                    experimental_device=m['device'],kv_ram_offload_banks=banks,kv_adaptive=True,
                     experimental_expert_percent=m['placement'].get('expert_offload_percent',0),
                     mtp={**m['mtp'],'device':m['mtp'].get('device','')})
     kept(expected,body)
@@ -71,7 +71,7 @@ def test_switch(cfg,browser,mid):
         menu.focus()
         page.keyboard.press('Alt+ArrowDown')
         expect(form.locator('select:open')).to_be_visible()
-        expect(menu.locator('option')).to_have_text(['128K context (default)','512K context K/V Offload'])
+        expect(menu.locator('option')).to_have_text(['128K context (default)','512K Manual', '512K Auto'])
         expect(menu.locator('option:checked')).to_have_count(0)
         page.keyboard.press('Escape')
         expect(menu).to_be_focused()
@@ -100,6 +100,11 @@ def test_switch(cfg,browser,mid):
         form.locator('[name=context_limit]').fill('100000')
         form.locator('[name=idle_timeout_seconds]').fill('355')
         form.locator('[name=name]').fill('Unsaved name')
+        auto=form.get_by_role('switch',name='Automatic K/V placement',exact=True)
+        expect(auto).to_be_checked()
+        auto.uncheck()
+        expect(auto).not_to_be_checked()
+        expect(form.locator('#kv-ram-offload')).to_be_enabled()
         form.locator('#kv-ram-offload').focus()
         page.keyboard.press('ArrowRight')
         page.locator('#model-tab-generation').click()
@@ -120,6 +125,8 @@ def test_switch(cfg,browser,mid):
         expect(form.locator('[data-device-caption]')).to_contain_text('Expert offload')
         toggle.click()
         kept(dirty,values(form))
+        expect(auto).not_to_be_checked()
+        expect(form.locator('#kv-ram-offload')).to_be_enabled()
         expect(form.locator('#d11-expert-percent')).to_have_value('31')
         expect(page.get_by_role('alertdialog')).to_have_count(0)
         menu.select_option('0')
@@ -214,7 +221,7 @@ def test_export(cfg,browser,mid,root):
         assert svc.model(mid)[kv.PREFS]['owner']==[mid,str(root/'alternate')]
         form=open_form(page,mid,'general')
         expect(menu).to_be_enabled()
-        expect(menu.locator('option')).to_have_count(2)
+        expect(menu.locator('option')).to_have_count(3)
         select_folder(page,form,root/'qwen4')
         toggle.click()
         expect(toggle).not_to_be_checked()

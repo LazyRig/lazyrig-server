@@ -52,6 +52,7 @@ def run():
             expect(menu).to_have_value('0')
             save(page)
             payload=copy.deepcopy(saves[-1])
+            assert payload[kv.SPLIT]==5 and payload[kv.ADAPTIVE] is False
             def runtime():
                 item=svc.model(mid)
                 plan,=placement.prepare(item,svc.config)
@@ -81,11 +82,15 @@ def run():
             form.locator('#kv-ram-offload').focus()
             page.keyboard.press('Home')
             for _ in range(4):page.keyboard.press('ArrowRight')
+            expect(form.locator('#kv-ram-offload')).to_have_value('4')
             page.locator('#model-tab-generation').click()
             form.locator('[name=gen_max_tokens]').fill('131072')
             page.locator('#model-tab-advanced').click()
             form.locator('[name=scheduler_config]').fill(json.dumps(payload['scheduler_config']))
             page.locator('#model-tab-general').click()
+            expect(menu).to_have_value('')
+            form.locator('#kv-ram-offload').press('ArrowRight')
+            expect(form.locator('#kv-ram-offload')).to_have_value('5')
             expect(menu).to_have_value(twin['id'])
             equal(builtin,inspect_tabs(page,form))
             save(page)

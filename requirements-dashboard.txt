@@ -1,3 +1,7 @@
 # Lightweight features checked by the normal launcher when upgrading an existing install.
 -r requirements-mcp.txt
 psutil>=5.9.8,<9
+
+# Local chat input readers, loaded in a bounded helper process only.
+pypdf==7.4.1
+av==19.1.0

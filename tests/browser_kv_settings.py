@@ -79,6 +79,10 @@ def run(width):
         expect(toggle).not_to_be_checked()
         expect(toggle).to_have_accessible_name('K/V offload (Experimental)')
         toggle.check()
+        expect(page.get_by_role('switch', name='Automatic K/V placement')).to_be_checked()
+        expect(page.locator('#kv-ram-offload')).to_be_hidden()
+        page.get_by_role('switch', name='Automatic K/V placement').uncheck()
+        expect(page.locator('#kv-ram-offload')).to_be_visible()
         expect(page.locator('#d11-compatibility')).to_contain_text('Unverified')
         form = page.locator('#model-form')
         menu = form.locator('#d10-preset')
@@ -88,13 +92,13 @@ def run(width):
         draft_tokens = form.locator('[name=mtp_num_assistant_tokens]')
         prefix = form.locator('[name=runtime_enable_prefix_caching]')
 
-        labels = ['128K context (default)', '512K context K/V Offload']
+        labels = ['128K context (default)', '512K Manual', '512K Auto']
         expect(form.locator('#d10-preset-note')).to_have_count(0)
         expect(form.locator('#d11-compatibility')).to_be_visible()
 
         def check_menu(expected=''):
             expect(menu.locator('option')).to_have_text(labels)
-            expect(menu.locator('option:not([value=""])')).to_have_count(2)
+            expect(menu.locator('option:not([value=""])')).to_have_count(3)
             expect(menu).to_have_value(expected)
 
         def tab(name):
@@ -112,6 +116,7 @@ def run(width):
             assert saved['context_limit'] == limit and saved['memory_gib'] == 22.5
             assert saved['generation'] == {'max_tokens': 131072, 'temperature': .7}
             assert saved['template_context']['enable_thinking'] is False
+            assert saved[kv.ADAPTIVE] is False
             effective = kv.handshake(saved)
             assert (effective['kv_precision'], effective['batch'], effective['kv_ram_offload_banks'],
                     effective['prefix_caching'], effective['mtp_draft_tokens']) == ('u4', 256, banks, reuse, draft)
@@ -119,7 +124,7 @@ def run(width):
         menu.select_option('0')
         expect(prefix).to_have_value('true')
         expect(mtp).to_have_value('false')
-        check_profile(524288, 4, True, 0)
+        check_profile(524288, 5, True, 0)
         expect(edit()).to_be_checked()
         check_menu('0')
         # Editing any owned field makes the form custom. Reversing it recognizes
@@ -141,6 +146,8 @@ def run(width):
         # Set the earlier MTP combination through the regular editable controls.
         context.fill('393216')
         slider.press('ArrowLeft')
+        expect(slider).to_have_value('4')
+        slider.press('ArrowLeft')
         tab('runtime')
         prefix.select_option('false')
         tab('generation')
@@ -161,6 +168,8 @@ def run(width):
         menu.select_option('0')
         expect(prefix).to_have_value('true')
         expect(mtp).to_have_value('false')
+        slider.press('ArrowLeft')
+        expect(slider).to_have_value('4')
         slider.press('ArrowLeft')
         expect(slider).to_have_value('3')
         expect(page.locator('#d10-preset')).to_have_value('')
@@ -191,7 +200,7 @@ def run(width):
         expect(toggle).to_be_checked()
         check_menu('0')
         assert (data / 'settings.json').read_bytes() == before
-        check_profile(524288, 4, True, 0)
+        check_profile(524288, 5, True, 0)
         page.reload()
         expect(page.locator('#connection')).to_have_text('Server online')
         expect(edit()).to_be_checked()

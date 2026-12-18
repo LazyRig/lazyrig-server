@@ -1,8 +1,11 @@
 # Experimental runtime pack contract for maintainers
 
-The app includes one hash-pinned seed for the Dec 11 runtime. See [native distribution notes](DISTRIBUTION.md). Ordinary users select only the official runtime. This optional maintenance workflow can supply a separately approved overlay when installing its matching release online. A missing overlay never holds back a stock installation. No publisher account, production key or network feed is preconfigured. The package utility neither compiles nor signs a runtime. Sign only an independently qualified release in your own CI environment.
+This release uses the December 17 Windows components. A new module
+requires new source records, checksums and independent testing.
 
-For this release, obtain `LazyRig_Native_Source_v0.43.zip` from the same
+The app includes one hash-pinned seed for the Dec 17 runtime. See [native distribution notes](DISTRIBUTION.md). Ordinary users select only the official runtime. This optional maintenance workflow can supply a separately approved overlay when installing its matching release online. A missing overlay never holds back a stock installation. No publisher account, production key or network feed is preconfigured. The package utility neither compiles nor signs a runtime. Sign only an independently qualified release in your own CI environment.
+
+For this release, obtain `LazyRig_Native_Source_v0.43.1.zip` from the same
 trusted release channel. Verify its hash against [Distribution and source
 notes](DISTRIBUTION.md) and follow the kit README to reconstruct the pinned
 source. A seed is valid only for its recorded binary files.
@@ -10,7 +13,7 @@ source. A seed is valid only for its recorded binary files.
 ## Build and verify a candidate
 
 1. Freeze the exact three official wheels and source revisions. Reapply the GenAI and GPU changes against those sources in CI. Rebuild the replacements if required. An unchanged patch can be replayed without a manual code edit. An incompatible internal interface needs review. A user trial on another installed base is deliberately labeled Unverified. Never use such a trial as proof of a qualified release.
-2. Use runtime-packs/seed/manifest.json as the v1 contract example. Record release channel, per-base revision, Windows x64 CPython 3.13, upstream and private build identifiers, exact wheel names, original official HTTPS locations, sizes, tags, builds and hashes, and file-by-file hashes for unchanged components and both original and replacement DLLs. Update the native source digests. Preserve the application ABI, verified model inventory, feature restrictions and physical layouts. Do not reuse a revision for different content.
+2. Use runtime-packs/seed/manifest.json as the v1 contract example. Record release channel, per-base revision, Windows x64 CPython 3.13, upstream and custom build identifiers, exact wheel names, original official HTTPS locations, sizes, tags, builds and hashes, and file-by-file hashes for unchanged components and both original and replacement DLLs. Update the native source digests. Preserve the application ABI, verified model inventory, feature restrictions and physical layouts. Do not reuse a revision for different content.
 3. A new platform, different graph or changed capability schema requires a separate application review. Current v1 eligibility requires an Intel GPU with remote USM. Verify the proposed profile on the actual supported GPU and driver families. Record the environment and exclusions in the qualification receipt.
 4. Check the actual stock and private module paths, hard-link identities and runtime builds. Compare exact IDs and logits where available on both stock and the patch for supported layouts. Exercise manual loading and unloading, activity, GPU placement, dense U4, supported indexed Qwen4 cache precisions, separate vision and MTP, image bypass, cancellation, prompt provenance, changed-tail replay at depth, unsupported combinations, process restart, offline recovery and Revert. A smoke test cannot replace these release gates.
 5. Prepare a separate reviewed receipt with reviewed set to true, application_abi equal to the contract ABI and contract_sha256 equal to the hash of the precise input contract file. Include genuine qualification evidence. The pack binds the receipt by digest. The maintainer retains the evidence. Keep user data and logs out of the feed.

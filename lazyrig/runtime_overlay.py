@@ -15,7 +15,7 @@ REPORTS = pr.STORE / 'trials'
 _LOCK = threading.Lock()
 _STATUS = None
 _READY = None
-REFERENCE = 'K/V offload (Experimental) · verified on the Dec 11 nightly'
+REFERENCE = 'K/V offload (Experimental) · Dec 17 nightly'
 RETRY = ' Use Load to retry, turn off experimental mode for stock, or use Revert.'
 
 
@@ -23,10 +23,16 @@ def _stock_versions(stock):
     return {'openvino':stock['ov'], 'openvino-genai':stock['genai'], 'openvino-tokenizers':stock['tokenizers']}
 
 
+def _qualified(snapshot):
+    # Exact file identity remains mandatory for a known base. A new pairing
+    # does not inherit the preceding runtime qualification.
+    return bool(snapshot[2]) and not snapshot[3].get("preview", False)
+
+
 def _details(snapshot):
-    key, pack, qualified, row, info = snapshot
+    key, pack, exact, row, info = snapshot
     native = row['bundle']['profiles'][pr.PROFILE]['native']
-    return dict(id=key, patch=pack, qualified=qualified, installed=info,
+    return dict(id=key, patch=pack, qualified=_qualified(snapshot), exact_base=exact, installed=info,
                 custom_builds=row['custom_versions'], replacements={n:native[n] for n in pr.REPLACE})
 
 
@@ -55,10 +61,13 @@ def _initial():
         if previous.get('status') == 'Incompatible':
             return _public(previous)
         if snap[2]:
-            # Verified describes the distribution, independently of machine smoke.
+            # Verify the exact dependencies even for an unqualified preview.
             site = pr.check_base(snap[3])
             for src, _, expected in pr.official_files(snap[3]):
                 check(pr.digest(pr.checked_member(site,src)) == expected, 'Changed stock dependency ' + src)
+            if not _qualified(snap):
+                return _public(dict(_details(snap), status='Unverified', passed=False,
+                                    message='The installed files match the reference base. Local compatibility is checked at load time.'))
             return _public(dict(_details(snap), status='Verified', passed=False,
                                 message='Exact qualified files. This device will be checked on Load.'))
         pending = 'This installed build has not been verified for K/V offload.'
@@ -192,8 +201,8 @@ def ensure(checkpoint=lambda:None, *, retry=False):
             message = f"K/V offload (Experimental) on installed GenAI {snap[4]['openvino-genai']['version']}. " + _short(exc)
             _publish(dict(detail, status='Incompatible', passed=False, message=message))
             raise ValueError(message + RETRY) from exc
-        label = 'Verified' if snap[2] else 'Unverified'
-        note = ('Exact release and startup checks passed.' if snap[2] else
+        label = 'Verified' if _qualified(snap) else 'Unverified'
+        note = ('Exact release and startup checks passed.' if _qualified(snap) else
                 'Local startup and CPU smoke passed. This combination remains unverified.')
         _publish(dict(detail, status=label, passed=True, message=note))
         versions = _stock_versions(stock)
@@ -212,7 +221,7 @@ def bind_worker(receipt):
     snap = stock_inventory.select(pr.parse_id(receipt.get('id')))
     proof = _report(snap[0])
     check(proof.get('passed') is True and proof.get('patch') == receipt.get('pack') == snap[1]
-          and proof.get('status') == receipt.get('status') == ('Verified' if snap[2] else 'Unverified')
+          and proof.get('status') == receipt.get('status') == ('Verified' if _qualified(snap) else 'Unverified')
           and _stock_versions(proof['observed']['stock']) == receipt['base_versions'],
           'Stale or incomplete experimental preflight. Retry Load.')
     for target in receipt.get('expert_targets', {}):

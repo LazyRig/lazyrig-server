@@ -16,7 +16,7 @@ from .adaptive_kv_layout import inspect as inspect_kv_layout, check_generic_ngra
 from functools import lru_cache
 
 ROOT = Path(__file__).resolve().parents[1]
-from . import pair_runtime as pair
+from . import pair_runtime as pair, live_kv
 from . import d11_experts as experts, placement as device_placement
 
 
@@ -34,9 +34,11 @@ PROFILE = "512k"
 DEFAULT_PROFILE_CONTEXT = 524288
 INDEXED_RESERVATION_GIB = 22.5
 COMPILATION_THREADS = "COMPILATION_NUM_THREADS"
-CONTEXT_PRESETS = (
-    # Only an explicit preset selection changes bank count. Reuse needs 18 rows at 512K.
-    {"label": "512K context K/V Offload", "context": 524288, "mtp": False, "reuse": True, "draft": 1, "banks": 4, "batch": 256, "max_tokens": 131072},
+# The 512K recipes differ only in placement. Auto leaves the inactive manual preference alone.
+CONTEXT_PRESETS = tuple(
+    {"label": label, "adaptive": automatic, "context": 524288, "mtp": False, "reuse": True,
+     "draft": 1, "banks": 4 if automatic else 5, "batch": 256, "max_tokens": 131072}
+    for label, automatic in (("512K Manual", False), ("512K Auto", True))
 )
 DEFAULT_PACKED_BANKS = 3
 
@@ -126,6 +128,7 @@ TUNING = {"generation", "context_limit", "template_context", "idle_timeout_secon
 SWITCH = "experimental_long_context"
 TARGET = "experimental_device"
 SPLIT = "kv_ram_offload_banks"
+ADAPTIVE = live_kv.FIELD
 LEGACY_SPLIT = "kv_ram_offload_percent"
 PREFS = "_r4b_preferences"
 GPU_TUNING = {"PERFORMANCE_HINT", "INFERENCE_PRECISION_HINT", "NUM_STREAMS",
@@ -346,7 +349,8 @@ def _gpu_choices(model, config):
             expert = bool(experts.eligible(model, row, config))
         except ValueError as exc:
             reason = str(exc)
-        choices.append({"id": gpu["id"], "reason": reason, "expert": expert})
+        choices.append({"id": gpu["id"], "reason": reason, "expert": expert,
+                        "shared_memory": gpu.get("device_type") == "integrated"})
     return choices
 
 
@@ -492,11 +496,16 @@ def _cache_bytes(context, precision, banks, family=TILED_INDEXED, hint=None):
 def _guard_generic_cache(plan, *, shared_ram=False, read_ram=None, read_commit=None, additional_host_bytes=0):
     """Check explicit K/V bytes, not a guessed whole-model memory floor."""
     requested = plan["kv_host_bytes_estimate"]
+    if plan.get(ADAPTIVE) and not shared_ram:
+        # Actual growth, transient overlap and transfers are guarded natively.
+        # Python checks just the minimum window, not the logical ceiling.
+        pages = plan["num_kv_blocks"]
+        requested = ((requested + pages - 1) // pages) * min(64, pages)
     if shared_ram:
         # Integrated GPUs still allocate both physical K/V regions from system
         # RAM. Unknown device types are treated the same way, conservatively.
         requested += plan["kv_device_bytes_estimate"]
-    if not requested:
+    if not requested and not additional_host_bytes:
         return
     from .memory import host_memory_snapshot, _windows_memory_status
     if read_ram is None:
@@ -615,7 +624,7 @@ def validate_registration(model, *, allow_blocked=False):
     if LEGACY_SPLIT in model:
         raise ValueError("This registration uses an old percent preset. Disable experimental mode in the previous installation before migrating, or register the model in a fresh folder.")
     if not active(model):
-        if SPLIT in model:
+        if SPLIT in model or ADAPTIVE in model:
             raise ValueError("Enable experimental mode to select packed K/V banks.")
         return
     pref = model.get(PREFS, {})
@@ -641,6 +650,8 @@ def validate_registration(model, *, allow_blocked=False):
         raise ValueError("Invalid experimental registration. Restore stock settings.")
     try:
         _split(banks,hint.bank_count)
+        if type(model.get(ADAPTIVE, True)) is not bool:
+            raise ValueError("Invalid K/V placement mode.")
         _validate_tuning(model, hint.max_context, banks, family, hint)
     except ValueError:
         if not allow_blocked:
@@ -721,9 +732,11 @@ def profile_ui(model, config):
             "vision_input": dense_vision(path, hint),
             "device": device["id"], "shares_system_memory": device.get("device_type") == "integrated",
             "banks": bank_value, "bank_total": hint.bank_count, "context_limit": hint.max_context,
+            "adaptive": live_kv.active(model) if on else pref.get("adaptive", True),
             "budget": device.get("budget_gib", 0), "context_presets": [
                 item for item in CONTEXT_PRESETS if not dense and hint.max_context >= item["context"]
-                and hint.bank_count >= item["banks"] and (not item["reuse"] or hint.recurrent_count)],
+                and (item["adaptive"] or hint.bank_count >= item["banks"])
+                and (not item["reuse"] or hint.recurrent_count)],
             "max_expanded_prompt": hint.max_context,
             "runtime_locks": {**VALUE_LOCKS, **(DENSE_LAYOUT_LOCKS if dense else {})},
             "runtime_defaults": defaults, "mtp_draft_max": MAX_DRAFT_TOKENS,
@@ -748,8 +761,9 @@ def save_dev_settings(model, body, config, *, preview=False):
         pref.setdefault("experimental_device", model.get("device"))
         model.pop(SWITCH)
         model.pop(SPLIT)
+        pref["adaptive"] = model.pop(ADAPTIVE, True)
     else:
-        if set(body) - {"model", SWITCH, SPLIT, TARGET, experts.FIELD, "name", "enabled", *TUNING}:
+        if set(body) - {"model", SWITCH, SPLIT, ADAPTIVE, TARGET, experts.FIELD, "name", "enabled", *TUNING}:
             raise ValueError("Change expert offload with the percentage field. Arbitrary placement and plugin overrides are unavailable.")
         if TARGET in body and not _gpu_target(body[TARGET]):
             raise ValueError("Choose a physical GPU for K/V offload.")
@@ -773,6 +787,8 @@ def save_dev_settings(model, body, config, *, preview=False):
         for key in TUNING & body.keys():
             restored[key] = copy.deepcopy(body[key])
         _validate_tuning(restored, hint.max_context, banks, family, hint)
+        adaptive = body.get(ADAPTIVE, model.get(ADAPTIVE, pref.get("adaptive", True)))
+        live_kv.validate({**restored, SWITCH: True, ADAPTIVE: adaptive}, device)
         plugin, scheduler = _runtime_tuning(restored, family)
         # Store explicit edits, including intentionally blank/default choices.
         # The handshake and runtime still resolve and validate allocator defaults.
@@ -798,6 +814,8 @@ def save_dev_settings(model, body, config, *, preview=False):
         pref["experimental"] = {k: copy.deepcopy(restored[k]) for k in TUNING}
         model[SWITCH] = True
         model[SPLIT] = banks
+        model[ADAPTIVE] = adaptive
+        pref["adaptive"] = adaptive
         for key in ("enabled", "name"):
             if key in body:
                 model[key] = body[key]
@@ -825,16 +843,20 @@ def handshake(model):
     pages = (configured + PAGE_TOKENS - 1) // PAGE_TOKENS + RESERVE_PAGES
     plugin, scheduler = _runtime_tuning(model, family)
     precision = plugin["KV_CACHE_PRECISION"]
-    native_placement = f"{hint.family}:{hint.bank_count}:{hint.kv_heads}:{hint.head_dim}:{precision}:{model[SPLIT]}"
-    estimated_pages, pair_bytes, _, estimated_host = _cache_bytes(configured, precision, model[SPLIT], family, hint)
+    auto = live_kv.active(model)
+    if auto:
+        live_kv.validate(model)
+    start = 0 if auto else model[SPLIT]
+    native_placement = f"{hint.family}:{hint.bank_count}:{hint.kv_heads}:{hint.head_dim}:{precision}:{start}"
+    estimated_pages, pair_bytes, _, estimated_host = _cache_bytes(configured, precision, start, family, hint)
     result = {"profile": PROFILE, "candidate": placement["candidate"], "kv_family": family,
             "pair_sha256": pair.active_id(), "contract": pair.ABI,
-            "kv_ram_offload_banks": model[SPLIT], "kv_packed_bank_total": hint.bank_count, "target_device": model["device"],
+            "kv_ram_offload_banks": start, "kv_packed_bank_total": hint.bank_count, "target_device": model["device"],
             "kv_precision": precision, "kv_native_placement": native_placement,
             "kv_host_bytes_estimate": estimated_host,
             "index_summary_bytes_per_page": hint.index_summary_bytes_per_page,
             "recurrent_bytes_per_row": hint.recurrent_bytes_per_row,
-            "kv_device_bytes_estimate": estimated_pages * pair_bytes * (hint.bank_count - model[SPLIT]),
+            "kv_device_bytes_estimate": estimated_pages * pair_bytes * (hint.bank_count - start),
             "mtp_draft_tokens": draft,
             "prefix_caching": scheduler["enable_prefix_caching"],
             "checkpoint_multiplier": scheduler["cache_interval_multiplier"],
@@ -844,6 +866,12 @@ def handshake(model):
             "batch": scheduler["max_num_batched_tokens"],
             "genai_sha256": native["openvino_genai.dll"],
             "gpu_sha256": native["openvino_intel_gpu_plugin.dll"]}
+    if auto:
+        result[ADAPTIVE] = True
+        result["kv_host_max_bytes"] = estimated_host + estimated_pages * pair_bytes * hint.bank_count
+        if live_kv.BUDGET in model:
+            result["kv_native_placement"] = live_kv.native_wire(model, native_placement)
+            result["kv_budget_bytes"] = model[live_kv.BUDGET]
     if experts.enabled(model) and "_d11_preflight" in model:
         result.update(experts.contract(model, result, hint, bundle))
     return result
@@ -891,6 +919,8 @@ def worker_bootstrap(model):
                  and "_d11_expert_plan" not in model)
     if not valid or model.get("_manual_affinity") or model.get("_image_operation"):
         raise ValueError("The scheduled GPU differs from the verified single-device K/V placement. No fallback was attempted.")
+    if live_kv.active(model):
+        live_kv.native_wire(model, "")
     if identity["kv_family"] == TILED_INDEXED:
         _guard_tiled_host(model.get("plugin_config", {}).get("CACHE_DIR"))
     if identity.get("contract") != pair.ABI or identity["pair_sha256"] != pair.active_id():
@@ -968,6 +998,9 @@ def pipeline_setup(profile, genai, ov, model):
     from .device_info import _device_type, _remote_kv_candidate
     if core.get_versions(target)["GPU"].build_number != release["custom_versions"]["gpu"]:
         raise RuntimeError("The loaded Intel GPU plugin differs from the bundled build.")
+    if live_kv.active(model):
+        if not expected.get("kv_budget_bytes") or _device_type(core, target, "") != "discrete":
+            raise ValueError("Adaptive K/V requires a dedicated GPU and its planning budget. Use manual placement on shared memory.")
     if not _remote_kv_candidate(core,target):
         raise ValueError("The selected GPU does not advertise OpenVINO remote USM K/V support.")
     if _loaded_path("openvino_intel_gpu_plugin.dll") != native / "openvino_intel_gpu_plugin.dll":
@@ -978,7 +1011,9 @@ def pipeline_setup(profile, genai, ov, model):
             raise RuntimeError("The selected GPU plugin lacks the tuned indexed capabilities.")
         # Check current resources at load, not a validation-only limit at save.
         # Indexed N-gram prefill may hold one FP32 vector of width 2048 per token.
-        workspace = expected["context_limit"] * 2048 * 4
+        # Automatic sizes the embedding check to the actual incoming
+        # prompt separately. No full selected-capacity reservation on load.
+        workspace = (expected["batch"] if expected.get(ADAPTIVE) else expected["context_limit"]) * 2048 * 4
         _guard_generic_cache(expected, shared_ram=_device_type(core, target, "") != "discrete", additional_host_bytes=workspace)
     else:
         _guard_generic_cache(expected, shared_ram=_device_type(core,target,"") != "discrete")
@@ -1002,6 +1037,10 @@ def pipeline_setup(profile, genai, ov, model):
         language.update(experts.language_options(model, core))
         if gpu.get("CACHE_DIR"):
             gpu["CACHE_DIR"] = str(Path(gpu["CACHE_DIR"]) / ("expert-" + expected["expert_plan_sha256"]))
+    if live_kv.active(model):
+        # Explicit widths >1 are rejected by validate(). For a user-selected
+        # AUTO, the safe execution width is one, as checked by the GPU hook.
+        gpu.pop("NUM_STREAMS", None)
     language.update(gpu)
     if not indexed:
         language.setdefault("INFERENCE_PRECISION_HINT", "f16")
@@ -1059,6 +1098,22 @@ def verify_loaded_components(profile, key_id=None):
 def cache_admission_failure(error, model, properties):
     """Diagnose a native refusal without retrying, resizing or changing settings."""
     detail = str(error)
+    if live_kv.active(model) and isinstance(properties, dict):
+        language = properties.get("MODEL_PROPERTIES", {}).get("language_model", {})
+        if str(language.get(PRIVATE_KV_PLACEMENT, "")).startswith("live1:"):
+            start = next((detail.find(marker) for marker in (
+                "Automatic K/V stopped", "Automatic K/V resize failed", "Automatic K/V could not stabilize",
+                "Cache rollback could not", "Cache binding is uncertain", "K/V was rebound",
+                "K/V rollback could not", "K/V move failed", "K/V binding rollback",
+                "Adaptive K/V could not stabilize", "Adaptive K/V host memory",
+                "Adaptive K/V adapter memory", "Adaptive K/V requires a working WDDM",
+                "Adaptive K/V cannot identify", "Adaptive K/V cannot query",
+                "Adaptive K/V requires the matching GPU") if marker in detail), -1)
+            if start >= 0:
+                reason = detail[start:].splitlines()[0][:480]
+                return {"error_code": "adaptive_kv_stopped",
+                        "cache_settings": {"context_limit": model["context_limit"], ADAPTIVE: True},
+                        "error": reason + " Manual placement is available. No automatic retry or model switch."}
     if not active(model) or not isinstance(properties, dict) or not (
             ("cache_orchestrator.hpp" in detail and "total_requested_bytes <= total_available_memory" in detail)
             or "Requested cache blocks require more memory than available on the system." in detail):
@@ -1122,7 +1177,7 @@ def check_submission(model, cap, messages=None):
     if messages:
         for row in messages:
             parts = row.get("content")
-            if isinstance(parts, list) and any(isinstance(p, dict) and p.get("type") in {"image", "image_url", "input_image"} for p in parts):
+            if isinstance(parts, list) and any(isinstance(p, dict) and p.get("type") in {"image", "image_url", "input_image", "video_frames"} for p in parts):
                 if not supports_images(model):
                     raise ValueError(NO_VISION)
                 break
@@ -1155,23 +1210,34 @@ def check_request(model, request, pipeline):
         raise ValueError("The stock and experimental tokenizers did not produce identical input tokens.")
     if tokens + cap > model["context_limit"]:
         raise ValueError(f"Prompt and output budget exceed {model['context_limit']} tokens.")
-    check_media_room(model, prepared, cap)
+    reserve = check_media_room(model, prepared, cap)
+    if live_kv.active(model) and _uses_index_transport(model):
+        # N-gram output is materialized for the whole current input before
+        # token scheduling. Do not charge a short chat for the whole ceiling.
+        plan = {"kv_host_bytes_estimate": 0}
+        _guard_generic_cache(plan, additional_host_bytes=(int(tokens) + reserve) * 2048 * 4)
 
 
 def check_media_room(model, prepared, cap):
     """Never call a template count the actual number of visual tokens."""
+    if prepared.get("videos"):
+        from .video import check_context
+        reserve = check_context(model, prepared, cap)
+    else:
+        reserve = 0
     if not active(model):
-        return 0
+        return reserve
     count = prepared["context"]["input_tokens"]
     if prepared.get("images") and not supports_images(model):
         raise ValueError(NO_VISION)
     # Repeat the conservative expansion check in the child before generate().
-    reserve = image_reserve(model, prepared["images"]) if prepared.get("images") else 0
+    if prepared.get("images") and not prepared.get("videos"):
+        reserve = image_reserve(model, prepared["images"])
     if count + cap + reserve > model["context_limit"]:
         if reserve:
             raise ValueError(f"Leave room for up to {reserve:,} visual tokens or shorten this conversation.")
         raise ValueError(f"Prompt and output budget exceed {model['context_limit']:,} tokens.")
-    _, scheduler = _runtime_tuning(model, model.get(PREFS, {}).get("layout_identity", [TILED_INDEXED])[0])
+    _, scheduler = _runtime_tuning(model, _saved_scope(model) or TILED_INDEXED)
     if (not scheduler["dynamic_split_fuse"]
             and count + reserve > scheduler["max_num_batched_tokens"]):
         raise ValueError("Dynamic split / fuse is off: the prompt must fit within one scheduler step. "
@@ -1182,12 +1248,15 @@ def check_media_room(model, prepared, cap):
 def image_reserve(model, images):
     # Both admitted VLM interfaces use grid-based smart_resize. Round dimensions
     # upwards and ignore downscaling. Keep placeholder/wrapper headroom.
-    import math
     path = Path(model["path"]).resolve(strict=True)
     grid = vision_grid(path, _observe_layout(path))
     if not grid:
         raise ValueError(NO_VISION)
-    factor, minimum = grid
+    return grid_reserve(images, *grid)
+
+
+def grid_reserve(images, factor, minimum):
+    import math
     reserve = 0
     for image in images:
         w, h = image["width"], image["height"]
