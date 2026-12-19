@@ -29,7 +29,7 @@ def _stop_child(conn, mode, model, job_name, activity_words=None):
                 else:
                     conn.send({'kind': 'cancelled', 'worker_reusable': True})
             elif request.get('stop_test'):
-                conn.send({'kind': 'text', 'text': 'partial'})
+                conn.send({'kind': 'text', 'delta': 'partial'})
                 if model['behavior'] == 'result_race':
                     conn.send({'kind': 'result', 'text': 'old result'})
             else:
@@ -50,6 +50,8 @@ class TextStopWorkerTests(unittest.TestCase):
         with self.assertRaises(Cancelled) as caught:
             for message in worker.run({'action': 'text', 'stop_test': True}, 10, cancelled):
                 self.assertEqual(message['kind'], 'text')
+                self.assertEqual(message['text'], 'partial')
+                self.assertNotIn('delta', message)
                 cancelled.set()
         return caught.exception
 

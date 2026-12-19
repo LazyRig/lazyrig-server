@@ -27,9 +27,9 @@ compiler, SDK, official wheels or credentials. A reconstructed tree matches the
 recorded inputs. A new binary still needs its own validation.
 
 The native input record is part of the runtime identity. The companion kit
-contains all 60 modified files, the full input digests and offline replay
+contains all 61 modified files, the full input digests and offline replay
 tools. For this distribution its SHA-256 is
-`7fff09191d55354cb1daaed6c2fa14fce4b5aab70ed1c8c27e0a794394dcfd3c`.
+`90a385660eabe0ca6465e66e7715e12fbe52c847766a9955992fc5d9a613b5e1`.
 
 The [native input record](../licenses/NATIVE-SOURCES.json) identifies the
 upstream revisions, changed upstream paths, build inputs, compiler and
@@ -74,7 +74,8 @@ repeatable answers with the sampled Qwen4 Thinking default. They concern one Arc
 supported Qwen4 4-bit export and the matching Windows runtime. The stock path
 continues to use the installed official packages. The 512K choice in
 [K/V offload (Experimental)](KV-OFFLOAD.md) is a text configuration. Short
-image tests do not establish long multimodal capacity. Image requests skip
-prompt reuse. MTP and prompt reuse together remain unsupported. Short expert
+image tests do not establish long multimodal capacity. The indexed worker can
+restore completed checkpoints when the ordered images and decoder inputs
+match. Video requests start cold. Prompt reuse with MTP remains unsupported. Short expert
 streaming checks do not establish deep-context performance with combined
 expert and K/V offload. Check other exports, capacities and drivers separately.

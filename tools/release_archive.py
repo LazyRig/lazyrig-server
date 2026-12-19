@@ -45,11 +45,11 @@ RUNTIME_MODULES = {
 # collect arbitrary DLLs, caches or local pack revisions from a working tree.
 PINNED_ASSETS = {
     'NOTICE':
-        '3e6f0c45ffb87a032cb55542a4de267e032cd3bc3b289be6385505d5dfad60a3',
+        'ba8335e59576501a947fafbcddfd9816d601793055013e2ca0a7a981a438c480',
     'licenses/COMPONENTS.json':
-        'ccecd69fad052e4a4e0627d8993ae0cb58758b8f9347e1f64fee1915ff281819',
+        'd1395e12c55ac00ae01e6e170f82bde6e5a71cc1bc6db02392021c1380d03372',
     'licenses/NATIVE-SOURCES.json':
-        '7a0b514abc51374e0fc33170a70f0660bf034b2537f91d51cdd5316a8d84e41a',
+        'df014f61eeed71b2a5ab24cc22e25f5090e75e296a790ab774c6eb8a894353fd',
     'licenses/native/OpenCL/cl_headers/LICENSE':
         '3ddf9be5c28fe27dad143a5dc76eea25222ad1dd68934a047064e56ed2fa40c5',
     'licenses/native/OpenVINO/cm-sort-MIT.txt':
@@ -109,9 +109,9 @@ PINNED_ASSETS = {
     'licenses/vendors/openvino_tokenizers-2027.0.0.0.dev20261217.dist-info/third-party-programs.txt':
         '2ff6b0591db27bd4fe22dc00312309f1eaae7fc79a8c3a84fbc2c1522cf9f8a4',
     'runtime-packs/seed/manifest.json':
-        'acc52ba511911408a55eeb85cf80a1c4132dbdc7522a1544470a24d59a1ec921',
+        '25000daffad9a2beaf95601a86942a386fc66a4011efe6b6f1cf170a9a46a1bd',
     'runtime-packs/seed/openvino_genai.dll':
-        '9b5811be17a049f115818ddd82ec18bebb489b17731f69212f03fcfd7b09d662',
+        '6253fadf0acdbad081939be8a79978de8c6bb4b4731866d46c696a7210f03ef6',
     'runtime-packs/seed/openvino_intel_gpu_plugin.dll':
         '91d66cf435829c8b5d56943882428970878f0c077e5d07c82109889299319034',
 }
@@ -131,7 +131,7 @@ REPOSITORY_FILES = {
 # A private trial named test_*.py must never enter a source release by accident.
 _test_files = (ROOT / 'tools/release-tests.txt').read_text(encoding='utf-8').splitlines()
 if (_test_files != sorted(set(_test_files)) or not _test_files or
-        any(not re.fullmatch(r'\w+(?:\.py|_client_contract\.cjs)', name, re.ASCII) for name in _test_files)):
+        any(not re.fullmatch(r'\w+(?:\.py|_(?:client|delta)_contract\.cjs)', name, re.ASCII) for name in _test_files)):
     raise ValueError('Expected a sorted, unique list of test filenames in tools/release-tests.txt')
 REPOSITORY_FILES.update('tests/' + name for name in _test_files)
 

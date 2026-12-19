@@ -3,7 +3,7 @@ import errno
 import io
 import os
 import sys
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 import json
 import mimetypes
 import re
@@ -45,6 +45,7 @@ def inference_path(path):
                      "/v1/images/edits", "/api/image/edits", "/api/context", "/api/chat/attachments", "/api/chat/jobs", "/api/image/jobs", "/api/artifacts"} or
             path in PROMPT_ROUTES or
             re.fullmatch(r"/api/jobs/[a-f0-9]{32}(?:/(?:result|events|cancel))?", path) is not None or
+            re.fullmatch(r"/api/dashboard/jobs/[a-f0-9]{32}/events", path) is not None or
             re.fullmatch(r"/artifacts/[a-f0-9]{32}\.(?:svg|png)", path) is not None)
 
 
@@ -55,6 +56,29 @@ def tls_context(config):
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(config["tls_cert"], config["tls_key"], password=lambda: "")
     return context
+
+
+def _dashboard_event(event, previous):
+    """A null base replaces both display channels. An integer appends to that cursor."""
+    if event["kind"] != "text":
+        return event, None
+    data = dict(event)
+    raw = data.pop("text", "")
+    content = data.get("content")
+    if content is None:  # Old saved jobs may contain only raw text.
+        content = raw or ""
+    reasoning = data.get("reasoning_content") or ""
+    stage = data.get("stage")
+    anchor = None if data.get("final") else (event["seq"], stage, content, reasoning)
+    base = None
+    if previous and anchor:
+        seq, old_stage, answer, thinking = previous
+        if stage == old_stage and content.startswith(answer) and reasoning.startswith(thinking):
+            base = seq
+            content = content[len(answer):]
+            reasoning = reasoning[len(thinking):]
+    data.update(append_to=base, content=content, reasoning_content=reasoning)
+    return data, anchor
 
 
 def handler(service):
@@ -374,11 +398,12 @@ def handler(service):
                     self.reply(service.job(match[1]))
                 elif match := re.fullmatch(r"/api/jobs/([a-f0-9]{32})/result", path):
                     compat.serve_job_result(self, service, match[1])
-                elif match := re.fullmatch(r"/api/jobs/([a-f0-9]{32})/events", path):
-                    jid = match[1]
-                    service.job(jid)
+                elif match := re.fullmatch(r"/api/(dashboard/)?jobs/([a-f0-9]{32})/events", path):
+                    dashboard, jid = match.groups()
+                    service.job_status(jid)
                     query = parse_qs(url.query)
                     after = int(self.headers.get("Last-Event-ID", query.get("after", ["0"])[0]))
+                    previous = None
                     self.send_response(200)
                     self.send_header("Content-Type", "text/event-stream")
                     self.send_header("Cache-Control", "no-cache, no-transform")
@@ -388,25 +413,24 @@ def handler(service):
                     self.end_headers()
                     self.close_connection = True
                     heartbeat = time.monotonic()
-                    while True:
-                        if getattr(self.server, 'closing', None) is not None and self.server.closing.is_set():
-                            return
-                        events = service.store.events(jid, after)
-                        for event in events:
-                            after = event["seq"]
-                            self.wfile.write(f"id: {after}\ndata: {json.dumps(public_job(event))}\n\n".encode())
-                        if events:
-                            self.wfile.flush()
-                        job = service.job(jid)
-                        if job["status"] in TERMINAL and not service.store.events(jid, after):
-                            self.wfile.write(b"event: end\ndata: {}\n\n")
-                            self.wfile.flush()
-                            return
-                        if time.monotonic() - heartbeat >= 10:
-                            self.wfile.write(b": heartbeat\n\n")
-                            self.wfile.flush()
-                            heartbeat = time.monotonic()
-                        time.sleep(0.02 if job.get("kind") == "chat" else 0.1)
+                    with closing(service.job_updates(jid, after=after)) as updates:
+                        for _, events in updates:
+                            if getattr(self.server, 'closing', None) is not None and self.server.closing.is_set():
+                                return
+                            for event in events:
+                                frame = public_job(event)
+                                if dashboard:
+                                    frame, previous = _dashboard_event(frame, previous)
+                                self.wfile.write(f"id: {event['seq']}\ndata: {json.dumps(frame)}\n\n".encode())
+                            if events:
+                                self.wfile.flush()
+                            if time.monotonic() - heartbeat >= 10:
+                                self.wfile.write(b": heartbeat\n\n")
+                                self.wfile.flush()
+                                heartbeat = time.monotonic()
+                    self.wfile.write(b"event: end\ndata: {}\n\n")
+                    self.wfile.flush()
+                    return
                 elif re.fullmatch(r"/artifacts/[a-f0-9]{32}\.(svg|png)", path):
                     jid = Path(path).stem
                     try:

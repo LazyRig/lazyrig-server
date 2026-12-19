@@ -454,21 +454,52 @@ window.Chat = (() => {
   function updateButtons(){updateSteerButton(pending(active()));const busy=!!pending(active()),preparingTools=preparing.has(active()?.id);$('#chat-send').hidden=busy;$('#chat-stop').hidden=!busy;$('#chat-send').disabled=!ready||!$('#chat-model').value||readingFiles>0||preparingTools;$('#chat-stop').disabled=!!(pending(active())?.stopRequested||pending(active())?.cancelRequested);$('#chat-model').disabled=busy||readingFiles>0||preparingTools;$('#chat-task').disabled=busy||readingFiles>0||preparingTools;$('#chat-folder-new').disabled=!ready;$('#chat-new').disabled=!ready||!state;window.MCP?.updateChat(mcpSelection());}
   // Escape first, then add only a small set of known Markdown elements. Raw
   // HTML, remote images, scripts and arbitrary URL schemes are never rendered.
-  function markdown(text){
-    const blocks=String(text||'').split(/```/);return blocks.map((part,index)=>{
+  function markdown(text,tail){
+    const blocks=String(text||'').split(/```/);
+    if(tail){
+      // Inline markup cannot span a blank line. A closing fence also ends
+      // a block. While a fence is open, reparse it and the paragraph before
+      // it together so a partial language line or split backticks stay live.
+      const open=blocks.length%2===0;
+      const prose=blocks.at(open?-2:-1);
+      const sep=prose.lastIndexOf('\n\n');
+      const fenceLength=open?blocks.at(-1).length+3:0;
+      tail.start+=text.length-fenceLength-prose.length;
+      if(sep>=0)tail.start+=sep+2;
+      tail.nodes=open?2:1;
+    }
+    return blocks.map((part,index)=>{
       if(index%2){const newline=part.indexOf('\n');return `<pre><button type="button" class="secondary code-copy" aria-label="Copy code" title="Copy code">${UI.icon('copy')}<span>Copy</span></button><code>${esc(newline>=0?part.slice(newline+1):part)}</code></pre>`;}
       let value=esc(part).replace(/`([^`\n]+)`/g,'<code>$1</code>').replace(/\*\*([^*\n]+)\*\*/g,'<strong>$1</strong>').replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g,'<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
       return value.split(/\n\n+/).map(p=>/^#{1,3} /.test(p)?'<h3>'+p.replace(/^#{1,3} /,'')+'</h3>':'<p>'+p.replace(/\n/g,'<br>')+'</p>').join('');
     }).join('');
   }
+  function renderMarkdown(body,value){
+    const previous=body.markdownTail;
+    const append=previous?.start && value.startsWith(body.renderedText);
+    const tail={start:append?previous.start:0};
+    // More line breaks can extend the separator at the end of the last chunk.
+    if(append && value[tail.start-1]==='\n'){
+      while(value[tail.start]==='\n')tail.start++;
+    }
+    const html=markdown(value.slice(tail.start),tail);
+    if(append){
+      for(let i=0;i<previous.nodes;i++)body.lastChild.remove();
+      body.insertAdjacentHTML('beforeend',html);
+    }else body.innerHTML=html;
+    body.markdownTail=tail;
+  }
   function bindCodeCopy(container){
-    for(const button of container.querySelectorAll('.code-copy'))button.onclick=async()=>{
-      if(!await copy(button.nextElementSibling.textContent))return;
-      button.innerHTML=UI.icon('check')+'<span>Copied</span>';
-      button.classList.add('copied');button.setAttribute('aria-label','Code copied');
-      clearTimeout(button.copyReset);
-      button.copyReset=setTimeout(()=>{button.innerHTML=UI.icon('copy')+'<span>Copy</span>';button.classList.remove('copied');button.setAttribute('aria-label','Copy code');},1800);
-    };
+    for(const button of container.querySelectorAll('.code-copy')){
+      if(button.onclick)continue;
+      button.onclick=async()=>{
+        if(!await copy(button.nextElementSibling.textContent))return;
+        button.innerHTML=UI.icon('check')+'<span>Copied</span>';
+        button.classList.add('copied');button.setAttribute('aria-label','Code copied');
+        clearTimeout(button.copyReset);
+        button.copyReset=setTimeout(()=>{button.innerHTML=UI.icon('copy')+'<span>Copy</span>';button.classList.remove('copied');button.setAttribute('aria-label','Copy code');},1800);
+      };
+    }
   }
   function metricHTML(m){const c=m.context||{},t=m.timings||{},items=[];
     if(t.prompt_per_second!=null)items.push('Prompt ≈ '+Number(t.prompt_per_second).toFixed(1)+' t/s');
@@ -774,10 +805,17 @@ window.Chat = (() => {
   function renderMessageBody(row,m,value){
     const body=row.querySelector(':scope > .message-card > .message-body');
     if(body.renderedText===value)return;
-    const html=m.role==='user'?esc(value).replace(/\n/g,'<br>'):markdown(value);
-    if(!holdsText(body) || !body.hasChildNodes()){
-      body.innerHTML=html;body.renderedText=value;return;
+    const user=m.role==='user';
+    const plain=user?esc(value).replace(/\n/g,'<br>'):'';
+    if(!body.hasChildNodes() || !holdsText(body)){
+      if(user){body.innerHTML=plain;body.markdownTail=null;}
+      else renderMarkdown(body,value);
+      body.renderedText=value;return;
     }
+    // Selected blocks can be deferred. Rebuild the boundary on the next
+    // ordinary render rather than assuming the last update was complete.
+    body.markdownTail=null;
+    const html=user?plain:markdown(value);
     const incoming=document.createElement('template');incoming.innerHTML=html;
     const oldBlocks=[...body.childNodes],nextBlocks=[...incoming.content.childNodes];
     let complete=true;
@@ -832,6 +870,7 @@ window.Chat = (() => {
     return out;
   }
   function renderMessages(scroll=false){
+    burst=null;
     const t=active();if(!t)return;const container=$('#chat-messages'),top=readScrollPosition();
     const rows=new Map([...container.children].map(row=>[row.dataset.message,row]));
     const openedTools=new Set([...container.querySelectorAll('[data-mcp-call][open]')].map(e=>e.dataset.mcpCall));
@@ -903,8 +942,55 @@ window.Chat = (() => {
     syncChatScroll(scroll,top);updateButtons();
     notice(pending(t)?'Accepted requests continue on the server. This browser resumes the tool conversation when you return.':'Conversations are saved in this browser. Generated files are saved on the server.');
   }
-  function scheduleRender(t){
-    if(t.id!==current||renderPending)return;renderPending=true;
+  // SQLite can release several committed text events together. Keep only
+  // their actual display boundaries, never a second answer or a saved cursor.
+  let burst=null;
+  function stageReply(m,append){
+    if(!append||m!==burst?.message||burst?.painting)burst=null;
+    if(!m?.content||m.stopRequested||m.cancelRequested||document.hidden)return;
+    const batch=burst??={message:m,ends:[],start:performance.now()};
+    const n=m.content.length, last=batch.ends.at(-1);
+    if(n===last)return;
+    if(n<last||batch.ends.length>=4)batch.skip=true;
+    if(!batch.skip)batch.ends.push(n);
+  }
+  function renderReply(row,m,text){
+    const batch=burst;
+    const body=row.querySelector(':scope > .message-card > .message-body');
+    if(!batch||batch.message!==m||batch.skip||batch.ends.length<2||batch.ends.at(-1)!==text.length||
+        body.renderedText?.length>=batch.ends[0]||holdsText(body)){
+      burst=null;
+      renderMessageBody(row,m,text);
+      return;
+    }
+    // Show the first event immediately and finish within ~60 ms. Slow or
+    // background frames catch up directly. Stop, corrections and new renders
+    // invalidate callbacks without changing the workflow or delaying the SSE reader.
+    batch.painting=true;
+    const last=batch.ends.length-1;
+    const step=Math.min(32,60/last);
+    let index=-1;
+    function paint(){
+      if(burst!==batch||!row.isConnected||m.content!==text)return;
+      const next=document.hidden||m.stopRequested||m.cancelRequested||done(m.status)
+        ?last:Math.min(last,Math.floor((performance.now()-batch.start)/step));
+      if(next>index){
+        const followUp=index>=0;
+        const top=followUp?readScrollPosition():null;
+        renderMessageBody(row,m,text.slice(0,batch.ends[next]));
+        if(followUp){bindCodeCopy(row);syncChatScroll(false,top);}
+        index=next;
+      }
+      if(index<last)requestAnimationFrame(paint);
+      else burst=null;
+    }
+    paint();
+  }
+  function scheduleRender(t,message,append=false){
+    if(t.id!==current)return;
+    stageReply(message,append);
+    if(renderPending)return;
+    renderPending=true;
     requestAnimationFrame(()=>{
       renderPending=false;if(t.id!==current)return;
       const m=t.messages.findLast(item=>item.role==='assistant');
@@ -913,7 +999,7 @@ window.Chat = (() => {
           (m.imageRecovery?.status||'')!==(row.querySelector('.image-recovery')?.dataset.recoveryStatus||'')){renderMessages();return;}
       const top=readScrollPosition();
       const rounds=toolRoundText(m);
-      renderToolRoundText(row,rounds);renderSteering(row,m,rounds);renderMessageBody(row,m,finalMessageText(m,rounds));
+      renderToolRoundText(row,rounds);renderSteering(row,m,rounds);renderReply(row,m,finalMessageText(m,rounds));
       renderReasoning(row,m);
       row.querySelector('.message-metrics').innerHTML=metricHTML(m);
       const progress=row.querySelector('.job-progress');if(progress)progress.innerHTML=`<span>${esc(m.stopRequested||m.cancelRequested?'Cancelling…':m.phase||'Working…')}</span>${m.progress?`<progress value="${m.progress.step}" max="${m.progress.steps}"></progress><span>${m.progress.step}/${m.progress.steps} steps</span>`:''}`;
@@ -1573,11 +1659,11 @@ window.Chat = (() => {
       try{
         if(await finish(t,m))break;
         const controller=new AbortController();watching.set(m.jobId,controller);let watchdog=setTimeout(()=>controller.abort(),35000);
-        const response=await fetch('/api/jobs/'+m.jobId+'/events?after='+(m.seq||0),{headers:auth(),signal:controller.signal}).catch(e=>{clearTimeout(watchdog);throw e;});if(!response.ok){clearTimeout(watchdog);const e=new Error('Progress HTTP '+response.status);e.status=response.status;throw e;}
-        const reader=response.body.getReader(),decoder=new TextDecoder();let buffer='';
+        const response=await fetch('/api/dashboard/jobs/'+m.jobId+'/events?after='+(m.seq||0),{headers:auth(),signal:controller.signal}).catch(e=>{clearTimeout(watchdog);throw e;});if(!response.ok){clearTimeout(watchdog);const e=new Error('Progress HTTP '+response.status);e.status=response.status;throw e;}
+        const reader=response.body.getReader(),decoder=new TextDecoder(),readFrame=InferenceClient.eventReader(m.seq||0);let buffer='';
         try{for(;;){const {value,done:ended}=await reader.read();clearTimeout(watchdog);watchdog=setTimeout(()=>controller.abort(),35000);if(ended)break;buffer+=decoder.decode(value,{stream:true});let end;
-          while((end=buffer.indexOf('\n\n'))>=0){const block=buffer.slice(0,end);buffer=buffer.slice(end+2);const raw=block.split('\n').find(line=>line.startsWith('data: '));if(!raw||block.includes('event: end'))continue;const e=JSON.parse(raw.slice(6));m.seq=e.seq||m.seq;
-            if(e.kind==='text'){m.content=e.content??e.text;if(t.settings.image_model&&e.stage!=='continuation')m.content=m.content.split('<tool_call')[0];m.reasoning=e.reasoning_content;m.context=e.context;m.timings=e.timings||m.timings;m.phase='Generating response';}
+          while((end=buffer.indexOf('\n\n'))>=0){const block=buffer.slice(0,end);buffer=buffer.slice(end+2);const e=readFrame(block);if(!e)continue;m.seq=e.seq;
+            if(e.kind==='text'){m.content=e.content;if(t.settings.image_model&&e.stage!=='continuation')m.content=m.content.split('<tool_call')[0];m.reasoning=e.reasoning_content;m.context=e.context;m.timings=e.timings||m.timings;m.phase='Generating response';}
             else if(e.kind==='enhancement_started'||e.kind==='enhancement_progress')m.phase='Enhancing image prompt';
             else if(e.kind==='prompt_enhanced'){m.enhancement=e.enhancement;m.phase='Prompt ready · preparing image model';}
             else if(e.kind==='image_retry'){m.progress=null;m.imageRecovery=e.recovery;m.phase=e.message;}

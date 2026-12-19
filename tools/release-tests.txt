@@ -29,6 +29,7 @@ browser_import_logs.py
 browser_inherited_budgets.py
 browser_kv_settings.py
 browser_live_kv.py
+browser_markdown_tail.py
 browser_mcp.py
 browser_mcp_bundles.py
 browser_mcp_preparing_history.py
@@ -54,6 +55,7 @@ browser_stream_persistence.py
 browser_toggle_registration.py
 browser_workspace.py
 capture_tutorial.py
+dashboard_delta_contract.cjs
 imports_client_contract.cjs
 klein_size_client_contract.cjs
 mcp_client_contract.cjs
@@ -86,11 +88,13 @@ test_cache_recovery_target.py
 test_cancellation.py
 test_chat_image_tools.py
 test_client_contract.py
+test_committed_delivery.py
 test_compaction.py
 test_compaction_receipts_http.py
 test_connections.py
 test_core.py
 test_cpu_threads.py
+test_dashboard_delta.py
 test_dashboard_launch.py
 test_delivery.py
 test_delivery_integrity.py
@@ -171,6 +175,7 @@ test_vision_tools.py
 test_vlm_component_placement.py
 test_windows_job.py
 test_windows_worker_qos.py
+test_worker_delta.py
 test_worker_diagnostics.py
 test_worker_lifetime.py
 test_worker_placement_setup.py

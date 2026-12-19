@@ -53,3 +53,6 @@ The GPU component also uses RapidJSON.
 Copyright (C) 2015 THL A29 Limited, a Tencent company, and Milo Yip.
 All rights reserved. The complete RapidJSON attribution and MIT license
 appear in licenses/native/OpenVINO/licensing/third-party-programs.txt.
+
+The GenAI component uses Windows Cryptography API
+Next Generation (CNG) to verify image inputs. No Windows system library is bundled.

@@ -164,10 +164,10 @@ class Signal(unittest.TestCase):
         w.close=lambda:None
         w._attach_diagnostics=lambda e:None
         event=threading.Event()
-        w._receive=lambda *a,**kw:iter([{'kind':'text','text':'private prompt','generated_tokens':3},
+        w._receive=lambda *a,**kw:iter([{'kind':'text','delta':'private prompt','generated_tokens':3},
                                          {'kind':'result','generated_tokens':5}])
         it=w.run({'action':'text'},120,event)
-        next(it)
+        self.assertEqual(next(it), {'kind':'text','text':'private prompt','generated_tokens':3})
         self.assertTrue(v.progress['active'])
         self.assertEqual(v.progress['marks'],[])
         self.assertNotIn('private',str(v.progress))

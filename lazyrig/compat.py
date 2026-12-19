@@ -1,5 +1,6 @@
 """OpenAI-shaped chat and image endpoints backed by the same scheduler."""
 import base64
+from contextlib import closing
 import json
 import re
 import ssl
@@ -206,13 +207,15 @@ def completion(job, body):
             **({"timings": job.get("timings"), "x_timing_passes": job.get("timing_passes", [])} if job.get("timings_per_token") else {})}
 
 def wait_job(service, jid, image_ready=False, handler=None):
-    while True:
-        if handler is not None:
-            handler.check_disconnect()
-        job = service.job(jid)
-        if job["status"] in TERMINAL or (image_ready and job.get('result_ready') and job['artifacts']):
-            return job
-        time.sleep(.03)
+    check = handler.check_disconnect if handler is not None else None
+    with closing(service.job_updates(jid, check_disconnect=check)) as updates:
+        for (status, _, artifacts), _ in updates:
+            if status in TERMINAL:
+                return service.job(jid)
+            if image_ready and artifacts:
+                job = service.job(jid)
+                if job.get('result_ready') and job['artifacts']:
+                    return job
 
 def job_receipt(job, origin=''):
     result = {"object": "inference.job", "id": job["id"], "x_job_id": job["id"], "model": job["model"],
@@ -313,7 +316,7 @@ def serve_chat(handler, service, body, asynchronous=False):
                 **({"timings": job.get("timings")} if job.get("timings_per_token") else {}), **extra}
     try:
         send(chunk({"role": "assistant", "content": ""}))
-        sent, after = {"content": "", "reasoning_content": ""}, 0
+        sent = {"content": "", "reasoning_content": ""}
         server_tools = bool(job.get("image_model"))
         client_tools = bool(job.get("tools"))
         def send_parts(parts, **extra):
@@ -329,31 +332,24 @@ def serve_chat(handler, service, body, asynchronous=False):
                 send(chunk(delta, **extra))
         heartbeat = time.monotonic()
         last_state = None
-        while True:
-            handler.check_disconnect()
-            # A terminal snapshot is written after the worker's text events.
-            # Read it first, then drain every remaining page before the final
-            # result or error so a late delta cannot be skipped.
-            job = service.job(jid)
-            events = service.store.events(jid, after)
-            for event in events:
-                after = event["seq"]
-                if event["kind"] == "text" and (not server_tools or event.get("stage") == "continuation"):
-                    parts = event if "content" in event else split_reasoning(event["text"], event.get("thinking_open", job.get("thinking_open", False)), event.get("final", False))
-                    if client_tools:
-                        parts = tool_stream_parts(parts)
-                    send_parts(parts, x_context=event["context"],
-                               **({"timings": event.get("timings")} if job.get("timings_per_token") else {}))
-            if job["status"] in TERMINAL:
-                if events:
-                    continue
-                break
-            current_state = (job.get("phase"), len(job.get("artifacts", [])))
-            if current_state != last_state or time.monotonic() - heartbeat > 5:
-                send(chunk({}, x_job_id=jid, x_status={"status": job["status"], "phase": job.get("phase")},
-                           x_artifacts=job["artifacts"], x_context=job["context"], x_image_recovery=job.get('image_recovery')))
-                heartbeat, last_state = time.monotonic(), current_state
-            time.sleep(.03)
+        with closing(service.job_updates(jid, after=0, check_disconnect=handler.check_disconnect)) as updates:
+            for (status, phase, count), events in updates:
+                for event in events:
+                    if event["kind"] == "text" and (not server_tools or event.get("stage") == "continuation"):
+                        parts = event if "content" in event else split_reasoning(event["text"], event.get("thinking_open", job.get("thinking_open", False)), event.get("final", False))
+                        if client_tools:
+                            parts = tool_stream_parts(parts)
+                        send_parts(parts, x_context=event["context"],
+                                   **({"timings": event.get("timings")} if job.get("timings_per_token") else {}))
+                if status not in TERMINAL and ((phase, count) != last_state or time.monotonic() - heartbeat > 5):
+                    # Only status chunks and final reconciliation need the full job.
+                    job = service.job(jid)
+                    if job["status"] not in TERMINAL:
+                        send(chunk({}, x_job_id=jid, x_status={"status": job["status"], "phase": job.get("phase")},
+                                   x_artifacts=job["artifacts"], x_context=job["context"], x_image_recovery=job.get('image_recovery')))
+                        heartbeat = time.monotonic()
+                        last_state = job.get("phase"), len(job["artifacts"])
+        job = service.job(jid)
         if job["status"] != "completed":
             send(job_error(job))
         else:

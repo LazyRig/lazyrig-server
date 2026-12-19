@@ -152,7 +152,7 @@ class SplitArchiveTests(unittest.TestCase):
                     self.assertNotRegex(payload.decode(), r'!\[[^\]]*\]\([^)]+\)|(?i:<img)\b', name)
             for guide in ('README.md', 'docs/DISTRIBUTION.md', 'THIRD_PARTY_NOTICES.md'):
                 self.assertIn(b'LazyRig_Native_Source_v0.43.1.zip', archive[guide], guide)
-            self.assertIn(b'7fff09191d55354cb1daaed6c2fa14fce4b5aab70ed1c8c27e0a794394dcfd3c', archive['docs/DISTRIBUTION.md'])
+            self.assertIn(b'90a385660eabe0ca6465e66e7715e12fbe52c847766a9955992fc5d9a613b5e1', archive['docs/DISTRIBUTION.md'])
         self.assertFalse(any(name.startswith(('maintainer/', 'tests/', '.github/')) for name in files))
         for name in ('CONTRIBUTING.md', 'CREATOR-START-HERE.md', 'requirements-dev.txt',
                      'tools/build_release.py', 'docs/VALIDATION.md', 'docs/PUBLISHING.md'):
@@ -252,9 +252,9 @@ class SplitArchiveTests(unittest.TestCase):
             source = json.loads(files['licenses/NATIVE-SOURCES.json'])
             self.assertEqual(groups['build'], __build__)
             # The dashboard can change without rebuilding the tested native worker.
-            self.assertEqual(groups['native_build'], '20261218.3-dev')
+            self.assertEqual(groups['native_build'], '20261219.3-dev')
             for name, digest in {
-                'openvino_genai.dll': '9b5811be17a049f115818ddd82ec18bebb489b17731f69212f03fcfd7b09d662',
+                'openvino_genai.dll': '6253fadf0acdbad081939be8a79978de8c6bb4b4731866d46c696a7210f03ef6',
                 'openvino_intel_gpu_plugin.dll': '91d66cf435829c8b5d56943882428970878f0c077e5d07c82109889299319034',
             }.items():
                 self.assertEqual(hashlib.sha256(files['runtime-packs/seed/' + name]).hexdigest(), digest)
@@ -265,14 +265,18 @@ class SplitArchiveTests(unittest.TestCase):
             self.assertIn(f'The SHA-256 of `runtime-packs/seed/manifest.json` is `{seed}`', guide)
             self.assertIs(catalog['preview'], True)
             self.assertEqual(catalog['features']['live_placement'], 1)
+            self.assertEqual(catalog['features']['indexed_image_prefix'], 1)
+            self.assertIs(catalog['features']['mtp_prefix'], False)
+            self.assertEqual(catalog['bundle']['adaptive_native_overlay_sha256'],
+                             catalog['native_provenance_sha256'])
             self.assertEqual(catalog['wheel_set']['openvino']['build'], '24423')
             self.assertEqual(catalog['wheel_set']['openvino-genai']['build'], '3053')
-            for name, count in [('openvino_genai.dll', 28), ('openvino_intel_gpu_plugin.dll', 32)]:
+            for name, count in [('openvino_genai.dll', 29), ('openvino_intel_gpu_plugin.dll', 32)]:
                 row = source['modules']['runtime-packs/seed/' + name]
                 self.assertEqual(len(row['upstream_changes']), count)
                 self.assertIn(row['sha256'], catalog['bundle']['profiles']['512k']['native'].values())
             self.assertEqual(source['prior_native_source_kit'],
-                '43c8a220359e777b3bf2888a7478da81eee69c38cf01017019d4fe39921bdeda')
+                '7fff09191d55354cb1daaed6c2fa14fce4b5aab70ed1c8c27e0a794394dcfd3c')
             for native in ('openvino_genai.dll', 'openvino_intel_gpu_plugin.dll'):
                 component = source['modules']['runtime-packs/seed/' + native]
                 self.assertTrue(component['private_delta'])

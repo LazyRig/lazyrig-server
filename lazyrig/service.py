@@ -17,7 +17,7 @@ from .chat_images import capture_sources, edit_selection, image_tools, parse_act
 from .prompt_enhancement import enabled as enhancement_enabled, run as enhance_image_prompt
 from .scheduler import Scheduler, PlacementAdmissionError
 from .device_memory import DeviceMemory, Worker as MemoryWorker
-from .storage import Store, new_id, STREAM_JOB_EVENTS
+from .storage import Store, new_id, STREAM_JOB_EVENTS, EVENT_PAGE
 from .worker import Cancelled, NativeWorkerError
 from .runtime_update import QwenRuntimeRequired, RuntimeUpdater
 from .worker_status import WorkerProcessError
@@ -154,6 +154,43 @@ class Service:
         with self.lock:
             pending = self._pending_terminal.get(jid)
             return public_job(copy.deepcopy(pending) if pending is not None else self.store.job(jid))
+
+    def job_status(self, jid):
+        # Hold the same barrier as job(): terminal save + finished event, or a
+        # nondurable failure visible to synchronous clients, must be coherent.
+        with self.lock:
+            pending = self._pending_terminal.get(jid)
+            if pending is not None:
+                return pending['status'], pending.get('phase'), len(pending.get('artifacts', ()))
+            return self.store.job_status(jid)
+
+    def job_updates(self, jid, *, after=None, check_disconnect=None):
+        """Yield committed (status, phase, artifact count) and optional ordered event pages."""
+        with self.store.subscribe(jid) as changed:
+            while True:
+                if check_disconnect:
+                    check_disconnect()
+                # Arm before reading. A commit during a read or client write
+                # wakes the next pass even if it happens before wait().
+                changed.clear()
+                state = self.job_status(jid)
+                events = [] if after is None else self.store.events(jid, after)
+                if events:
+                    after = events[-1]['seq']
+                yield state, events
+                # Read status before events, then drain the entire terminal tail.
+                if len(events) == EVENT_PAGE:
+                    continue
+                if state[0] in TERMINAL:
+                    return
+                # Recheck for missed notifications and out-of-process changes.
+                # Keep checking synchronous disconnects at the original cadence.
+                if check_disconnect:
+                    until = time.monotonic() + .25
+                    while not changed.wait(.03) and time.monotonic() < until:
+                        check_disconnect()
+                else:
+                    changed.wait(.25)
 
     def readiness(self, model_id=None):
         with self.lock:
