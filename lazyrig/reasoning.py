@@ -15,7 +15,9 @@ def _without_partial_marker(text, markers):
 def split_reasoning(text, thinking_open=False, final=True):
     # Keep whitespace before an end token: stripping previously streamed bytes
     # would make the final response disagree with its incremental deltas.
-    rest = END_PATTERN.sub("", text)
+    # The anchored expression can only match a complete terminator before
+    # optional trailing whitespace. Most streaming prefixes have neither.
+    rest = END_PATTERN.sub("", text) if text.rstrip().endswith(ENDS) else text
     if not final:
         rest = _without_partial_marker(rest, ENDS)
     reasoning = []

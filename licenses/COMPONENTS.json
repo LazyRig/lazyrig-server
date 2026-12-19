@@ -1,8 +1,8 @@
 {
-  "build": "20261218.11",
+  "build": "20261219.3",
   "components": {
     "app": {
-      "origin": "LazyRig contributors, v0.43.1 build 20261218.11",
+      "origin": "LazyRig contributors, v0.43.1 build 20261219.3",
       "retain": [
         "LICENSE",
         "NOTICE",
@@ -237,7 +237,7 @@
     }
   },
   "coverage": "Server = shared. Source = shared + source_only. Every file is assigned by exact path, including the generated digest manifest. A native component list includes linked, incorporated and associated build inputs conservatively. It does not imply every optional upstream routine executes.",
-  "native_build": "20261218.3-dev",
+  "native_build": "20261219.3-dev",
   "review": "Source references for dependency snapshots follow the respective pinned CMake files. Retained source hashes are in NATIVE-SOURCES.json. No independent publisher signature is claimed. Separately installed packages require a new inventory if redistributed.",
   "schema": 1,
   "shared": {
@@ -912,6 +912,9 @@
     "tests/browser_live_kv.py": [
       "app"
     ],
+    "tests/browser_markdown_tail.py": [
+      "app"
+    ],
     "tests/browser_mcp.py": [
       "app"
     ],
@@ -985,6 +988,9 @@
       "app"
     ],
     "tests/capture_tutorial.py": [
+      "app"
+    ],
+    "tests/dashboard_delta_contract.cjs": [
       "app"
     ],
     "tests/imports_client_contract.cjs": [
@@ -1083,6 +1089,9 @@
     "tests/test_client_contract.py": [
       "app"
     ],
+    "tests/test_committed_delivery.py": [
+      "app"
+    ],
     "tests/test_compaction.py": [
       "app"
     ],
@@ -1096,6 +1105,9 @@
       "app"
     ],
     "tests/test_cpu_threads.py": [
+      "app"
+    ],
+    "tests/test_dashboard_delta.py": [
       "app"
     ],
     "tests/test_dashboard_launch.py": [
@@ -1336,6 +1348,9 @@
       "app"
     ],
     "tests/test_windows_worker_qos.py": [
+      "app"
+    ],
+    "tests/test_worker_delta.py": [
       "app"
     ],
     "tests/test_worker_diagnostics.py": [

@@ -104,6 +104,43 @@ def run(width):
         def tab(name):
             form.locator(f'[data-settings-tab="{name}"]').click()
 
+        def check_picker(container, fixed):
+            picker = container.locator('[data-device-picker]')
+            summary = picker.locator('summary')
+            summary.click()
+            mode = picker.locator('[data-placement-mode]')
+            readout = picker.locator('[data-placement-fixed]')
+            if fixed:
+                expect(mode).to_have_count(0)
+                expect(readout).to_contain_text('Single device')
+                expect(readout).to_contain_text('turn off K/V offload')
+                expect(readout).to_contain_text('General')
+            else:
+                expect(readout).to_have_count(0)
+                expect(mode).to_be_enabled()
+                # The stock recipe preserves the independently chosen expert
+                # setting. Only a plain stock route allows a CPU as primary.
+                expect(mode).to_have_value('expert_offload')
+                mode.click()
+                if page.evaluate("CSS.supports('appearance', 'base-select')"):
+                    assert mode.evaluate("el => el.matches(':open')")
+                    mode.locator('option[value=single]').click()
+                else:
+                    page.keyboard.press('Home')
+                    page.keyboard.press('ArrowDown')
+                    page.keyboard.press('Enter')
+                expect(mode).to_have_value('single')
+            primary = picker.locator('[data-placement-primary]')
+            expect(primary).to_be_enabled()
+            expect(primary.locator('option[value="CPU"]')).to_have_count(0 if fixed else 1)
+            picker.locator('[data-placement-cancel]').click()
+            expect(summary).to_be_focused()
+
+        row = page.locator('[data-model-row="fixture-name"]')
+        tab('devices')
+        check_picker(form, True)
+        tab('general')
+
         def check_profile(limit, banks, reuse, draft):
             expect(page.locator('#d10-bank-value')).to_contain_text(f'{banks} of 10')
             assert slider.evaluate('(s) => getComputedStyle(s).getPropertyValue("--bank-share")') == f'{banks * 10}%'
@@ -125,6 +162,7 @@ def run(width):
         expect(prefix).to_have_value('true')
         expect(mtp).to_have_value('false')
         check_profile(524288, 5, True, 0)
+        check_picker(row, True)
         expect(edit()).to_be_checked()
         check_menu('0')
         # Editing any owned field makes the form custom. Reversing it recognizes
@@ -236,7 +274,11 @@ def run(width):
         assert stock['scheduler_config'] == dict(max_num_batched_tokens=2048, max_num_seqs=1,
                                                   enable_prefix_caching=True, dynamic_split_fuse=True, cache_size=0)
         assert not stock['mtp']['enabled'] and stock['memory_gib'] == 19.8
+        check_picker(row, False)
         assert not edit().is_checked()
+        tab('devices')
+        check_picker(form, False)
+        tab('general')
         check_menu('stock')
         expect(sampling).to_have_value('qwen4-thinking')
         before = (data / 'settings.json').read_bytes()

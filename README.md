@@ -24,6 +24,7 @@ choose their devices from the same interface.
 
 ### New in v0.43.1
 
+- **Stream long replies with less overhead.** Chat sends new text as it arrives and reuses completed paragraphs and code blocks.
 - **Attach local files.** Use the Chat picker or drop in text PDFs, plain text or short MP4 clips. Video requires a compatible vision model. It uses ordered frames and ignores audio. Scanned documents need a separate OCR tool. [Formats and limits](docs/API.md#local-files-and-ordered-video)
 - **Continue a stopped reply.** The next request includes the visible part of the answer, even after reopening the chat. Streaming also writes less data to browser and server storage.
 - **Choose how the cache moves.** On compatible Windows systems, [K/V offload (Experimental)](docs/KV-OFFLOAD.md) can automatically move complete cache banks between GPU and system memory. Turn off Automatic for a fixed count. Stock OpenVINO remains the default.
@@ -33,7 +34,7 @@ choose their devices from the same interface.
 - **Send a picture on its own.** Choose a vision model, attach a supported image and click **Send** or press **Enter**. A question is optional.
 - **[Save model presets](docs/MODEL-SETTINGS.md#model-presets).** Keep named settings for each registered model and recall them in another browser. Check the hardware choice before applying one.
 - **Model activity.** Follow the active request in Models. With compatible runtime reporting you can also see which blocks recently received work.
-- **[K/V offload (Experimental)](docs/KV-OFFLOAD.md).** Move selected groups of attention keys and values to system RAM on eligible Intel GPUs. The default uses standard OpenVINO. Choose it per model. The checkbox keeps your current context and sampling choices.
+- **[K/V offload (Experimental)](docs/KV-OFFLOAD.md).** Move selected groups of attention keys and values to system RAM on eligible Intel GPUs. The default uses standard OpenVINO. Choose it per model. The checkbox keeps your current context and sampling choices. On supported indexed models, prompt reuse checks earlier images in order and includes the extracted text of attached documents.
 - **[Update the runtime](docs/RUNTIME-UPDATES.md)** independently. On the next experimental load, LazyRig checks the installed build and reports whether it supports the requested combination.
 
 ### Other features

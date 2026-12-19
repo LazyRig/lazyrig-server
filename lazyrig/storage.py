@@ -1,5 +1,6 @@
 """Durable conversations, compact replayable events and exclusive state ownership."""
 from collections import OrderedDict
+from contextlib import contextmanager
 from functools import wraps
 import json
 import logging
@@ -14,6 +15,7 @@ from .idempotency import IdempotencyConflict
 from .storage_lock import DirectoryLock
 
 TERMINAL = {'completed', 'failed', 'cancelled', 'interrupted'}
+EVENT_PAGE = 300
 STREAM_FIELDS = ('text', 'content', 'reasoning_content')
 STREAM_JOB_EVENTS = {'text', 'progress', 'enhancement_progress'}
 STREAM_JOB_FIELDS = {'status', 'phase', 'updated', 'context', 'timings', 'progress',
@@ -105,6 +107,7 @@ class Store:
         self._storage_error = None
         self._health_checked = time.time()
         self._stream_batches = {}
+        self._subscribers = {}
         self._stream_wakeup = threading.Condition(self.lock)
         self._stream_writer = None
         self._write_heads = OrderedDict()
@@ -315,6 +318,42 @@ class Store:
                 self.db.executemany('INSERT INTO messages(session,body) VALUES(?,?)', new_history_rows)
             # Lifecycle snapshots supersede stream state in the same commit.
             self.db.execute('DELETE FROM job_streams WHERE job=?', (job['id'],))
+        self._notify(job['id'])
+
+    @contextmanager
+    def subscribe(self, jid):
+        """Wake this reader after a commit. The database is the only event queue."""
+        changed = threading.Event()
+        with self.lock:
+            self._subscribers.setdefault(jid, set()).add(changed)
+        try:
+            yield changed
+        finally:
+            with self.lock:
+                readers = self._subscribers[jid]
+                readers.remove(changed)
+                if not readers:
+                    del self._subscribers[jid]
+
+    def _notify(self, jid):
+        # Only after SQLite's context manager has committed successfully.
+        with self.lock:
+            for changed in self._subscribers.get(jid, ()):
+                changed.set()
+
+    @storage_operation
+    def job_status(self, jid):
+        """Read the committed lifecycle + progress overlay without loading the request or response."""
+        with self.lock:
+            row = self.db.execute("""
+                SELECT COALESCE(json_extract(s.body, '$.status'), j.status),
+                       COALESCE(json_extract(s.body, '$.phase'), json_extract(j.summary, '$.phase')),
+                       COALESCE(json_array_length(j.summary, '$.artifacts'), 0)
+                  FROM jobs j LEFT JOIN job_streams s ON s.job = j.id
+                 WHERE j.id = ?""", (jid,)).fetchone()
+            if row is None:
+                raise KeyError('Job not found')
+            return row
 
     @storage_operation
     def inference_request(self, identity):
@@ -541,6 +580,7 @@ class Store:
             self._write_heads.move_to_end(jid)
             while len(self._write_heads) > 32:
                 self._write_heads.popitem(last=False)
+        self._notify(jid)
 
     def _flush_stream(self, jid):
         # Always called under self.lock. Preserve unacknowledged deltas on
@@ -678,8 +718,8 @@ class Store:
     @storage_operation
     def events(self, jid, after=0):
         with self.lock:
-            rows = self.db.execute('SELECT seq,body,encoding FROM events WHERE job=? AND seq>? ORDER BY seq LIMIT 300',
-                                   (jid, after)).fetchall()
+            rows = self.db.execute('SELECT seq,body,encoding FROM events WHERE job=? AND seq>? ORDER BY seq LIMIT ?',
+                                   (jid, after, EVENT_PAGE)).fetchall()
             if not rows:
                 return []
             cached = self._replay_cache.get((jid, after))
@@ -741,6 +781,8 @@ class Store:
             finally:
                 self._closed = True
                 self._stream_wakeup.notify_all()
+                for jid in self._subscribers:
+                    self._notify(jid)
                 try:
                     if self.db is not None:
                         self.db.close()

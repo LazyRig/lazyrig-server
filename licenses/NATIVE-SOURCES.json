@@ -1,6 +1,6 @@
 {
-  "app_build": "20261218.3-dev",
-  "base_provenance_sha256": "18d220999c33bf1c23c6c0d9fddbcb2760415fe37fa9810f0af9817be8a2acdd",
+  "app_build": "20261219.3-dev",
+  "base_provenance_sha256": "7a0b514abc51374e0fc33170a70f0660bf034b2537f91d51cdd5316a8d84e41a",
   "dependencies": {
     "dependency_ledgers": {
       "dep-minja": "20c66c63a3bdc5bd6e2793b9ffbb95ec7b6d94709edebdaa0e0e8cbe2f08f76d",
@@ -149,6 +149,7 @@
     "runtime-packs/seed/openvino_genai.dll": {
       "actual_linker_inputs": [
         "advapi32.lib",
+        "bcrypt.lib",
         "comdlg32.lib",
         "dxgi.lib",
         "gdi32.lib",
@@ -168,7 +169,7 @@
         "winspool.lib"
       ],
       "amd64": true,
-      "build_source_inventory_sha256": "cb07265dbccbb05a82999d3814385fcba674d1d36d57a41906bdb4dd5f67ff3f",
+      "build_source_inventory_sha256": "7852c34af3f776b88dc79617fc1b690de1adbefaef79955722cf7b8d3b2553d9",
       "delay_imports": {},
       "exports": 1361,
       "imports": {
@@ -182,6 +183,7 @@
         "api-ms-win-crt-stdio-l1-1-0.dll": 16,
         "api-ms-win-crt-string-l1-1-0.dll": 11,
         "api-ms-win-crt-time-l1-1-0.dll": 3,
+        "bcrypt.dll": 6,
         "dxgi.dll": 1,
         "gdi32.dll": 1,
         "kernel32.dll": 43,
@@ -191,11 +193,11 @@
         "vcruntime140.dll": 18,
         "vcruntime140_1.dll": 1
       },
-      "link_manifest_sha256": "28aa30963106fc7c017807f818a2549a2bbebf83c3ce954f821bbde524c85e8b",
-      "modifications": "Live K/V placement, bounded incremental cache allocation, recoverable staged GPU growth, prefix ownership, embeddings and activity.",
+      "link_manifest_sha256": "0c2d73f97631e66db6128c451910b5d3a1675b8de071b8027da1e59878bf8240",
+      "modifications": "Live K/V placement, bounded incremental cache allocation, recoverable staged GPU growth, prefix ownership, embeddings and activity. Image-bearing prompt checks bind ordered pixels, processed features and decoder rows at complete recurrent checkpoints.",
       "pe_surface_hash_convention": "SHA-256 of compact sorted-key JSON {name,exports,imports,delay}. Exports include ordinal, name list and forwarder.",
-      "pe_surface_sha256": "7a710cbd54f126a50daf81ee4d041e04a5576d69b873015eb44253d58714b41e",
-      "private_base_module_sha256": "0f3ae50233f863736a28ff0a5c21a75fb3f2d0073705132995cddf36073bfcd9",
+      "pe_surface_sha256": "d20b809352f65ff31af79bde4a48d9c6f508507fc85e0657acf0bc6977370edb",
+      "private_base_module_sha256": "9b5811be17a049f115818ddd82ec18bebb489b17731f69212f03fcfd7b09d662",
       "private_delta": {
         "cmake/templates/vs_version.rc.in": {
           "after": "ea61bc182a44b7faef4eb4c28c1fb361dd242d56646eb6d81a13408d21454a36",
@@ -206,7 +208,7 @@
           "before": "49f37f75da6f1266bc4b6bbd816ca1be877620b1e1d18e5defe9e3a5a6ef8226"
         },
         "src/cpp/src/continuous_batching/cache/cache_orchestrator.hpp": {
-          "after": "d65280f3411de09810e3e0846e945e9d6402ff241ba767ce08f61fa52fe5b786",
+          "after": "77162f3b7427073104df252fee4f99ab8af2103da1515eb15ba17151cf4c68d8",
           "before": "b04943c2c701a03cbda4784aae2e957286c91725a162c7ccd2926efd675a8e13"
         },
         "src/cpp/src/continuous_batching/cache/kv_cache_manager.hpp": {
@@ -222,7 +224,11 @@
           "before": null
         },
         "src/cpp/src/continuous_batching/cache/lr_d11_paired_prompt.hpp": {
-          "after": "9624601064d5acf786ab19f237c777b89893ed68f161005315cde88f2b114789",
+          "after": "84b587926d0f3466747e650b62172e3e9c741608ce4d1cbfc93e2cb82059ce4c",
+          "before": null
+        },
+        "src/cpp/src/continuous_batching/cache/lr_image_identity.hpp": {
+          "after": "6b5eb9c73e91826c9ae2c17a95550ee4c7b93518a9da164a037dd905e86f4ec6",
           "before": null
         },
         "src/cpp/src/continuous_batching/cache/lr_kv_live.cpp": {
@@ -262,15 +268,15 @@
           "before": "f74acaf3a4e7a33a84268019fbed626466a22f239fc90947382dde6039c676f2"
         },
         "src/cpp/src/continuous_batching/pipeline_base.cpp": {
-          "after": "7ce31af7e664decb0ac1c51c0e6d30d10b4de88fc1179aae9dbff599060b5a9e",
+          "after": "a0ece94155503dee4a6ec067ca459270b20076e6c9d1b8230ff5008554f6bb6b",
           "before": "dca43c4200b81fffa9e9f361baec32e12d113e9f958419ccd76b9c05fc9cc9c4"
         },
         "src/cpp/src/continuous_batching/pipeline_base.hpp": {
-          "after": "03f273745cb2d406e2cb6d171b8e5db81c2932f25e5268340396a2548137baf8",
+          "after": "db332f9c4cd2ca2626e32b302d60e5b3955383daae66b00a8c548b6eed901869",
           "before": "efab94d36e6cdb1043546e4f5db44f95144f8854c51d03c719ded8836692c55f"
         },
         "src/cpp/src/continuous_batching/pipeline_impl.cpp": {
-          "after": "942f1865d14211584ba2f655f79245cb57f9d5b9ec66bab060babaf9f1153366",
+          "after": "5ce3215a00c16700c5f5a673c82465c835dcca1b291d5a06aca815036f99fa93",
           "before": "018508121bfd00a78aa7e680b53fcdae3a9f122e265e1c9e86d8a18479b36781"
         },
         "src/cpp/src/continuous_batching/pipeline_impl.hpp": {
@@ -278,7 +284,7 @@
           "before": "1e761ba8a54cb0fe39717e59027e59120a6a1433c8bd7c9e3b9f0c4d13718367"
         },
         "src/cpp/src/continuous_batching/scheduler.hpp": {
-          "after": "d9c7e9f54d5980cde7c6884d1a7c674d42aab39b8a4a3882e03ccb27a5ed12be",
+          "after": "a4ca1d53927c12e72a1dcd5fd288e780aff11bbc4a872e146ca396a96ba2ffb4",
           "before": "9793dfebcf28783fcc47be89ad01cf06fc1380dc065023ca3beed76de5d35c08"
         },
         "src/cpp/src/prompt_lookup/continuous_batching_for_prompt_lookup.cpp": {
@@ -312,7 +318,7 @@
       },
       "project": "OpenVINO GenAI",
       "runtime_link": "MultiThreadedDLL",
-      "sha256": "9b5811be17a049f115818ddd82ec18bebb489b17731f69212f03fcfd7b09d662",
+      "sha256": "6253fadf0acdbad081939be8a79978de8c6bb4b4731866d46c696a7210f03ef6",
       "upstream": "https://github.com/openvinotoolkit/openvino.genai/tree/f445a9cbccdeb5bddf955a1375b12cf3b6ad3046",
       "upstream_archive_sha256": "bf128e40ea11efe15dcd8a9807ea5108293a9c77cb501f95e0318df1eed6abc1",
       "upstream_changes": {
@@ -326,7 +332,7 @@
         },
         "src/cpp/src/continuous_batching/cache/cache_orchestrator.hpp": {
           "base_file_sha256": "b04943c2c701a03cbda4784aae2e957286c91725a162c7ccd2926efd675a8e13",
-          "build_input_sha256": "d65280f3411de09810e3e0846e945e9d6402ff241ba767ce08f61fa52fe5b786"
+          "build_input_sha256": "77162f3b7427073104df252fee4f99ab8af2103da1515eb15ba17151cf4c68d8"
         },
         "src/cpp/src/continuous_batching/cache/kv_cache_manager.hpp": {
           "base_file_sha256": "aa6241e792f92d3349edf17b07b6d2ab19fc48fcb0f55c64adbb9f8c52a93312",
@@ -342,7 +348,11 @@
         },
         "src/cpp/src/continuous_batching/cache/lr_d11_paired_prompt.hpp": {
           "base_file_sha256": null,
-          "build_input_sha256": "9624601064d5acf786ab19f237c777b89893ed68f161005315cde88f2b114789"
+          "build_input_sha256": "84b587926d0f3466747e650b62172e3e9c741608ce4d1cbfc93e2cb82059ce4c"
+        },
+        "src/cpp/src/continuous_batching/cache/lr_image_identity.hpp": {
+          "base_file_sha256": null,
+          "build_input_sha256": "6b5eb9c73e91826c9ae2c17a95550ee4c7b93518a9da164a037dd905e86f4ec6"
         },
         "src/cpp/src/continuous_batching/cache/lr_kv_live.cpp": {
           "base_file_sha256": null,
@@ -382,15 +392,15 @@
         },
         "src/cpp/src/continuous_batching/pipeline_base.cpp": {
           "base_file_sha256": "dca43c4200b81fffa9e9f361baec32e12d113e9f958419ccd76b9c05fc9cc9c4",
-          "build_input_sha256": "7ce31af7e664decb0ac1c51c0e6d30d10b4de88fc1179aae9dbff599060b5a9e"
+          "build_input_sha256": "a0ece94155503dee4a6ec067ca459270b20076e6c9d1b8230ff5008554f6bb6b"
         },
         "src/cpp/src/continuous_batching/pipeline_base.hpp": {
           "base_file_sha256": "efab94d36e6cdb1043546e4f5db44f95144f8854c51d03c719ded8836692c55f",
-          "build_input_sha256": "03f273745cb2d406e2cb6d171b8e5db81c2932f25e5268340396a2548137baf8"
+          "build_input_sha256": "db332f9c4cd2ca2626e32b302d60e5b3955383daae66b00a8c548b6eed901869"
         },
         "src/cpp/src/continuous_batching/pipeline_impl.cpp": {
           "base_file_sha256": "018508121bfd00a78aa7e680b53fcdae3a9f122e265e1c9e86d8a18479b36781",
-          "build_input_sha256": "942f1865d14211584ba2f655f79245cb57f9d5b9ec66bab060babaf9f1153366"
+          "build_input_sha256": "5ce3215a00c16700c5f5a673c82465c835dcca1b291d5a06aca815036f99fa93"
         },
         "src/cpp/src/continuous_batching/pipeline_impl.hpp": {
           "base_file_sha256": "1e761ba8a54cb0fe39717e59027e59120a6a1433c8bd7c9e3b9f0c4d13718367",
@@ -398,7 +408,7 @@
         },
         "src/cpp/src/continuous_batching/scheduler.hpp": {
           "base_file_sha256": "9793dfebcf28783fcc47be89ad01cf06fc1380dc065023ca3beed76de5d35c08",
-          "build_input_sha256": "d9c7e9f54d5980cde7c6884d1a7c674d42aab39b8a4a3882e03ccb27a5ed12be"
+          "build_input_sha256": "a4ca1d53927c12e72a1dcd5fd288e780aff11bbc4a872e146ca396a96ba2ffb4"
         },
         "src/cpp/src/prompt_lookup/continuous_batching_for_prompt_lookup.cpp": {
           "base_file_sha256": "c13661102baaf4f6ea65b5c22255334252de7f4e45d8fbc43e81876e3e588cc2",
@@ -771,7 +781,7 @@
     "architecture": "Windows AMD64",
     "cmake": "4.3.2",
     "compiler": "19.44.35226",
-    "compiler_input_mapping": "Clean native reconstruction, distinct Release targets, linked against the official OpenVINO import library.",
+    "compiler_input_mapping": "GenAI recompiled with the official OpenVINO import library and Windows CNG. The GPU module retains its original build record.",
     "configuration": "Release",
     "generator": "Visual Studio 17 2022 x64",
     "language": "C++20",
@@ -811,7 +821,7 @@
     "toolset": "MSVC v143 14.44.35207"
   },
   "preview": true,
-  "prior_native_source_kit": "43c8a220359e777b3bf2888a7478da81eee69c38cf01017019d4fe39921bdeda",
+  "prior_native_source_kit": "7fff09191d55354cb1daaed6c2fa14fce4b5aab70ed1c8c27e0a794394dcfd3c",
   "schema": 1,
-  "source_scope": "New development build using the December 17 Windows release inputs listed here. The prior native kit identifies ancestry only. All modified files for these two components are included in the matching standalone kit. The observer is unchanged. The separate validation receipt records the tested scenarios."
+  "source_scope": "The Windows GenAI component includes seven source changes since the first December 17 build. The GPU plugin and activity observer are unchanged. The matching source kit includes all changed native inputs and identifies the required upstream sources."
 }

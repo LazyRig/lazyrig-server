@@ -18,14 +18,17 @@ A saved temperature of 0 stays at 0 on upgrade. Earlier previews stored the same
 4. Confirm the dashboard version, aliases, devices, settings, output locations and model paths before using the server. Start with a short stock request. Registrations are preserved. Changing application versions does not opt existing models into [K/V offload (Experimental)](KV-OFFLOAD.md). Existing budgets including 19.8 GiB remain as saved. Selecting a preset changes the form. The model changes only when you save the model settings. Back up server settings to keep your named model presets.
 5. [Update runtime](RUNTIME-UPDATES.md) changes the official inference packages within this installation. The option is independent of the application upgrade. A model with the experimental option enabled checks the selected runtime again on its next load.
 
-## If you use an earlier v0.43.1 preview
+## If you use an earlier v0.43.1 build
 
 Finish jobs and shut down LazyRig normally. Back up the entire stopped
 installation and any external data first. To keep the current official
-runtime in place, extract **all** files inside the new ZIP's
-`lazyrig-server` directory over the old application directory. Match
-`start-server.bat` to the existing launcher, without nesting directories.
-Keep `.venv`, `.runtime`, `server-data` and your own configuration.
+runtime in place, use these steps with the server and workers stopped.
+
+1. Verify the Server ZIP and extract it into a separate staging folder.
+2. Move the old application's `runtime-packs/seed` folder to a unique backup location outside the application. Some files can be hard links to retained worker libraries. Moving the directory prevents an extractor from writing through those links.
+3. Copy **all** files from the new `lazyrig-server` folder into the application directory. Match `start-server.bat` to the existing launcher. Keep `.venv`, `.runtime`, `server-data` and your own configuration in place.
+4. If copying fails, restore the stopped backup before starting the server. Otherwise follow the launch steps below. The new worker checks the bundled files and uses its own verified view.
+
 For an untested installation use a separate folder as above.
 
 The normal launcher checks for the local document and video readers.
@@ -34,7 +37,9 @@ if they are missing. Offline installations need matching wheels available to
 the installer. Text PDFs do not require a vision model. Video requires a
 compatible export and runtime and does not use audio.
 
-Run `start-server.bat` again and refresh the dashboard. If the old runtime
+Run `start-server.bat` again on Windows or `./start-server.sh` on Linux.
+Reload every open dashboard tab to use the matching chat scripts. Keep your
+browser data and use the same address and port to retain history. If the old runtime
 trial failed, use **Retry** for the experimental runtime and then **Load**
 the selected model. The loader verifies the supplied files before making
 new links. If a checksum error remains, verify the archive hash and the

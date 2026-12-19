@@ -272,6 +272,7 @@ def _text_streamer_type(genai):
             self.stop_requested = False
             pieces = []
             self.pieces = pieces
+            self.sent_pieces = 0
 
             def on_text(piece):
                 pieces.append(piece)
@@ -296,11 +297,15 @@ def _text_streamer_type(genai):
             self.decoder.write(tokens)
             now = time.monotonic()
             if now - self.last_emit >= 0.02:
-                event = {"kind": "text", "text": "".join(self.pieces),
+                # TextStreamer can emit zero or several pieces per token callback.
+                # Keep the complete decode for the one authoritative final result.
+                delta = "".join(self.pieces[self.sent_pieces:])
+                event = {"kind": "text", "delta": delta,
                          "generated_tokens": self.count, "accuracy": "exact"}
                 if self.timer:
                     event["timings"] = self.timer.snapshot(self.count)
                 self.conn.send(event)
+                self.sent_pieces = len(self.pieces)
                 self.last_emit = now
             return genai.StreamingStatus.RUNNING
 
@@ -814,9 +819,15 @@ class ProcessWorker:
                 raise self._exit_error(cancelled, 'generation') from exc
             if callback_view:
                 callback_view.begin(request.get('action'))
+            # Reconstruct progress locally for existing consumers. Never apply
+            # this to a result: a final decode can correct or flush a partial token.
+            streamed = ""
             for item in self._receive(time_budget(timeout, cancelled), cancelled,
                                       cooperative_stop=request.get('action') == 'text' and
                                       getattr(self, 'cooperative_text_stop', False)):
+                if item["kind"] == "text":
+                    streamed += item.pop("delta")
+                    item["text"] = streamed
                 if callback_view:
                     callback_view.update(item)
                     if item['kind'] == 'result':

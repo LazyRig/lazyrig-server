@@ -588,13 +588,14 @@ window.InferenceClient = (() => {
           const controller = new AbortController(); hooks.controller(controller);
           let watchdog = setTimeout(() => controller.abort(), 35000), reader;
           try {
-            const response = await fetchAPI('/api/jobs/' + step.id + '/events?after=' + step.seq, {signal: controller.signal});
+            const response = await fetchAPI('/api/dashboard/jobs/' + step.id + '/events?after=' + step.seq, {signal: controller.signal});
             if (!response.ok) await responseJSON(response);
             // The frozen submission and accepted ID are already durable.
             // Keep progress in memory. Reopening fetches the server snapshot
             // and replays from the last durable cursor. Steering, tool steps,
             // stop intent and terminal results keep their explicit saves.
             reader = response.body.getReader(); const decoder = new TextDecoder(); let buffer = '';
+            const readFrame = eventReader(step.seq);
             for (;;) {
               if (stopped()) await cancel();
               const {value, done} = await reader.read(); clearTimeout(watchdog); watchdog = setTimeout(() => controller.abort(), 35000);
@@ -602,10 +603,10 @@ window.InferenceClient = (() => {
               buffer += decoder.decode(value, {stream: true}); let end;
               while ((end = buffer.indexOf('\n\n')) >= 0) {
                 const block = buffer.slice(0, end); buffer = buffer.slice(end + 2);
-                const raw = block.split('\n').find(line => line.startsWith('data: '));
-                if (!raw || block.includes('event: end')) continue;
-                const e = JSON.parse(raw.slice(6)); step.seq = e.seq || step.seq;
-                if (e.kind === 'text' && step.kind === 'chat') { m.content = visibleText(e.content ?? e.text ?? '', step.body.tools); m.reasoning = e.reasoning_content; m.timings = e.timings || m.timings; m.context = e.context; }
+                const e = readFrame(block);
+                if (!e) continue;
+                step.seq = e.seq;
+                if (e.kind === 'text' && step.kind === 'chat') { m.content = visibleText(e.content, step.body.tools); m.reasoning = e.reasoning_content; m.timings = e.timings || m.timings; m.context = e.context; }
                 if (e.kind === 'context_compacted' && e.checkpoint) rememberCheckpoints([e.checkpoint]);
                 if (e.kind === 'progress') m.progress = {step: e.step, steps: e.steps};
                 if (e.kind === 'image_retry') { m.progress = null; m.imageRecovery = e.recovery; }
@@ -619,7 +620,11 @@ window.InferenceClient = (() => {
                 else if (e.kind === 'image_started') m.phase = f.editing ? 'Editing image' : 'Generating image';
                 else if (e.kind === 'progress') m.phase = 'Denoising';
                 else if (['loading', 'loaded', 'unloading', 'unloaded'].includes(e.kind)) m.phase = e.message || e.kind[0].toUpperCase() + e.kind.slice(1) + ' ' + (e.model || '');
-                render();
+                // Keep the canonical answer and cursor current. Only a live chat
+                // append can extend a batch of display boundaries in the UI.
+                if (step.kind === 'chat' && e.kind === 'text' && !e.final)
+                  hooks.render(t, m, e.append_to !== null);
+                else render();
               }
             }
           } finally { clearTimeout(watchdog); if (reader) { reader.cancel().catch(() => {}); reader.releaseLock(); } }
@@ -878,9 +883,32 @@ window.InferenceClient = (() => {
     }
     await save(); render();
   }
+  // Each subscription starts with a fresh base. Job snapshots can be newer
+  // than the cursor, and rendered text may already have tool markup hidden.
+  function eventReader(after) {
+    let previous = null;
+    return block => {
+      const raw = block.split('\n').find(line => line.startsWith('data: '));
+      if (!raw || block.startsWith('event: end')) return null;
+      const e = JSON.parse(raw.slice(6));
+      if (!Number.isSafeInteger(e.seq)) throw new Error('Invalid stream cursor');
+      if (e.seq <= after) return null;
+      if (e.kind === 'text') {
+        if (typeof e.content !== 'string' || typeof e.reasoning_content !== 'string') throw new Error('Invalid text frame');
+        if (e.append_to !== null) {
+          if (!previous || e.append_to !== previous.seq) throw new Error('Text stream lost its base frame');
+          e.content = previous.content + e.content;
+          e.reasoning_content = previous.reasoning_content + e.reasoning_content;
+        }
+      }
+      previous = e.kind === 'text' && !e.final ? e : null;
+      after = e.seq;
+      return e;
+    };
+  }
   function visibleText(text, tools) {
     if (!tools?.length) return text;
     return text.trimStart().startsWith('{') ? '' : text.split('<tool_call')[0];
   }
-  return {create, run, userContent, vision, toolLimitDefaults, imageTools, referenceLimit, dimensions, exactSize, nearestSize, resolveImageSize, settingsSize, parseEnhancement};
+  return {create, run, eventReader, userContent, vision, toolLimitDefaults, imageTools, referenceLimit, dimensions, exactSize, nearestSize, resolveImageSize, settingsSize, parseEnhancement};
 })();

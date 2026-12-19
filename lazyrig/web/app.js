@@ -95,9 +95,22 @@ function placementSummary(value,mtp){
   if(value.mode==='auto')note+=value.allow_fallback?' Finally, allow the whole model on another selected device.':' Whole-model fallback is off.';
   return note;
 }
+function executionModeControl(m){
+  if(!m.long_context?.enabled&&placementAllowsMultiple(m)){
+    return '<label>Execution mode<select data-placement-mode aria-label="Execution mode"><option value="auto">Automatic</option><option value="single">Single device</option><option value="split">Split across selected devices</option><option value="expert_offload">Expert offload</option></select></label>';
+  }
+  const reason=m.long_context?.enabled
+    ? 'K/V offload requires one GPU. Automatic K/V placement moves cache banks only. To change execution mode, turn off K/V offload in Model settings → General.'
+    : m.placement_info?.reason||'This pipeline uses one device.';
+  return `<div class="field" data-placement-fixed>
+    <span class="field-label">Execution mode</span>
+    <div><strong data-placement-current></strong></div>
+    <div class="fine">${esc(reason)}</div>
+  </div>`;
+}
 function devicePicker(m,value){
   return `<details class="device-picker" data-device-picker><summary title="${esc(value.devices.map(placementName).join(' + '))}" aria-label="Devices for ${esc(m.id)}"><span data-device-caption>${esc(placementCaption(value))}</span></summary><div class="device-picker-menu"><div class="device-picker-body">
-    <label>Execution mode<select data-placement-mode aria-label="Execution mode"><option value="auto">Automatic</option><option value="single">Single device</option><option value="split">Split across selected devices</option><option value="expert_offload">Expert offload</option></select></label>
+    ${executionModeControl(m)}
     <label>Primary device<select data-placement-primary aria-label="Primary device for ${esc(m.id)}"></select></label>
     <fieldset class="device-picker-choices"><legend>Devices</legend>${placementDevices().map(d=>`<label class="checkbox"><input type="checkbox" value="${esc(d.id)}" data-placement-device><span>${esc(placementName(d.id))}</span></label>`).join('')}</fieldset>
     <label class="checkbox placement-policy"><input type="checkbox" data-placement-fallback><span>Allow whole-model fallback to another selected device</span></label>
@@ -150,17 +163,23 @@ function bindDevicePicker(container,m,initial,onApply){
   const formDraft=!!container.closest('#model-form');
   const kv=m.long_context?.enabled?m.long_context:null;
   const expert=picker.querySelector('[data-expert-percent]'),expertRow=picker.querySelector('[data-expert-percent-row]');
-  const expertOption=mode.querySelector('[value="expert_offload"]');
-  if(!m.placement_info?.expert_offload_supported)expertOption.remove();
+  const fixedMode=picker.querySelector('[data-placement-current]');
+  const expertOption=mode?.querySelector('[value="expert_offload"]');
+  if(!m.placement_info?.expert_offload_supported)expertOption?.remove();
   const mtpEnabled=()=>container.closest('form')?.elements.mtp_enabled?.value==='true'||(!container.closest('form')?.elements.mtp_enabled&&m.mtp?.enabled);
   let saved=normalizedPlacement(m,initial),draft=structuredClone(saved),busy=false,errorMessage='';
   const render=()=>{
     const multiple=placementAllowsMultiple(m)&&!['single','expert_offload'].includes(draft.mode),npu=draft.devices.some(id=>id.startsWith('NPU')),custom=!!m.placement_info?.custom_properties;
     const problem=placementProblem(m,draft,mtpEnabled());
-    mode.value=draft.mode;mode.disabled=!!kv||busy||custom||!placementAllowsMultiple(m);
-    mode.querySelector('[value="split"]').disabled=!!mtpEnabled()||!placementAllowsMultiple(m);
     const offloading=draft.mode==='expert_offload';
-    expertOption.disabled=!!mtpEnabled()&&!offloading;
+    if(mode){
+      mode.value=draft.mode;
+      mode.disabled=busy;
+      mode.querySelector('[value="split"]').disabled=!!mtpEnabled();
+      expertOption.disabled=!!mtpEnabled()&&!offloading;
+    }else{
+      fixedMode.textContent=custom?'Managed by runtime properties':offloading?'Single device · Expert offload':'Single device';
+    }
     expertRow.hidden=!!kv||!offloading;expert.disabled=!!kv||busy||!offloading;
     if(document.activeElement!==expert)expert.value=draft.expert_offload_percent??70;
     // Field help preserves the policy class when it replaces a label with a div.
@@ -190,8 +209,9 @@ function bindDevicePicker(container,m,initial,onApply){
     apply.textContent=busy?(formDraft?'Applying...':'Saving...'):(formDraft?'Use selection':'Apply');
     picker.querySelector('[data-placement-cancel]').disabled=busy;
     const experimental=draft.devices.some(id=>placementDevices().find(d=>d.id===id)?.support_level==='experimental');
-    const allocationNote=custom?(m.placement_info.reason||'Custom runtime properties control placement. Remove those properties and save before using these controls.'):problem||placementSummary(draft,mtpEnabled());
-    note.textContent=errorMessage||[allocationNote,kv?'K/V offload uses one physical GPU. '+unavailable.join(' '):experimental?'Experimental devices remain selectable; compatibility is not validated.':''].filter(Boolean).join(' ');
+    const allocationNote=problem||(!fixedMode||offloading?placementSummary(draft,mtpEnabled()):'');
+    note.textContent=errorMessage||[allocationNote,kv?unavailable.join(' '):experimental?'Experimental devices remain selectable; compatibility is not validated.':''].filter(Boolean).join(' ');
+    note.hidden=!note.textContent;
     positionDeviceMenu(picker);
   };
   const updateCaption=()=>{const summary=picker.querySelector('summary'),names=saved.devices.map(placementName).join(' + ');picker.querySelector('[data-device-caption]').textContent=placementCaption(saved);summary.title=names;summary.setAttribute('aria-label',`Devices for ${m.id}: ${names}`);};
@@ -214,7 +234,7 @@ function bindDevicePicker(container,m,initial,onApply){
     if(draft.devices.length)draft=normalizedPlacement(m,draft);
     render();
   });
-  mode.onchange=()=>{
+  if(mode)mode.onchange=()=>{
     errorMessage='';
     let devices=draft.devices;
     if(mode.value==='expert_offload'){
@@ -1181,7 +1201,7 @@ function bindExperimental(form,id,lc,on) {
     prefixStatus.textContent=enabled&&hasMtp
       ? 'K/V offload (Experimental) supports prompt reuse with MTP off. Turn off one of the two settings before saving.'
       : enabled
-        ? 'Prompt reuse is on for completed checkpoints in the previous text prompt. Checkpoint spacing must align with the batch size.'
+        ? 'Prompt reuse is on for matching checkpoints in the previous prompt. Images must match in order. Video starts cold. Checkpoint spacing must align with the batch size.'
         : 'Prompt reuse is off. Enable it to reuse completed checkpoints across requests.';
     prefixStatus.hidden=false;
   };
@@ -1399,7 +1419,7 @@ function editModel(id,initialTab='general',preview=null){
     ${m.image_editing?.kind==='flux2-klein'?`<label class="checkbox"><input type="checkbox" name="klein_multi_reference" ${m.klein_multi_reference?'checked':''}> Klein multi-reference (preview)</label><p class="fine">Up to four total inputs on compatible distilled Klein 4B and 9B exports. Attach the base image first. On a LoRA preset, set strength to 0 to turn the adapter off for multi-reference edits. Stock single-image edits are unchanged.</p>`:''}
     <label>Exported model directory<div class="input-action"><input name="path" id="edit-path" value="${esc(m.path)}"><button type="button" data-browse="edit-path">Browse</button></div></label>
     ${!isText?`<h2>Memory after image requests</h2><label>Image model retention<select name="keep_image_model_loaded"><option value="auto" ${(m.keep_image_model_loaded??'auto')==='auto'?'selected':''}>Automatic (default)</option><option value="false" ${m.keep_image_model_loaded===false?'selected':''}>Unload after each request</option><option value="true" ${m.keep_image_model_loaded===true?'selected':''}>Keep loaded between requests</option></select></label><label>Text model after images<select name="restore_text_after_image"><option value="false" ${!m.restore_text_after_image?'selected':''}>Load on next request (default)</option><option value="true" ${m.restore_text_after_image?'selected':''}>Restore previous text models</option></select></label>`:''}
-    </section>${UI.section('devices')}<h3>Where your model runs</h3><p class="fine">${on?'K/V offload uses one GPU. Expert offload streams model weights separately.':'Choose Automatic, a single device, or an explicit split. Split workers reserve each participating device’s planning budget. Actual usage can differ.'}</p>${placementEditor(m)}${expertControls(lc,on)}
+    </section>${UI.section('devices')}<h3>Where your model runs</h3><p class="fine">${on?'K/V offload uses one GPU. Expert offload streams model weights separately.':placementAllowsMultiple(m)?'Choose Automatic, a single device, or an explicit split. Split workers reserve each participating device’s planning budget. Actual usage can differ.':esc(m.placement_info?.reason||'This pipeline uses one device.')}</p>${placementEditor(m)}${expertControls(lc,on)}
     <label>Memory reservation (GiB)<div class="input-action"><input name="memory_gib" type="number" min="0.1" max="9999" step="any" value="${esc(m.memory_gib)}"><button type="button" class="secondary" data-memory-default>Default</button></div></label>
     </section>${UI.section('generation')}<h2>Default generation settings</h2>
     ${m.diffusion_scheduler_info?.klein_generation_defaults?'<button type="button" data-klein-defaults class="secondary">Use model defaults</button>':''}
@@ -1562,7 +1582,7 @@ function editModel(id,initialTab='general',preview=null){
   offerField('keep_image_model_loaded','Image model retention',()=> 'auto');
   offerField('restore_text_after_image','Text model after images',()=> 'false');
   if(!on&&!m.placement_info?.custom_properties)
-    addFieldReset(editorForm.querySelector('[data-placement-mode]'),'execution mode and device selection','placement',()=>readPlacement.reset(
+    addFieldReset(editorForm.querySelector('[data-placement-mode], [data-placement-primary]'),'execution mode and device selection','placement',()=>readPlacement.reset(
       modelDefaults.placement||{mode:'auto',devices:[editorForm.elements.device.value||m.device]}));
   const genLabels={max_tokens:'Output token budget',temperature:'Temperature',top_p:'Top P',top_k:'Top K',
     min_p:'Min P',presence_penalty:'Presence penalty',frequency_penalty:'Frequency penalty',
