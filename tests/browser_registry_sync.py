@@ -147,10 +147,83 @@ def run(browser, width):
             service.close()
 
 
+def unavailable_export(browser):
+    """A missing model is visible, recoverable, and cannot affect other rows."""
+    from test_model_availability import expert_files
+    from test_service_placement import hardware_config
+
+    with tempfile.TemporaryDirectory() as data:
+        root = Path(data)
+        config = hardware_config(data)
+        model, image = config['models']
+        model.update(path=str(root / 'offline'), pipeline='vlm', placement={
+            'mode': 'expert_offload', 'devices': ['GPU.1'], 'expert_offload_percent': 61})
+        image.update(path=str(klein_export_fixture(root / 'image')))
+        service = Service(config)
+        server = ThreadingHTTPServer(('127.0.0.1', 0), handler(service))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f'http://127.0.0.1:{server.server_port}'
+        context = browser.new_context(viewport={'width': 1366, 'height': 925})
+        context.route('**/*', lambda route: route.continue_() if route.request.url.startswith(base + '/') else route.abort())
+        page = context.new_page()
+        errors = []
+        page.on('pageerror', lambda error: errors.append(str(error)))
+        try:
+            page.goto(base)
+            row = page.locator('[data-model-row="qwen-chat"]')
+            badge, warning = row.locator('[data-model-status]'), row.locator('[data-model-warning]')
+            expect(badge).to_have_text('Unavailable')
+            expect(warning).to_be_visible()
+            expect(warning).to_contain_text('Restore')
+            expect(page.locator('[data-model-status="qwen-image"]')).to_have_text('unloaded')
+            expect(page.locator('#toast')).to_be_hidden()
+            row.locator('[data-load]').click()
+            expect(page.locator('#toast')).to_have_text(warning.inner_text())
+            assert not service.state()['jobs']
+
+            export = Path(model['path'])
+            expert_files(export)
+            expect(warning).to_be_hidden(timeout=8500)
+            expect(badge).to_have_text('unloaded')
+            (export / 'openvino_language_model.bin').unlink()
+            expect(warning).to_contain_text('openvino_language_model.bin', timeout=8500)
+            assert not service.settings_path.exists()
+
+            # The editor must allow replacing an unavailable registration without
+            # dropping its saved expert offload mode or trusting the replacement.
+            replacement = root / 'relocated'
+            expert_files(replacement)
+            row.locator('.model-name').click()
+            form = page.locator('#model-form')
+            form.locator('#edit-path').fill(str(replacement))
+            with page.expect_response(lambda r: r.url == base + '/api/settings', timeout=8000) as save:
+                form.locator('[type=submit]').click()
+            assert save.value.ok, save.value.text()
+            expect(form).to_be_hidden()
+            expect(warning).to_be_hidden()
+            page.reload()
+            expect(badge).to_have_text('unloaded')
+            expect(warning).to_be_hidden()
+            saved = service.model('qwen-chat')
+            assert Path(saved['path']) == replacement
+            assert saved['placement']['mode'] == 'expert_offload'
+            assert saved['placement']['expert_offload_percent'] == 61
+            assert not errors, errors
+        finally:
+            context.close()
+            server.shutdown()
+            server.server_close()
+            thread.join()
+            service.close()
+
+
 if __name__ == '__main__':
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=os.environ.get('CHROMIUM_EXECUTABLE'))
         try:
+            unavailable_export(browser)
+            print('Unavailable export, automatic recovery and re-link passed', flush=True)
             for width in (1366, 390):
                 run(browser, width)
                 print(f'Registry sync, drafts and API examples passed at {width}px', flush=True)

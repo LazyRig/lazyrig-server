@@ -78,7 +78,31 @@ def _number(value, name, *, integer=False):
     return value
 
 
-def validate(config, *, from_disk=False):
+def validate_image_fields(model, *, check_export=True):
+    """Only export compatibility is deferred. Saved values still need valid types and ranges."""
+    generation = model.get("generation", {})
+    if "strength" in generation:
+        from .image_edit import capabilities
+        if model["pipeline"] != "image" or (check_export and not capabilities(model)["supports_strength"]):
+            raise ValueError("Denoising strength is only supported by compatible classic image-to-image exports")
+        value = generation["strength"]
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value <= 1:
+            raise ValueError("strength must be greater than 0 and at most 1")
+    if model["pipeline"] == "image":
+        if not check_export:
+            model = {**model, "path": ""}  # Do not read model_index.json during restore.
+        validate_image_settings(model, check_export=check_export)
+        validate_image_options(model, generation, check_export=check_export)
+    validate_preset(model, check_export=check_export)
+    validate_diffusion_settings(model, check_export=check_export)
+
+
+def validate(config, *, from_disk=False, check_exports=None):
+    """Validate all settings, probing exports only for the models being edited.
+
+    A saved registration can outlive a mount. Its files are checked again when
+    reporting availability and before use, independently of other registrations.
+    """
     # Older settings must not turn plain client chats into server-managed jobs.
     # The chat image tool is now an explicit, per-request option only.
     for retired in ("default_auto_image", "default_image_model"):
@@ -166,6 +190,7 @@ def validate(config, *, from_disk=False):
             elif type(threads) is not int or not 1 <= threads <= 2147483647:
                 raise ValueError('CPU inference threads must be a positive whole number, or null for Auto')
     for m in config["models"]:
+        check_export = not from_disk and (check_exports is None or m["id"] in check_exports)
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}", m["id"]):
             raise ValueError("Model alias must use letters, digits, dots, underscores or hyphens")
         if m["device"] not in devices:
@@ -216,18 +241,11 @@ def validate(config, *, from_disk=False):
             if isinstance(value, (int, float)) and not math.isfinite(value):
                 raise ValueError("Generation numbers must be finite")
         if from_disk and m['pipeline'] == 'image':
-            m['generation'] = compatible_defaults(m)
+            m['generation'] = compatible_defaults({**m, 'path': ''})
         generation = m["generation"]
         validate_sampling(generation)
         if m['pipeline'] == 'image' and {'min_p', 'presence_penalty', 'frequency_penalty'} & generation.keys():
             raise ValueError('min_p, presence_penalty and frequency_penalty are text sampling settings')
-        if 'strength' in generation:
-            from .image_edit import capabilities as edit_capabilities
-            value = generation['strength']
-            if not edit_capabilities(m)['supports_strength']:
-                raise ValueError('Denoising strength is only supported by compatible classic image-to-image exports')
-            if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value <= 1:
-                raise ValueError('strength must be greater than 0 and at most 1')
         ranges = {"max_tokens": (1, m.get("context_limit", 1048576)),
                   "steps": (1, 100), "seed": (-1, 2147483647),
                   "rng_seed": (0, 2147483647), "guidance_scale": (0, 100)}
@@ -243,18 +261,15 @@ def validate(config, *, from_disk=False):
                 # Older releases saved fractional defaults and truncated them at inference.
                 value = int(float(generation[field])) if from_disk else generation[field]
                 generation[field] = image_integer(field, value)
-            validate_image_settings(m)
-            validate_image_options(m, generation)
         elif 'max_sequence_length' in generation:
             raise ValueError('max_sequence_length is an image generation setting')
         m["idle_timeout_seconds"] = _number(m["idle_timeout_seconds"], "Idle unload timeout")
         if not 0 <= m["idle_timeout_seconds"] <= 86400:
             raise ValueError("Idle unload timeout must be 0–86400 seconds")
-        validate_preset(m)
+        validate_image_fields(m, check_export=check_export)
         validate_runtime(m)
-        validate_diffusion_settings(m)
         validate_mtp(m, config)
-        validate_placement(m, config)
+        validate_placement(m, config, check_export=check_export)
         from .long_context_dev import validate_registration
         validate_registration(m, allow_blocked=True)
     if sum(m.get('default_image_tool') is True for m in config['models']) > 1:

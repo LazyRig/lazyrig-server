@@ -30,6 +30,70 @@ def _openvino_weight_bits(path):
     return bits if type(bits) is int and bits in (4, 8) else None
 
 
+def export_problem(model, *, expert_supported=None):
+    """Probe only known components. Never scan or hash a model on a state poll."""
+    if not model.get("path"):
+        return ""
+    root = Path(model["path"])
+    repair = ("Reconnect the drive or restore the export in the saved directory."
+              if model.get("experimental_long_context") else
+              "Restore the files or change the directory in Model Settings.")
+    try:
+        if not root.is_dir() or not os.access(root, os.R_OK):
+            return "Model directory is missing or inaccessible. " + repair
+        required = []
+        stems = []
+        if model["pipeline"] == "image":
+            required.append("model_index.json")
+            if model.get("lora"):
+                adapter = Path(model["lora"]["path"])
+                if not adapter.is_file() or not os.access(adapter, os.R_OK):
+                    return "LoRA adapter is missing or inaccessible. Restore it or update the adapter in Model Settings."
+            if model.get("inspection"):
+                if not (root / "scheduler").is_dir():
+                    return "Missing scheduler folder. " + repair
+                if not any((root / name).is_dir() for name in ("transformer", "unet")):
+                    return "Missing transformer or unet folder. " + repair
+                backbone = "transformer" if (root / "transformer").is_dir() else "unet"
+                stems.extend(("vae_decoder/openvino_model", backbone + "/openvino_model"))
+            options = model.get("diffusion_scheduler", {})
+            if options.get("config") or options.get("type", "AUTO") != "AUTO":
+                required.append("scheduler/scheduler_config.json")
+            if "strength" in model.get("generation", {}):
+                stems.append("vae_encoder/openvino_model")
+        else:
+            stems.append("openvino_model" if model["pipeline"] == "llm" else "openvino_language_model")
+            if model.get("inspection"):
+                stems.extend(("openvino_tokenizer", "openvino_detokenizer"))
+            if model.get("mtp", {}).get("enabled"):
+                stems.append("openvino_mtp_model")
+            if model["pipeline"] != "llm":
+                for role in ("ngram", "text", "vision"):
+                    stem = f"openvino_{role}_embeddings_model"
+                    if any((root / (stem + ext)).exists() for ext in (".xml", ".bin")):
+                        stems.append(stem)
+        required.extend(stem + ext for stem in stems for ext in (".xml", ".bin"))
+        for name in required:
+            file = root / name
+            if not file.is_file() or not os.access(file, os.R_OK):
+                return f"Missing or inaccessible {name}. " + repair
+        if model["pipeline"] == "image":
+            from .config import validate_image_fields
+            try:
+                validate_image_fields(model)
+            except ValueError as exc:
+                return f"{exc}. Check the export and Model Settings."
+        elif model.get("placement", {}).get("mode") == "expert_offload":
+            from .placement import expert_export
+            if expert_supported is None:
+                expert_supported = expert_export(model)
+            if not expert_supported:
+                return "Expert offload needs compatible packed MoE experts and complete language weights. " + repair
+    except OSError:
+        return "Cannot access the model files. Check drive access and folder permissions."
+    return ""
+
+
 def inspect_export(directory):
     if directory is None or (isinstance(directory, str) and not directory.strip()):
         raise ValueError("Choose a model folder first.")

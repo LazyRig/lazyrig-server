@@ -63,14 +63,14 @@ def constraints(model):
     }
 
 
-def validate_dimensions(model, values):
+def validate_dimensions(model, values, *, check_export=True):
     info = constraints(model)
     width = pixel_integer(values.get('width', 512), 'Image width')
     height = pixel_integer(values.get('height', 512), 'Image height')
     size = f'{width}x{height}'
     if width < info['minimum'] or height < info['minimum']:
         raise ValueError(f'LazyRig requires image width and height of at least {info["minimum"]} pixels; received {size}')
-    step = info['multiple_of']
+    step = info['multiple_of'] if check_export else 16  # Smallest supported image grid.
     if width % step or height % step:
         label = 'Qwen-Image-2.1' if is_qwen_image_21(model) else 'This image adapter'
         raise ValueError(f'{label} requires width and height to be multiples of {step} pixels; received {size}')
@@ -114,10 +114,10 @@ def reference_dimensions(model, source):
                                        abs(pair[0] * pair[1] - width * height * scale * scale)))
 
 
-def validate_settings(model):
+def validate_settings(model, *, check_export=True):
     info = constraints(model)
     for axis in ('width', 'height'):
         if info['configured_max_' + axis] < info['minimum']:
             raise ValueError('Maximum ' + axis + f' must be at least {info["minimum"]} pixels')
     defaults = {axis: min(512, info['configured_max_' + axis]) for axis in ('width', 'height')}
-    validate_dimensions(model, {**defaults, **model.get('generation', {})})
+    validate_dimensions(model, {**defaults, **model.get('generation', {})}, check_export=check_export)

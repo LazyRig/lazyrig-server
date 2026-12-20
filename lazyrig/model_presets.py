@@ -114,7 +114,7 @@ def _validate_values(config, mid, values):
                     other["default_image_tool"] = False
         model.update(settings)
         require_automatic_allocation(model)
-    validate(check)
+    validate(check, check_exports={mid})
     if check["mode"] == "openvino":
         ensure_export(model)
     return copy.deepcopy(values)

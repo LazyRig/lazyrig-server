@@ -759,7 +759,7 @@ def run_server():
     if args.allow_origin:
         config["allowed_origins"] = list(config.get("allowed_origins", [])) + args.allow_origin
     from .config import validate
-    validate(config)
+    validate(config, check_exports=())
     try:
         tls = tls_context(config)
     except (OSError, ValueError) as exc:

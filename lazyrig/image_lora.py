@@ -8,11 +8,11 @@ from xml.etree import ElementTree
 from .image_sizes import image_architecture
 
 
-def validate_preset(model):
+def validate_preset(model, *, check_export=True):
     if 'lora' not in model:
         return
     preset = model['lora']
-    if model.get('pipeline') != 'image' or image_architecture(model) != 'Flux2KleinPipeline':
+    if model.get('pipeline') != 'image' or (check_export and image_architecture(model) != 'Flux2KleinPipeline'):
         raise ValueError('LoRA image presets require a FLUX.2 Klein export')
     if not isinstance(preset, dict) or set(preset) != {'path', 'strength'}:
         raise ValueError('Provide one LoRA adapter with a path and strength')

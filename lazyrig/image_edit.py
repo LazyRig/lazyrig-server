@@ -33,8 +33,11 @@ def capabilities(model):
         elif architecture in {'StableDiffusionPipeline', 'StableDiffusionXLPipeline', 'LatentConsistencyModelPipeline'}:
             kind = 'img2img'
             required = ['vae_encoder']
-        missing = [name for name in required if not all((root / name / ('openvino_model.' + suffix)).is_file() for suffix in ('xml', 'bin'))]
-        missing.extend(name for name in required_files if not (root / name).is_file())
+        try:
+            missing = [name for name in required if not all((root / name / ('openvino_model.' + suffix)).is_file() for suffix in ('xml', 'bin'))]
+            missing.extend(name for name in required_files if not (root / name).is_file())
+        except OSError:
+            missing = ['inaccessible model files']
         if missing:
             reason = 'Image editing needs a complete export. Missing components: ' + ', '.join(missing)
             kind = None

@@ -10,6 +10,7 @@ from .deadlines import time_budget
 from .memory import observe_load_memory
 from .runtime_settings import effective_cpu_thread_default
 from . import placement
+from .catalog import export_problem
 from .mtp import devices as mtp_devices, device as mtp_device, enabled as mtp_enabled
 
 
@@ -190,7 +191,9 @@ class Scheduler:
             record = self.resident.get(model['id'])
             if ('_placement' not in model and record and self.states.get(model['id']) == 'loaded'
                     and load_config(record[0]) == load_config(model) and record[1].process.is_alive()):
-                effective = self._resolved(model, record[0])
+                # Lease the actual worker. Cleanup must not reopen the export
+                # just to find its devices. ensure() rechecks admission on use.
+                effective = record[0]
                 pinned[model['id']] = effective
             resources.update(placement.lease_devices(effective, self.config))
         previous = {}
@@ -306,7 +309,14 @@ class Scheduler:
             elif not self._resource_devices(old) <= available:
                 self.unload(mid, emit, reason='placement device removed')
             else:
-                desired = self._resolved(desired, old, candidate)
+                if (old.get('placement', {}).get('mode') == placement.EXPERT_MODE
+                        and old.get('memory_gib') == desired.get('memory_gib')
+                        and not placement.expert_export(old)):
+                    # An unrelated edit cannot re-plan disconnected weights.
+                    # Keep the resident's reservations for the budget check below.
+                    desired = self._with_cpu_threads({**desired, '_placement': old['_placement']}, candidate)
+                else:
+                    desired = self._resolved(desired, old, candidate)
                 if old.get('_cpu_inference_threads') != desired.get('_cpu_inference_threads'):
                     self.unload(mid, emit, reason='CPU device inference threads changed')
                     continue
@@ -382,6 +392,10 @@ class Scheduler:
                 self.resident[mid] = (resolved, existing[1])
                 self.last_used[mid] = time.monotonic()
             return existing[1]
+        # Native implicit loads need the same preflight as explicit Load,
+        # before evicting any worker. Injected workers may not use an IR.
+        if self.factory is ProcessWorker and (reason := export_problem(model)):
+            raise ValueError(reason)
         switch_operation = False
         if existing:
             if self.states.get(mid) == 'cleanup-failed':

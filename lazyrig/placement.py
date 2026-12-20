@@ -35,6 +35,12 @@ def _expert_counts(value):
     return {n for n in values if type(n) is int and n > 1}
 
 
+# Let transient I/O failures reach expert_export instead of caching a negative
+# result after access returns. A replaced file may keep its old size and mtime.
+def _stamp(stat):
+    return stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns
+
+
 @lru_cache(maxsize=128)
 def _moe_config(path, stamp, size):
     try:
@@ -50,7 +56,7 @@ def _moe_config(path, stamp, size):
                     counts.update(_expert_counts(config.get(key)))
                 stack.extend(config[key] for key in _LANGUAGE_CONFIGS if key in config)
         return frozenset(counts)
-    except (OSError, ValueError):
+    except ValueError:
         return frozenset()
 
 
@@ -76,7 +82,7 @@ def _companion_ir(path, stamp, size, weights_size):
         return False
     try:
         return _constant_ranges_fit(ET.parse(path).getroot(), weights_size)
-    except (OSError, ValueError, ET.ParseError):
+    except (ValueError, ET.ParseError):
         return False
 
 
@@ -268,7 +274,7 @@ def _moe_ir(path, stamp, size, weights_size, expert_counts):
                                         any(ops.get(y) == 'reducesum' for y in children.get(route, ()))):
                                     return True, ngram
         return False, ngram
-    except (OSError, ValueError, KeyError, ET.ParseError):
+    except (ValueError, KeyError, ET.ParseError):
         return False, False
 
 
@@ -288,16 +294,16 @@ def _expert_files(model):
     counts = frozenset()
     if config_path.is_file():
         stat = config_path.stat()
-        counts = _moe_config(config_path, stat.st_mtime_ns, stat.st_size)
+        counts = _moe_config(config_path, _stamp(stat), stat.st_size)
     stat = graph.stat()
-    feasible, needs_ngram = _moe_ir(graph, stat.st_mtime_ns, stat.st_size, weights.stat().st_size, counts)
+    feasible, needs_ngram = _moe_ir(graph, _stamp(stat), stat.st_size, weights.stat().st_size, counts)
     if not feasible:
         return None
     if needs_ngram or (pipeline != 'llm' and (ngram_graph.exists() or ngram.exists())):
         if not all(p.is_file() and p.stat().st_size > 0 for p in (ngram_graph, ngram)):
             return None
         stat = ngram_graph.stat()
-        if not _companion_ir(ngram_graph, stat.st_mtime_ns, stat.st_size, ngram.stat().st_size):
+        if not _companion_ir(ngram_graph, _stamp(stat), stat.st_size, ngram.stat().st_size):
             return None
         return graph, weights, ngram
     return graph, weights, None
@@ -364,7 +370,7 @@ def require_automatic_allocation(model):
         raise ValueError('Manual device percentages are unavailable. Use automatic allocation for the selected devices.')
 
 
-def validate_placement(model, config):
+def validate_placement(model, config, *, check_export=True):
     if 'placement' not in model:
         return
     p = model['placement']
@@ -397,7 +403,7 @@ def validate_placement(model, config):
                 hardware[selected[0]].get('device_type') not in {'gpu', 'discrete'} or
                 'CPU' not in hardware):
             raise ValueError('Expert offload requires one discrete GPU and host CPU memory')
-        if not expert_export(model):
+        if model.get('pipeline') not in {'llm', 'vlm', 'vlm-text'} or (check_export and not expert_export(model)):
             raise ValueError('Expert offload requires compatible packed MoE experts and all OpenVINO language weight files')
         if p.get('allow_fallback') or p.get('shared_memory', 'budget') != 'budget' or p.get('shares'):
             raise ValueError('Expert offload cannot be combined with fallback, shared-memory overrides or device shares')

@@ -108,6 +108,10 @@ def klein_generation_defaults(model):
     return {'steps': 4, 'guidance_scale': 1.0} if distilled else {'steps': 50, 'guidance_scale': 4.0}
 
 
+_FLOW_TYPES = ['AUTO', 'FLOW_MATCH_EULER_DISCRETE']
+_CLASSIC_TYPES = ['AUTO', 'DDIM', 'EULER_DISCRETE', 'EULER_ANCESTRAL_DISCRETE', 'PNDM', 'LCM']
+
+
 def describe(model):
     source = export_config(model)
     qwen = is_qwen_image_21(model)
@@ -116,10 +120,10 @@ def describe(model):
     if defaults and defaults.get('guidance_scale') == 1.0:
         reference.update(use_dynamic_shifting=False, shift_terminal=None)
     flow = qwen or source.get('_class_name') == 'FlowMatchEulerDiscreteScheduler'
-    types = ['AUTO', 'FLOW_MATCH_EULER_DISCRETE'] if flow else ['AUTO']
+    types = _FLOW_TYPES.copy() if flow else ['AUTO']
     if source.get('_class_name') in {'PNDMScheduler', 'DDIMScheduler', 'EulerDiscreteScheduler',
                                     'EulerAncestralDiscreteScheduler', 'LCMScheduler', 'LMSDiscreteScheduler'}:
-        types = ['AUTO', 'DDIM', 'EULER_DISCRETE', 'EULER_ANCESTRAL_DISCRETE', 'PNDM', 'LCM']
+        types = _CLASSIC_TYPES.copy()
     options = model.get('diffusion_scheduler', {})
     return {'export_config': source, 'effective_config': {**source, **options.get('config', {})},
             'selected_type': options.get('type', 'AUTO'), 'types': types,
@@ -132,7 +136,7 @@ def describe(model):
             'note': 'AUTO uses scheduler/scheduler_config.json from this export. Overrides are applied to a temporary copy; model files are not changed.'}
 
 
-def validate_settings(model):
+def validate_settings(model, *, check_export=True):
     options = model.get('diffusion_scheduler', {})
     if not isinstance(options, dict) or set(options) - {'type', 'config'}:
         raise ValueError('diffusion_scheduler accepts type and config')
@@ -141,17 +145,21 @@ def validate_settings(model):
     overrides = options.get('config', {})
     if not isinstance(overrides, dict):
         raise ValueError('diffusion_scheduler.config must be a JSON object')
-    info = describe(model)
+    if not overrides and options.get('type', 'AUTO') == 'AUTO':
+        return
+    # Validate stored keys, types and values even on a disconnected drive.
+    info = describe(model) if check_export else {
+        'types': _CLASSIC_TYPES + _FLOW_TYPES[1:], 'controls': FLOW_CONTROLS,
+        'effective_config': overrides, 'qwen_reference': QWEN_REFERENCE,
+    }
     if options.get('type', 'AUTO') not in info['types']:
         raise ValueError('Unsupported diffusion scheduler for this export; choose ' + ', '.join(info['types']))
     if set(overrides) - {c['key'] for c in info['controls']}:
         raise ValueError('Unsupported diffusion scheduler override: ' + ', '.join(sorted(set(overrides) - {c['key'] for c in info['controls']})))
-    if not overrides and options.get('type', 'AUTO') == 'AUTO':
-        return
-    if not info['export_config']:
+    if check_export and not info['export_config']:
         raise ValueError('Diffusion scheduler overrides require scheduler/scheduler_config.json in the export')
     effective = info['effective_config']
-    if is_qwen_image_21(model):
+    if not check_export or is_qwen_image_21(model):
         for control in FLOW_CONTROLS:
             key = control['key']
             value = effective.get(key, info['qwen_reference'][key])
@@ -171,7 +179,8 @@ def validate_settings(model):
         terminal = effective.get('shift_terminal')
         if terminal is not None and not 0 <= terminal < 1:
             raise ValueError('shift_terminal must be at least 0 and below 1, or null')
-        if effective.get('max_image_seq_len', 8192) <= effective.get('base_image_seq_len', 256):
+        if (check_export or {'max_image_seq_len', 'base_image_seq_len'} <= effective.keys()) and (
+                effective.get('max_image_seq_len', 8192) <= effective.get('base_image_seq_len', 256)):
             raise ValueError('max_image_seq_len must be greater than base_image_seq_len')
 
 

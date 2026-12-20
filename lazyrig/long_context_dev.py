@@ -634,28 +634,21 @@ def validate_registration(model, *, allow_blocked=False):
         if allow_blocked:
             return
         raise ValueError("The registered path changed. Save stock settings and reverify the model.")
-    try:
-        family, hint, _, _ = _registered_layout(model["path"], _manifest())
-    except (OSError, ValueError, KeyError, TypeError):
-        if allow_blocked:
-            return
-        raise
-    stored = pref.get("layout_identity")
-    if (stored is not None or family != TILED_INDEXED) and stored != [family, hint.ir_sha256]:
-        if allow_blocked:
-            return
-        raise ValueError("Experimental cache layout changed. Disable the switch and reverify the model.")
     banks = model.get(SPLIT)
     if type(banks) is not int or banks < 0 or pref.get("banks") != banks:
         raise ValueError("Invalid experimental registration. Restore stock settings.")
-    try:
-        _split(banks,hint.bank_count)
-        if type(model.get(ADAPTIVE, True)) is not bool:
-            raise ValueError("Invalid K/V placement mode.")
-        _validate_tuning(model, hint.max_context, banks, family, hint)
-    except ValueError:
-        if not allow_blocked:
-            raise
+    if type(model.get(ADAPTIVE, True)) is not bool:
+        raise ValueError("Invalid K/V placement mode.")
+    if allow_blocked:
+        # Restoring settings needs no model mount. Save, status and Load check
+        # the current export and proof using the strict path below.
+        return
+    family, hint, _, _ = _registered_layout(model["path"], _manifest())
+    stored = pref.get("layout_identity")
+    if (stored is not None or family != TILED_INDEXED) and stored != [family, hint.ir_sha256]:
+        raise ValueError("Experimental cache layout changed. Disable the switch and reverify the model.")
+    _split(banks, hint.bank_count)
+    _validate_tuning(model, hint.max_context, banks, family, hint)
 
 
 def profile_ui(model, config):

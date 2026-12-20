@@ -22,7 +22,7 @@ from .worker import Cancelled, NativeWorkerError
 from .runtime_update import QwenRuntimeRequired, RuntimeUpdater
 from .worker_status import WorkerProcessError
 from .terminal import Reporter
-from .catalog import inspect_export, is_qwen4_export, is_qwen38_export
+from .catalog import export_problem, inspect_export, is_qwen4_export, is_qwen38_export
 from .memory import detected_budget, device_reservation, MemoryPressureError
 from .downloads import DownloadManager
 from .tool_calls import ToolCallError, parse_tool_calls
@@ -213,8 +213,10 @@ class Service:
                 reasons.append('worker_cleanup_failed')
             if model_id:
                 try:
-                    self.model(model_id)
+                    model = self.model(model_id)
                 except ValueError:
+                    model = None
+                if model is None or export_problem(model):
                     reasons.append('model_unavailable')
             full = len(self.running) + self._reservations >= self.config.get('max_jobs', 8)
             if full:
@@ -304,6 +306,10 @@ class Service:
                           if m['task'] == 'text-generation' else {}),
                        'placement_info': {**placement.info(m, self.config), 'effective': effective.get(m['id'])},
                        'effective_placement': effective.get(m['id'])} for m in self.config['models']]
+            for model in models:
+                reason = export_problem(model, expert_supported=model['placement_info']['expert_offload_supported'])
+                if reason:
+                    model['unavailable_reason'] = reason
             result = {"version": __version__, "build": __build__, "mode": self.config["mode"],
                     "models": models, "hardware": self.detected,
                     "qwen_runtime": self.runtime_updater.qwen_status() if any(
@@ -583,7 +589,7 @@ class Service:
                 for key in ("budget_gib", "policy", "inference_threads"):
                     if key in body:
                         d[key] = body[key]
-            validate(candidate)
+            validate(candidate, check_exports={mid})
             if mid and candidate["mode"] == "openvino":
                 ensure_mtp_export(m)
             previous_config = self.config
@@ -660,7 +666,7 @@ class Service:
                     candidate[key] = body[key]
             if "chat_tool_limits" in body:
                 candidate["chat_tool_limits"] = chat_tool_limits(body["chat_tool_limits"], self.chat_tool_limits())
-            validate(candidate)
+            validate(candidate, check_exports=())
             restart = any(candidate.get(k, "") != self.config.get(k, "") for k in ("host", "port", "tls_cert", "tls_key", "max_connections", "http_timeout_seconds"))
             self._commit_config(candidate)
             self.restart_required = restart or getattr(self, "restart_required", False)
@@ -930,7 +936,7 @@ class Service:
     def _register_model(self, model):
         candidate = copy.deepcopy(self.config)
         candidate['models'].append(model)
-        validate(candidate)
+        validate(candidate, check_exports={model['id']})
         if candidate['mode'] == 'openvino':
             ensure_mtp_export(model)
         self._commit_config(candidate)
@@ -1009,6 +1015,8 @@ class Service:
             raise ValueError("Unknown model action")
         model = self.model(mid)
         if action == "load":
+            if reason := export_problem(model):
+                raise ValueError(reason)
             self._check_image_runtime(model)
             if long_context_dev.active(model):
                 # Retry permission belongs to this explicit action, never to the registry.

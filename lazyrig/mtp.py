@@ -7,7 +7,10 @@ MAX_DRAFT_TOKENS = 64
 
 def available(model):
     path = Path(model.get("path") or "__no_model__")
-    return all((path / ("openvino_mtp_model." + suffix)).is_file() for suffix in ("xml", "bin"))
+    try:
+        return all((path / ("openvino_mtp_model." + suffix)).is_file() for suffix in ("xml", "bin"))
+    except OSError:
+        return False
 
 
 def enabled(model):

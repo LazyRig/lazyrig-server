@@ -66,14 +66,14 @@ function kvDeviceReason(lc,id,streaming){
   if(!target)return 'Select an available physical GPU. CPU and split placement require K/V offload to be off.';
   return target.reason||(streaming&&!target.expert?'This GPU cannot stream expert weights for this model.':'');
 }
-function placementProblem(m,value,mtp=m.mtp?.enabled){
+function placementProblem(m,value,mtp=m.mtp?.enabled,relinking=false){
   if(m.long_context?.enabled){
     const problem=kvDeviceReason(m.long_context,value.devices[0],value.mode==='expert_offload');
     if(problem)return problem;
   }
   if(!value.devices.length)return 'Select at least one device.';
   if(value.mode==='expert_offload'){
-    if(!m.placement_info?.expert_offload_supported)return 'This mode requires a compatible OpenVINO MoE graph and its weight files.';
+    if(!relinking&&!m.placement_info?.expert_offload_supported)return 'This mode requires a compatible OpenVINO MoE graph and its weight files.';
     if(mtp)return 'Turn off MTP before using Expert offload.';
     const gpu=placementDevices().find(d=>d.id===value.devices[0]);
     if(value.devices.length!==1||!gpu?.id.startsWith('GPU')||!['discrete','gpu'].includes(gpu.device_type)||gpu.detected===false)return 'Select one detected discrete GPU.';
@@ -165,7 +165,7 @@ function bindDevicePicker(container,m,initial,onApply){
   const expert=picker.querySelector('[data-expert-percent]'),expertRow=picker.querySelector('[data-expert-percent-row]');
   const fixedMode=picker.querySelector('[data-placement-current]');
   const expertOption=mode?.querySelector('[value="expert_offload"]');
-  if(!m.placement_info?.expert_offload_supported)expertOption?.remove();
+  if(!m.placement_info?.expert_offload_supported&&initial.mode!=='expert_offload')expertOption?.remove();
   const mtpEnabled=()=>container.closest('form')?.elements.mtp_enabled?.value==='true'||(!container.closest('form')?.elements.mtp_enabled&&m.mtp?.enabled);
   let saved=normalizedPlacement(m,initial),draft=structuredClone(saved),busy=false,errorMessage='';
   const render=()=>{
@@ -329,7 +329,14 @@ function bindPlacementEditor(form,m){
   });
   render();
   form.elements.memory_gib.addEventListener('input',render);form.elements.mtp_enabled?.addEventListener('change',render);
-  const read=()=>{if(m.placement_info?.custom_properties)return undefined;const problem=placementProblem(m,value,form.elements.mtp_enabled?.value==='true');if(problem)throw new Error(problem);return placementPayload(value);};
+  const read=()=>{
+    if(m.placement_info?.custom_properties)return undefined;
+    // A replacement path is validated by the server, not the old export's metadata.
+    const relinking=form.elements.path.value.trim()!==m.path;
+    const problem=placementProblem(m,value,form.elements.mtp_enabled?.value==='true',relinking);
+    if(problem)throw new Error(problem);
+    return placementPayload(value);
+  };
   read.reset=defaults=>{
     if(m.placement_info?.custom_properties)throw new Error('Clear custom device properties first.');
     const previous=device.value;
@@ -468,7 +475,8 @@ function createModelRow(id){
   row.dataset.modelRow=id;
   row.innerHTML=`<td><div class="model-identity"><span class="model-avatar"></span><div>
     <button class="model-name" data-edit="${alias}"></button><small class="model-alias">${alias}</small>
-    <div class="model-meta"></div></div></div></td>
+    <div class="model-meta"></div>
+    <div data-model-warning class="fine placement-warning" hidden></div></div></div></td>
     <td data-model-device="${alias}"></td><td data-model-status="${alias}"></td>
     <td><div class="controls">
       ${UI.button('play','Load '+id,`data-load="${alias}"`,'load-model')}
@@ -505,7 +513,12 @@ function updateModelRow(row,model,deviceChoices){
   const caption=type+profile+expert+(d?' · K/V offload (Experimental) · '+d.status:'')+(plan?.warning?' · Check memory budget':'')+(model.enabled===false?' · API disabled':'');
   const load=row.querySelector('[data-load]');
   const verb=!d||d.passed||d.status==='Verified'?'Load':d.status==='Incompatible'?'Retry experimental':'Try experimental';
-  load.title=[verb+' '+model.id,d?.message,plan?.summary,plan?.warning].filter(Boolean).join(' · ');
+  const warning=row.querySelector('[data-model-warning]'), reason=model.unavailable_reason||'';
+  if(warning.textContent!==reason){
+    warning.textContent=reason;
+    warning.hidden=!reason;
+  }
+  load.title=reason||[verb+' '+model.id,d?.message,plan?.summary,plan?.warning].filter(Boolean).join(' · ');
   load.setAttribute('aria-label',verb+' '+model.id);
   const details=row.querySelector('.model-meta');
   details.title=lc?.adaptive!==false?kvLiveDetail(model.kv_live):'';
@@ -517,7 +530,8 @@ function updateModelRow(row,model,deviceChoices){
     if(defaultTool)details.insertAdjacentHTML('beforeend',`<span class="default-tool" title="Default image tool">${UI.icon('image')} Default tool</span>`);
   }
 
-  const current=modelState(model.id), statusCell=row.querySelector('[data-model-status]');
+  const actual=modelState(model.id), statusCell=row.querySelector('[data-model-status]');
+  const current=reason&&actual==='unloaded'?'Unavailable':actual;
   if(statusCell.dataset.state!==current){
     statusCell.dataset.state=current;
     statusCell.innerHTML=status(current);

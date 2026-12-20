@@ -27,20 +27,20 @@ def compatible_defaults(model):
     return values
 
 
-def validate_options(model, values):
+def validate_options(model, values, *, check_export=True):
     if 'guidance_scale' in values:
         value = values['guidance_scale']
         if type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 100:
             raise ValueError('guidance_scale must be a finite number from 0 to 100')
     if 'negative_prompt' in values:
-        if image_architecture(model) == 'Flux2KleinPipeline':
+        if check_export and image_architecture(model) == 'Flux2KleinPipeline':
             raise ValueError('FLUX.2 [klein] does not accept a negative_prompt in OpenVINO GenAI')
         if not isinstance(values['negative_prompt'], str):
             raise ValueError('negative_prompt must be a string')
         if values.get('guidance_scale', 4 if is_qwen_image_21(model) else 7.5) <= 1:
             raise ValueError('negative_prompt requires guidance_scale greater than 1 in OpenVINO; disable the negative prompt or increase guidance')
     if 'max_sequence_length' in values:
-        if not is_qwen_image_21(model):
+        if check_export and not is_qwen_image_21(model):
             raise ValueError('LazyRig currently exposes max_sequence_length for Qwen-Image-2.1 only')
         value = values['max_sequence_length']
         if type(value) is not int or not 1 <= value <= 1048576:
