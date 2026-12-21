@@ -41,6 +41,20 @@ Select the alias for **Generate image** or **Edit image** in Chat. Multi-referen
 
 Match the adapter to the checkpoint it was trained for. LazyRig checks paired `transformer.…lora_A.weight` and `lora_B.weight` tensors (also `down` and `up`) against the export's transformer layer names. GenAI checks the weights during native loading. The adapter file stays on the server. [GenAI adapter guide](https://openvinotoolkit.github.io/openvino.genai/docs/guides/lora-adapters/)
 
+### Quick setup: Klein 4B background removal on Iris Xe
+
+1. Register the [distilled 4B INT4 LoRA-ready export](https://huggingface.co/xgirls/FLUX.2-klein-4B-OpenVINO-INT4-LoRA/tree/ce9983685156b50dd947b2992ef7412bab7313bd) on the Iris Xe as a single device. Use the complete OpenVINO export, including the VAE encoder.
+2. In PowerShell, from the extracted LazyRig server folder, run the command below with the path to your export. It downloads only the [fal background-removal adapter](https://huggingface.co/fal/flux-2-klein-4B-background-remove-lora), verifies it, prepares the Diffusers file and prints its path. No model or adapter weights are included in LazyRig.
+
+   ```powershell
+   .\.venv\Scripts\python.exe .\tools\prepare_klein4b_background_lora.py 'C:\Models\Klein-4B'
+   ```
+
+3. Use **Models → Klein 4B → General → Create LoRA preset**, paste the printed path, set strength **1**, and name the alias e.g. `klein-background-remove`. In that alias's Model Settings choose **Klein 4B LoRA | Compact (384 px)** and save. This applies 4 steps and guidance 1.0; it does not change devices or adapter files.
+4. In Chat choose **Edit image**, select the alias, attach one picture, set **Image size → Custom dimensions** to **384 × 384**, and send `Remove the background from the image`. Choose explicit dimensions for the first test because **Automatic** follows the input image. The output is RGB, not a transparency mask.
+
+Compact is a starting point for limited memory, not a guarantee on every 16 GB machine. The **Klein 9B | Desktop** and **Klein 9B LoRA | Desktop** presets use 512 × 512, 4 steps and guidance 1.0. Treat 32 GB of system RAM as the starting target and check device capacity, especially for multiple references. Use a matching 9B adapter for that model. A preset changes only the generation defaults; it leaves the adapter strength, devices, and multi-reference switch alone.
+
 ### Compare a Klein LoRA on Intel Iris Xe
 
 This comparison uses the distilled **FLUX.2 [klein] 4B** export and a checkpoint-matched pixel-art adapter. Download the local Diffusers transformer adapter from its model card. The example prompt includes its trigger phrase. [Pixel Art Sprite LoRA](https://huggingface.co/Limbicnation/pixel-art-lora)

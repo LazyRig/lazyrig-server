@@ -21,6 +21,16 @@
       "role": "x86 helper headers. oneDNN also carries its own snapshot.",
       "terms": "BSD-3-Clause"
     },
+    "diffusers_mapping": {
+      "origin": "https://github.com/huggingface/diffusers/blob/v0.40.0/src/diffusers/loaders/lora_conversion_utils.py",
+      "retain": [
+        "LICENSE",
+        "THIRD_PARTY_NOTICES.md"
+      ],
+      "review": "Retain Apache-2.0 license and the upstream mapping attribution.",
+      "role": "Klein transformer adapter tensor-name mapping adapted for the optional preparation helper.",
+      "terms": "Apache-2.0"
+    },
     "genai": {
       "origin": "https://github.com/openvinotoolkit/openvino.genai/tree/f445a9cbccdeb5bddf955a1375b12cf3b6ad3046",
       "retain": [
@@ -772,6 +782,10 @@
     "tools/image_job.py": [
       "app"
     ],
+    "tools/prepare_klein4b_background_lora.py": [
+      "app",
+      "diffusers_mapping"
+    ],
     "update-runtime.bat": [
       "app"
     ]
@@ -1171,6 +1185,9 @@
       "app"
     ],
     "tests/test_import_and_templates.py": [
+      "app"
+    ],
+    "tests/test_iris_klein_lora.py": [
       "app"
     ],
     "tests/test_klein_multi_reference.py": [

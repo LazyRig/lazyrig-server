@@ -3,6 +3,7 @@
 ## v0.43.1
 
 ### Added
+- Added distilled Klein 4B and 9B desktop presets, compact 4B presets for limited memory, and an optional [setup helper for the 4B background-removal LoRA](docs/IMAGE-SETTINGS.md#quick-setup-klein-4b-background-removal-on-iris-xe). No model or adapter weights are bundled.
 - Choose Automatic or Manual placement under [K/V offload (Experimental)](docs/KV-OFFLOAD.md) on supported Windows systems. Automatic starts with the packed cache on the GPU and can move one bank at a time as memory use changes. It is the default when offload is enabled without a saved mode. Manual retains the saved bank count. The opt-in 512K Manual preset selects five RAM banks and the 512K Auto preset lets the worker decide.
 - Add text PDFs, UTF-8 documents and short MP4 clips alongside still images in Chat using the picker or drag and drop. Compatible vision models receive ordered video frames. Audio and OCR are outside this workflow. See [file limits](docs/API.md#local-files-and-ordered-video).
 
@@ -11,6 +12,7 @@
 - Chat sends only new text during normal streaming and reuses finished Markdown blocks. This reduces data transfer and CPU work on long replies. Reloading a chat still restores the saved conversation.
 
 ### Fixed
+- On Intel Iris Xe, native LoRA now compiles with the selected strength for distilled Klein 4B single-image edits and distilled Klein 9B generation and single-image edits. This addresses resource errors, black images, and tiled output seen with the dynamic adapter path. Multi-reference edits retain their static adapter path. Addresses [issue #4](https://github.com/LazyRig/lazyrig-server/issues/4).
 - On supported Windows models, K/V offload now reuses matching prompt checkpoints when a conversation still contains images. A changed image or a different image order starts cold. Document edits affect reuse according to the text the model receives.
 - The device picker explains when execution is limited to a single device and how to change it. With K/V offload on, you can still choose the primary GPU.
 - Streaming no longer rewrites the whole browser thread and its attachments for routine progress. The server batches stream events before publishing them. Submissions, replay, steering and terminal results retain durable checkpoints. Addresses [issue #2](https://github.com/LazyRig/lazyrig-server/issues/2).

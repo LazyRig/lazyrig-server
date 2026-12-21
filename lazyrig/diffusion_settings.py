@@ -84,6 +84,20 @@ def qwen_generation_defaults(model):
     return defaults
 
 
+def klein_transformer_size(model):
+    """Recognize the two known distilled transformer layouts, never a folder name."""
+    if not model.get('path'):
+        return None
+    config = _read_config(Path(model['path']) / 'transformer/config.json')
+    signature = tuple(config.get(k) for k in ('_class_name', 'num_layers', 'num_single_layers',
+                                               'num_attention_heads', 'joint_attention_dim', 'guidance_embeds'))
+    for shape, label in [(('Flux2Transformer2DModel', 5, 20, 24, 7680, False), '4B'),
+                         (('Flux2Transformer2DModel', 8, 24, 32, 12288, False), '9B')]:
+        if signature == shape:
+            return label
+    return None
+
+
 def klein_generation_defaults(model):
     if image_architecture(model) != 'Flux2KleinPipeline' or not model.get('path'):
         return None
@@ -105,7 +119,26 @@ def klein_generation_defaults(model):
                     break
     if distilled is None:
         return None
-    return {'steps': 4, 'guidance_scale': 1.0} if distilled else {'steps': 50, 'guidance_scale': 4.0}
+    if not distilled:
+        return {'steps': 50, 'guidance_scale': 4.0}
+    defaults = {'steps': 4, 'guidance_scale': 1.0}
+    if klein_transformer_size(model):
+        defaults.update(width=512, height=512)
+    return defaults
+
+
+def klein_presets(model, defaults):
+    size = klein_transformer_size(model) if defaults and defaults.get('steps') == 4 else None
+    if not size:
+        return []
+    lora = bool(model.get('lora'))
+    label = f'Klein {size}' + (' LoRA' if lora else '')
+    # No paths, devices or hidden limits. An adapter keeps its own chosen strength.
+    presets = [{'id': 'klein-desktop', 'label': label + ' | Desktop', 'generation': dict(defaults)}]
+    if size == '4B':
+        presets.append({'id': 'klein-compact', 'label': label + ' | Compact (384 px)',
+                        'generation': {**defaults, 'width': 384, 'height': 384}})
+    return presets
 
 
 _FLOW_TYPES = ['AUTO', 'FLOW_MATCH_EULER_DISCRETE']
@@ -125,6 +158,7 @@ def describe(model):
                                     'EulerAncestralDiscreteScheduler', 'LCMScheduler', 'LMSDiscreteScheduler'}:
         types = _CLASSIC_TYPES.copy()
     options = model.get('diffusion_scheduler', {})
+    klein = klein_generation_defaults(model)
     return {'export_config': source, 'effective_config': {**source, **options.get('config', {})},
             'selected_type': options.get('type', 'AUTO'), 'types': types,
             # Qwen calls calculate_shift then set_timesteps_with_mu directly.
@@ -132,7 +166,8 @@ def describe(model):
             'controls': copy.deepcopy(FLOW_CONTROLS) if qwen else [],
             'qwen_reference': reference,
             'qwen_generation_defaults': defaults,
-            'klein_generation_defaults': klein_generation_defaults(model),
+            'klein_generation_defaults': klein,
+            'klein_presets': klein_presets(model, klein),
             'note': 'AUTO uses scheduler/scheduler_config.json from this export. Overrides are applied to a temporary copy; model files are not changed.'}
 
 

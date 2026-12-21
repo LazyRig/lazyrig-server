@@ -929,8 +929,8 @@ function bindImageScheduler(form,m){
   $('#reset-image-scheduler').onclick=()=>{type.value='AUTO';field.value='{}';sync();};
   const kleinDefaults=m.diffusion_scheduler_info?.klein_generation_defaults;
   if(kleinDefaults)form.querySelector('[data-klein-defaults]').onclick=()=>{
-    form.elements.gen_steps.value=kleinDefaults.steps;
-    form.elements.gen_guidance_scale.value=kleinDefaults.guidance_scale;
+    for(const [key,val] of Object.entries(kleinDefaults))form.elements['gen_'+key].value=String(val);
+    form.elements.gen_steps.dispatchEvent(new Event('input',{bubbles:true}));
   };
   if(m.diffusion_scheduler_info?.qwen_reference)$('#qwen-reference-settings').onclick=()=>{
     type.value='AUTO';field.value='{}';sync();

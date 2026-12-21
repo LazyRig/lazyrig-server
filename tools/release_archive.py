@@ -22,6 +22,7 @@ USER_DOCS = {
 }
 USER_ASSETS = {
     'configs/openvino.example.json', 'tools/image_job.py',
+    'tools/prepare_klein4b_background_lora.py',
     'lazyrig/prompts/image_generation.txt', 'lazyrig/prompts/image_editing.txt',
 } | {'lazyrig/web/' + name for name in (
     'index.html', 'favicon.svg', 'style.css', 'redesign.css', 'ui.js', 'app.js', 'help.js',
@@ -47,7 +48,7 @@ PINNED_ASSETS = {
     'NOTICE':
         'ba8335e59576501a947fafbcddfd9816d601793055013e2ca0a7a981a438c480',
     'licenses/COMPONENTS.json':
-        'd1395e12c55ac00ae01e6e170f82bde6e5a71cc1bc6db02392021c1380d03372',
+        '145a945a4edb784b91f7761587de0819ff077928e8284060fa87dbcf021a1d54',
     'licenses/NATIVE-SOURCES.json':
         'df014f61eeed71b2a5ab24cc22e25f5090e75e296a790ab774c6eb8a894353fd',
     'licenses/native/OpenCL/cl_headers/LICENSE':

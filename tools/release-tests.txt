@@ -116,6 +116,7 @@ test_image_provenance.py
 test_image_recovery.py
 test_image_settings.py
 test_import_and_templates.py
+test_iris_klein_lora.py
 test_klein_multi_reference.py
 test_klein_view.py
 test_live_kv.py

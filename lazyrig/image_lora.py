@@ -74,11 +74,39 @@ def check_files(model):
     return str(path)
 
 
+def _static_iris_klein_lora(model, device):
+    # AUTO may fail or emit invalid pixels with these native Iris Xe Klein LoRA paths.
+    operation = model.get('_image_operation', 'generate')
+    if operation not in {'generate', 'edit'} or str(device).split('.')[0] != 'GPU':
+        return False
+    try:
+        path = Path(model['path']) / 'transformer' / 'config.json'
+        with path.open('rb') as stream:
+            config = json.loads(stream.read(65536))
+        signature = tuple(config.get(key) for key in ('_class_name', 'num_layers', 'num_single_layers',
+                                                        'num_attention_heads', 'joint_attention_dim', 'guidance_embeds'))
+        is_4b_edit = operation == 'edit' and signature == ('Flux2Transformer2DModel', 5, 20, 24, 7680, False)
+        is_9b = signature == ('Flux2Transformer2DModel', 8, 24, 32, 12288, False)
+        if not (is_4b_edit or is_9b):
+            return False
+        import openvino as ov
+        core = ov.Core()
+        name = str(core.get_property(device, 'FULL_DEVICE_NAME')).casefold()
+        return 'intel' in name and 'iris' in name and 'xe' in name
+    except (OSError, ValueError, AttributeError, RuntimeError):
+        return False
+
+
 def load_pipeline(genai, cls, model, device, properties):
     path = check_files(model)
     strength = model['lora']['strength']
     try:
-        config = genai.AdapterConfig()
+        if _static_iris_klein_lora(model, device):
+            if not strength:
+                return cls(model['path'], device, **properties)
+            config = genai.AdapterConfig(genai.AdapterConfig.Mode.MODE_STATIC)
+        else:
+            config = genai.AdapterConfig()
         config.add(genai.Adapter(path), strength)
         pipeline = cls(model['path'], device, **properties, adapters=config)
         effective = pipeline.get_generation_config().adapters

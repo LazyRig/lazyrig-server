@@ -29,6 +29,14 @@ Trademark references follow Intel's [usage guidance](https://www.intel.com/conte
 and [OpenVINO trademark entry](https://www.intel.com/content/www/us/en/trademarks/trademark-list.html),
 reviewed on 2026-10-04.
 
+## Klein adapter preparation helper
+
+The optional Klein 4B background-removal helper adapts the FLUX.2
+Klein layer mapping from [Hugging Face Diffusers v0.40.0](https://github.com/huggingface/diffusers/blob/v0.40.0/src/diffusers/loaders/lora_conversion_utils.py),
+copyright The HuggingFace Team, under Apache-2.0. LazyRig narrows the mapping
+to the supported adapter and checks its input/output hashes and graph shapes.
+The fal adapter weights are retrieved separately and are not distributed here.
+
 ## Other dependencies
 
 Local attachment extraction uses [pypdf](https://pypi.org/project/pypdf/7.4.1/) and

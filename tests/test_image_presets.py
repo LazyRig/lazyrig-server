@@ -105,6 +105,35 @@ class KleinPresetHTTPTests(unittest.TestCase):
             self.json('/v1/images/generations', {'model': 'product', 'prompt': 'Blue', 'lora': self.body['lora']})
         self.assertEqual(self.workers.lifecycle, [])
 
+    def test_builtin_klein_profiles_preserve_registered_overrides(self):
+        self.json('/api/models', self.body)
+        root = Path(self.service.model('klein')['path'])
+        index = root / 'model_index.json'
+        index.write_text(json.dumps({**json.loads(index.read_text()), 'is_distilled': True}))
+        config = root / 'transformer/config.json'
+
+        def models():
+            return {m['id']: m for m in self.json('/v1/models')['data']}
+
+        for size, layers, singles, heads, width, resolution in (
+                ('4B', 5, 20, 24, 7680, [512, 384]), ('9B', 8, 24, 32, 12288, [512])):
+            config.write_text(json.dumps(dict(_class_name='Flux2Transformer2DModel',
+                num_layers=layers, num_single_layers=singles, num_attention_heads=heads,
+                joint_attention_dim=width, guidance_embeds=False)))
+            rows = models()
+            for model_id in ('klein', 'product'):
+                recipes = rows[model_id]['diffusion_scheduler_info']['klein_presets']
+                self.assertEqual([r['generation']['width'] for r in recipes], resolution)
+                for r, pixels in zip(recipes, resolution):
+                    self.assertIn(size, r['label'])
+                    self.assertEqual(' LoRA' in r['label'], model_id == 'product')
+                    self.assertEqual(r['generation'], dict(width=pixels, height=pixels,
+                                                           steps=4, guidance_scale=1.0))
+                self.assertEqual(self.service.model(model_id)['generation']['steps'], 2)
+            self.assertEqual(rows['product']['lora_preset']['strength'], .75)
+        index.write_text(json.dumps({**json.loads(index.read_text()), 'is_distilled': False}))
+        self.assertEqual(models()['product']['diffusion_scheduler_info']['klein_presets'], [])
+
     def test_queue_and_async_result_are_measured_once(self):
         self.json('/api/models', self.body)
         model = self.service.model('product')

@@ -64,6 +64,8 @@ window.ModelPresets=(()=>{
         scheduler_config:{...d.scheduler_config,max_num_batched_tokens:p.batch,enable_prefix_caching:p.reuse}
       }});
     }
+    for(const p of model.diffusion_scheduler_info?.klein_presets||[])
+      recipes.push({id:p.id,name:p.label,image:true,settings:p.generation});
     return recipes;
   }
   function canonical(raw,model){
@@ -107,6 +109,7 @@ window.ModelPresets=(()=>{
   }
   function matches(v,p,model){
     const w=p.settings, cfg=v.scheduler_config;
+    if(p.image)return Object.entries(w).every(([key,val])=>v.generation?.[key]===val);
     if(p.on!==!!v.experimental_long_context||v.context_limit!==w.context_limit||v.memory_gib!==w.memory_gib||
         (v.pipeline??model.pipeline)!==w.pipeline||v.mtp?.enabled!==w.mtp.enabled||
         v.generation.max_tokens!==w.generation.max_tokens)return false;
@@ -143,6 +146,11 @@ window.ModelPresets=(()=>{
     return next;
   }
   function toRecipe(p,v,stockPlacement,automatic,banks){
+    if(p.image){
+      const next=structuredClone(v);
+      Object.assign(next.generation,p.settings);
+      return next;
+    }
     const s=p.settings, next=routed(v,p.on,banks,stockPlacement,automatic);
     next.context_limit=s.context_limit;
     next.memory_gib=s.memory_gib;
@@ -272,7 +280,7 @@ window.ModelPresets=(()=>{
           if(stockSequences===null)delete next.scheduler_config.max_num_seqs;
           else next.scheduler_config.max_num_seqs=stockSequences;
         }
-        if(!switching||p.on)checkTarget(next);
+        if((!switching||p.on)&&!p.image)checkTarget(next);
         // Compare the saved draft in the same transport format. A new
         // scheduler default or a placement wrapper is not an unsaved edit.
         const baseline=baselines[on];
