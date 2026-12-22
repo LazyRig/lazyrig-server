@@ -13,6 +13,7 @@ import threading
 from http.server import ThreadingHTTPServer
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from chat_controls import chat_action
 from playwright.sync_api import expect, sync_playwright
 from lazyrig.server import handler
 from support import DEFAULT, Service
@@ -243,13 +244,15 @@ def main():
                     for history_open in [True, False]:
                         if page.locator('#chat-history').is_visible() != history_open:
                             page.locator('#chat-history-toggle').click()
-                        expect(page.locator('#chat-history #chat-new')).to_have_count(0)
-                        expect(page.locator('.chat-toolbar #chat-new')).to_be_visible()
-                        expect(page.locator('.chat-toolbar #chat-new')).to_be_enabled()
+                        expect(page.locator('#chat-new')).to_have_count(1)
+                        expected = '#chat-history' if history_open else '.chat-toolbar'
+                        expect(page.locator(expected+' #chat-new')).to_have_count(1)
+                        expect(page.locator('#chat-new')).to_be_enabled()
+                        expect(page.locator('#chat-new' if history_open or width == 1600 else '#chat-more')).to_be_visible()
                         count = len(records(page))
                         if history_open:
                             page.screenshot(path=str(output / f'toolbar-history-open-{width}.png'))
-                        page.locator('#chat-new').click()
+                        chat_action(page, 'chat-new')
                         expect(page.locator('[data-thread]')).to_have_count(count + 1)
                         new_id = page.evaluate('localStorage.getItem("lazyrig.chat")')
                         assert records(page)[new_id]['folderId'] == 'folder'
@@ -266,7 +269,7 @@ def main():
                 expect(page.locator('#chat-thread-menu')).to_be_visible()
                 page.locator('#chat-new').click()
                 expect(page.locator('#chat-thread-menu')).not_to_be_visible()
-                evidence['checks'].append('One permanent toolbar New chat button works with history open/closed, mobile keyboard and conversation menus; selected folder destination is preserved')
+                evidence['checks'].append('One dockable New chat button works with history open/closed, mobile keyboard and conversation menus; selected folder destination is preserved')
                 context.close()
                 assert not errors, errors
                 evidence['checks'].append('No uncaught browser errors')

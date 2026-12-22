@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from playwright.sync_api import expect, sync_playwright
+from model_controls import model_section
 from lazyrig.server import handler
 from lazyrig.device_info import support_metadata
 from support import DEFAULT, Service
@@ -114,10 +115,10 @@ def scenario(browser, width, height, output_dir):
             checks.append('One device by default; experimental GPU and CPU remain selectable for automatic allocation')
 
             form = editor()
-            page.locator('[data-settings-tab="devices"]').click()
+            model_section(page, 'devices')
             expect(form.locator('[name="placement_mode"], [data-share-range]')).to_have_count(0)
             expect(form.locator('[data-placement-auto]')).to_contain_text('Try the primary device first')
-            page.locator('[data-settings-tab="runtime"]').click()
+            model_section(page, 'runtime')
             form.locator('[name="runtime_EXECUTION_MODE_HINT"]').select_option('ACCURACY')
             form.locator('[name="runtime_COMPILATION_NUM_THREADS"]').fill('2')
             form.locator('summary', has_text='CPU scheduling').click()
@@ -136,7 +137,7 @@ def scenario(browser, width, height, output_dir):
             checks.append('Runtime controls persist typed values without restoring manual sliders or percentages')
 
             form = editor()
-            page.locator('[data-settings-tab="devices"]').click()
+            model_section(page, 'devices')
             picker = form.locator('[data-device-picker]')
             open_picker(picker)
             picker.locator('[data-placement-primary]').select_option('GPU.2')

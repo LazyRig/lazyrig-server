@@ -9,10 +9,10 @@ third-party material retain their own licenses.
 LazyRig uses the [OpenVINO™ toolkit](https://docs.openvino.ai/) and OpenVINO GenAI
 for inference. Their upstream projects are licensed under Apache License 2.0:
 
-- [OpenVINO license](https://github.com/openvinotoolkit/openvino/blob/e4f6380e1d7978af2cb76fa121e1a2b78ffadcbd/LICENSE)
-- [OpenVINO GenAI license](https://github.com/openvinotoolkit/openvino.genai/blob/f445a9cbccdeb5bddf955a1375b12cf3b6ad3046/LICENSE)
-- [OpenVINO third-party notices](https://github.com/openvinotoolkit/openvino/blob/e4f6380e1d7978af2cb76fa121e1a2b78ffadcbd/licensing/third-party-programs.txt)
-- [OpenVINO GenAI third-party notices](https://github.com/openvinotoolkit/openvino.genai/blob/f445a9cbccdeb5bddf955a1375b12cf3b6ad3046/third-party-programs.txt)
+- [OpenVINO license](https://github.com/openvinotoolkit/openvino/blob/b7c6867b39113879702cf29f456469b88222e017/LICENSE)
+- [OpenVINO GenAI license](https://github.com/openvinotoolkit/openvino.genai/blob/a45ebcc715c05e66580556b225ef62d3339ea673/LICENSE)
+- [OpenVINO third-party notices](https://github.com/openvinotoolkit/openvino/blob/b7c6867b39113879702cf29f456469b88222e017/licensing/third-party-programs.txt)
+- [OpenVINO GenAI third-party notices](https://github.com/openvinotoolkit/openvino.genai/blob/a45ebcc715c05e66580556b225ef62d3339ea673/third-party-programs.txt)
 
 Standard execution uses separately installed official packages. This archive
 also includes modified native components for optional experimental use.
@@ -95,11 +95,11 @@ The worker uses them from its isolated installation view. Official packages on
 disk keep their original files. The [manifest](runtime-packs/seed/manifest.json)
 records the base, replacement digests and compatible components.
 
-- `openvino_genai.dll` modifies OpenVINO GenAI (upstream `f445a9cbccd`)
+- `openvino_genai.dll` modifies OpenVINO GenAI (upstream `a45ebcc715c`)
   for cache allocation and recovery, embedding preparation, multi-token
   prediction initialization and model activity.
 - `openvino_intel_gpu_plugin.dll` modifies the OpenVINO Intel GPU plugin
-  (upstream `e4f6380e1d7`) for sparse selection, cache staging and activity.
+  (upstream `b7c6867b391`) for sparse selection, cache staging and activity.
 - The Windows activity observer `diagnostics/lr_live_activity.dll` is a separate
   LazyRig component. Its source is in the application source archive. Intel's
   ITT header and license are included below.
@@ -108,20 +108,20 @@ The application source archive contains the two replacement binaries as
 prebuilt inputs. Rebuilding the application package does not compile these
 native libraries. Installed Python bindings, official runtime components and
 Tokenizers retain their wheel metadata and licenses. The separate
-`LazyRig_Native_Source_v0.43.1.zip` provides the modified native files as
+`LazyRig_Native_Source_v0.44.zip` provides the modified native files as
 source overlays, the input records, build instructions and accompanying notices.
 Read [Distribution and source notes](docs/DISTRIBUTION.md) before redistributing.
 
 ### Included licenses and third-party notices
 
-- [OpenVINO · LICENSE](licenses/vendors/openvino-2027.0.0.dev20261217.dist-info/licenses/LICENSE)
-- [OpenVINO · onednn_third-party-programs.txt](licenses/vendors/openvino-2027.0.0.dev20261217.dist-info/licenses/licensing/onednn_third-party-programs.txt)
-- [OpenVINO · onetbb_third-party-programs.txt](licenses/vendors/openvino-2027.0.0.dev20261217.dist-info/licenses/licensing/onetbb_third-party-programs.txt)
-- [OpenVINO · runtime-third-party-programs.txt](licenses/vendors/openvino-2027.0.0.dev20261217.dist-info/licenses/licensing/runtime-third-party-programs.txt)
-- [OpenVINO GenAI · LICENSE](licenses/vendors/openvino_genai-2027.0.0.0.dev20261217.dist-info/LICENSE)
-- [OpenVINO GenAI · third-party-programs.txt](licenses/vendors/openvino_genai-2027.0.0.0.dev20261217.dist-info/third-party-programs.txt)
-- [OpenVINO Tokenizers · LICENSE](licenses/vendors/openvino_tokenizers-2027.0.0.0.dev20261217.dist-info/LICENSE)
-- [OpenVINO Tokenizers · third-party-programs.txt](licenses/vendors/openvino_tokenizers-2027.0.0.0.dev20261217.dist-info/third-party-programs.txt)
+- [OpenVINO · LICENSE](licenses/vendors/openvino-2027.0.0.dev20261221.dist-info/licenses/LICENSE)
+- [OpenVINO · onednn_third-party-programs.txt](licenses/vendors/openvino-2027.0.0.dev20261221.dist-info/licenses/licensing/onednn_third-party-programs.txt)
+- [OpenVINO · onetbb_third-party-programs.txt](licenses/vendors/openvino-2027.0.0.dev20261221.dist-info/licenses/licensing/onetbb_third-party-programs.txt)
+- [OpenVINO · runtime-third-party-programs.txt](licenses/vendors/openvino-2027.0.0.dev20261221.dist-info/licenses/licensing/runtime-third-party-programs.txt)
+- [OpenVINO GenAI · LICENSE](licenses/vendors/openvino_genai-2027.0.0.0.dev20261221.dist-info/LICENSE)
+- [OpenVINO GenAI · third-party-programs.txt](licenses/vendors/openvino_genai-2027.0.0.0.dev20261221.dist-info/third-party-programs.txt)
+- [OpenVINO Tokenizers · LICENSE](licenses/vendors/openvino_tokenizers-2027.0.0.0.dev20261221.dist-info/LICENSE)
+- [OpenVINO Tokenizers · third-party-programs.txt](licenses/vendors/openvino_tokenizers-2027.0.0.0.dev20261221.dist-info/third-party-programs.txt)
 - [Intel ITT · LICENSE](diagnostics/native-source/itt-reference/LICENSE)
 - [Intel ITT · ittnotify.h](diagnostics/native-source/itt-reference/ittnotify.h)
 - [Intel ITT source snapshot matching both files](https://github.com/intel/ittapi/tree/0f485ffcdb9a65508de445e7e051a22d85403a52)

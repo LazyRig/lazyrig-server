@@ -15,7 +15,7 @@ REPORTS = pr.STORE / 'trials'
 _LOCK = threading.Lock()
 _STATUS = None
 _READY = None
-REFERENCE = 'K/V offload (Experimental) · Dec 17 nightly'
+REFERENCE = 'K/V offload (Experimental) · Dec 21 nightly'
 RETRY = ' Use Load to retry, turn off experimental mode for stock, or use Revert.'
 
 

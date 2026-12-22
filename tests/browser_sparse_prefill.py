@@ -10,6 +10,7 @@ import time
 from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
+from model_controls import model_section
 
 from browser_device_placement import fixture_config
 from lazyrig.server import handler
@@ -63,7 +64,7 @@ def scenario(browser, width, mtp_cache):
             page.get_by_role('button', name='Close explanation').click()
 
         def tab(name):
-            form.locator(f'[data-settings-tab="{name}"]').click()
+            model_section(page, name)
 
         def open_model(model_id):
             page.locator(f'.model-name[data-edit="{model_id}"]').click()
@@ -367,7 +368,7 @@ def reopen_after_save(browser, width, hold_older):
 
         def open_model():
             page.locator('[data-edit="qwen-chat"].model-name').first.click()
-            form.locator('#model-tab-generation').click()
+            model_section(page, 'generation')
 
         def save():
             with page.expect_response(lambda r: r.url.endswith('/api/settings') and r.request.method == 'POST') as ack:
@@ -401,7 +402,7 @@ def reopen_after_save(browser, width, hold_older):
                 event.set()
         page.wait_for_function('()=>!pendingRefresh && state.models[0].mtp.enabled===false')
         observed['mtp_after_poll'] = selector.input_value() == 'true'
-        form.locator('#model-tab-general').click()
+        model_section(page, 'general')
         form.locator('[name=idle_timeout_seconds]').fill('177')
         observed['mtp_after_unrelated_edit'] = save()
         page.wait_for_function('()=>!pendingRefresh')

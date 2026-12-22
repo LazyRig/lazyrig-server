@@ -104,10 +104,14 @@ def _remote_kv_candidate(core, device_id):
     values = _property(core, device_id, 'OPTIMIZATION_CAPABILITIES')
     if isinstance(values, str):
         values = (values,)
+    # An absent or malformed optional property is inconclusive. The native
+    # allocator checks the actual context and verifies each USM allocation.
     if not isinstance(values, (list, tuple, set, frozenset)):
-        return False
-    return any(isinstance(value, str) and value.strip().upper() == 'GPU_USM_MEMORY'
-               for value in values)
+        return None
+    names = [v.strip().upper() for v in values if isinstance(v, str) and v.strip()]
+    if 'GPU_USM_MEMORY' in names:
+        return True
+    return False if len(names) == len(values) else None
 
 
 def discover_devices(core):

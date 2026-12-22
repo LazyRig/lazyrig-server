@@ -289,3 +289,13 @@ def ngram_expert_fixture(root):
         '<net><layers><layer id="0" type="Const"><data element_type="u8" shape="4" offset="0" size="4"/></layer></layers></net>',
         encoding='utf-8')
     (root / f'{stem}.bin').write_bytes(bytes(4))
+
+
+def expert_files(root):
+    root.mkdir()
+    (root / 'config.json').write_text('{"text_config":{"num_experts":8}}')
+    packed_expert_graph(root, 'openvino_language_model', ngram=True)
+    ngram_expert_fixture(root)
+    for name in ('openvino_tokenizer', 'openvino_detokenizer'):
+        (root / (name + '.xml')).write_text('<net/>')
+        (root / (name + '.bin')).write_bytes(b'fixture')

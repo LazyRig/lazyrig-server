@@ -9,6 +9,7 @@ import tempfile
 import threading
 
 from playwright.sync_api import expect, sync_playwright
+from model_controls import model_section
 from lazyrig.server import handler
 from support import DEFAULT, Service, ngram_expert_fixture, packed_expert_graph
 from test_server_contract import fixture_export
@@ -58,13 +59,13 @@ def main():
                         expect(context).to_have_value('65536')
                         context.fill('')
                         form.locator('[name="idle_timeout_seconds"]').fill('')
-                        page.locator('[data-settings-tab="generation"]').click()
+                        model_section(page, 'generation')
                         output = form.locator('[name="gen_max_tokens"]')
                         expect(output).to_have_attribute('placeholder','32768')
                         expect(form.locator('[data-reset-field="gen_max_tokens"]')).to_have_count(0)
                         output.fill('')
                         expect(output).to_have_value('')
-                        page.locator('[data-settings-tab="runtime"]').click()
+                        model_section(page, 'runtime')
                         batch = form.locator('[name="runtime_max_num_batched_tokens"]')
                         expect(batch).to_have_attribute('placeholder','LazyRig default · 2048')
                         form.locator('[data-reset-field="runtime_KV_CACHE_PRECISION"]').click()
@@ -84,7 +85,7 @@ def main():
                         assert model['scheduler_config']=={'cache_size':0,'cache_interval_multiplier':1024,'max_num_batched_tokens':4096,'enable_prefix_caching':False}
                     else:
                         expect(context).to_have_value('131072')
-                        page.locator('[data-settings-tab="runtime"]').click()
+                        model_section(page, 'runtime')
                         expect(form.locator('[data-model-reset]')).to_have_count(0)
                         assert form.evaluate('(f) => f.scrollWidth <= f.clientWidth')
                         expect(form.locator('[data-reset-field="runtime_max_num_batched_tokens"]')).to_have_count(0)
@@ -99,7 +100,7 @@ def main():
                             'max_num_seqs':1,'dynamic_split_fuse':True,'enable_prefix_caching':True}
                         assert model['placement']['expert_offload_percent']==60
                         page.locator('[data-edit="older-custom-alias"]').first.click()
-                        page.locator('[data-settings-tab="devices"]').click()
+                        model_section(page, 'devices')
                         expert = form.locator('[data-expert-percent]')
                         expect(expert).to_have_attribute('placeholder','50')
                         expect(expert).to_have_value('60')
@@ -113,12 +114,12 @@ def main():
                         assert save.value.ok,save.value.text()
                         assert service.model('older-custom-alias')['placement']['expert_offload_percent']==50
                         page.locator('[data-edit="older-custom-alias"]').first.click()
-                        page.locator('[data-settings-tab="advanced"]').click()
+                        model_section(page, 'advanced')
                         reset = form.locator('[data-reset-field="plugin_config"]')
                         reset.focus()
                         page.keyboard.press('Enter')
                         expect(form.locator('[name="plugin_config"]')).to_have_value('{}')
-                        page.locator('[data-settings-tab="runtime"]').click()
+                        model_section(page, 'runtime')
                         assert form.evaluate('(f) => f.scrollWidth <= f.clientWidth')
                     assert not errors,errors
                     page.close()

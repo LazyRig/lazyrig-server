@@ -17,6 +17,7 @@ import threading
 import time
 
 from PIL import Image, ImageDraw, PngImagePlugin
+from chat_controls import chat_action
 from playwright.sync_api import expect, sync_playwright
 
 
@@ -247,7 +248,7 @@ def streaming_ui(page, service, gates, report, *, check_narration=False):
     expect(page.locator('#chat-title')).to_have_text('New conversation')
     expect(page.locator('#chat-task')).to_have_value('chat')
     expect(page.locator('#chat-model')).to_have_value('qwen-chat')
-    page.locator('#chat-mcp-open').click()
+    chat_action(page, 'chat-mcp-open')
     page.locator('[data-mcp-select]').check()
     page.locator('#mcp-chat-apply').click()
     expect(page.locator('#mcp-chat-dialog')).to_be_hidden()
@@ -325,7 +326,7 @@ STEERING_REPLY = 'Steering and image received after the tool returned.'
 def steering_ui(page, service, report):
     connect_fixture(page, service)
     expect(page.locator('#chat-model')).to_have_value('qwen-chat')
-    page.locator('#chat-mcp-open').click()
+    chat_action(page, 'chat-mcp-open')
     page.locator('[data-mcp-select]').check()
     page.locator('#mcp-chat-apply').click()
     expect(page.locator('#mcp-chat-dialog')).to_be_hidden()

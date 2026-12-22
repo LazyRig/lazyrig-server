@@ -108,8 +108,8 @@ function executionModeControl(m){
     <div class="fine">${esc(reason)}</div>
   </div>`;
 }
-function devicePicker(m,value){
-  return `<details class="device-picker" data-device-picker><summary title="${esc(value.devices.map(placementName).join(' + '))}" aria-label="Devices for ${esc(m.id)}"><span data-device-caption>${esc(placementCaption(value))}</span></summary><div class="device-picker-menu"><div class="device-picker-body">
+function devicePicker(m,value,editing=false){
+  return `<details class="device-picker" data-device-picker><summary title="${esc(value.devices.map(placementName).join(' + '))}" aria-label="Devices for ${esc(m.id)}">${UI.icon(editing?'tune':value.devices[0]==='CPU'?'chip':'gpu')}${editing?'Choose devices':''}<span data-device-caption ${editing?'hidden':''}>${esc(placementCaption(value))}</span></summary><div class="device-picker-menu"><div class="device-picker-body">
     ${executionModeControl(m)}
     <label>Primary device<select data-placement-primary aria-label="Primary device for ${esc(m.id)}"></select></label>
     <fieldset class="device-picker-choices"><legend>Devices</legend>${placementDevices().map(d=>`<label class="checkbox"><input type="checkbox" value="${esc(d.id)}" data-placement-device><span>${esc(placementName(d.id))}</span></label>`).join('')}</fieldset>
@@ -281,26 +281,59 @@ function loadedPlacement(effective) {
   return (effective.devices||[]).map(placementName).join(' + ')||effective.label||effective.target;
 }
 function placementEditor(m){
-  const value=normalizedPlacement(m),effective=m.effective_placement||m.placement_info?.effective;
-  return `<div class="model-placement" data-placement-editor><div class="placement-heading"><span class="field-label">Devices</span>${devicePicker(m,value)}</div><input type="hidden" name="device" value="${esc(value.devices[0]||m.device)}">
-    <p class="fine placement-effective" data-placement-effective ${effective?'':'hidden'} title="${esc(effective?.target||'')}">${effective?`Currently loaded: ${esc(loadedPlacement(effective))}`:''}</p>
-    <p class="fine placement-auto" data-placement-auto></p><p class="fine placement-warning" data-reservation-warning></p>
+  const value=normalizedPlacement(m);
+  return `<div class="model-placement" data-placement-editor>
+    <div class="placement-heading">
+      <div class="placement-choice"><span data-placement-icon></span>
+        <div><strong data-placement-name></strong><div class="fine" data-placement-kind></div></div>
+      </div>
+      ${devicePicker(m,value,true)}
+    </div>
+    <input type="hidden" name="device" value="${esc(value.devices[0]||m.device)}">
+    <p class="fine placement-auto" data-placement-auto></p>
+    <p class="fine placement-warning" data-reservation-warning></p>
   </div>`;
+}
+function placementFacts(){
+  return `<div class="placement-facts">
+    <div><span>Planning budget</span><span data-placement-budget></span></div>
+    <div><span>Current placement</span><span data-placement-effective></span></div>
+    <p class="placement-reload" data-placement-reload hidden>${UI.icon('info')}Changing placement takes effect on the next load.</p>
+  </div>`;
+}
+function editorStatus(model){
+  const actual=modelState(model.id);
+  return model.unavailable_reason&&actual==='unloaded'?'Unavailable':actual;
 }
 function syncPlacementEffective(){
   const element=$('#model-form [data-placement-effective]'),model=state?.models.find(m=>m.id===selectedModel);
   if(!element||!model)return;
   const effective=model.effective_placement||model.placement_info?.effective;
-  element.hidden=!effective;
-  element.textContent=effective?`Currently loaded: ${loadedPlacement(effective)}`:'';
+  const current=editorStatus(model),badge=$('#model-form [data-editor-state]');
+  if(badge.dataset.state!==current){badge.dataset.state=current;badge.innerHTML=status(current);}
+  const caption=effective?loadedPlacement(effective):current==='unloaded'?'Not loaded':current;
+  if(element.textContent!==caption)element.textContent=caption;
   element.title=effective?[effective.target,...(effective.notes||[])].filter(Boolean).join('\n'):'';
+  $('#model-form [data-placement-reload]').hidden=!effective&&current!=='loaded';
 }
 function bindPlacementEditor(form,m){
   const container=form.querySelector('[data-placement-editor]');
   let value=normalizedPlacement(m);
   const render=()=>{
     const mtp=form.elements.mtp_enabled?.value==='true';
-    container.querySelector('[data-placement-auto]').textContent=placementProblem(m,value,mtp)||placementSummary(value,mtp);
+    const targets=value.devices.map(id=>placementDevices().find(d=>d.id===id)||{id});
+    container.querySelector('[data-placement-icon]').innerHTML=UI.icon(value.devices[0]==='CPU'?'chip':'gpu');
+    container.querySelector('[data-placement-name]').textContent=targets.map(d=>d.name||d.id).join(' + ')||'No device';
+    container.querySelector('[data-placement-kind]').textContent=m.placement_info?.custom_properties?'Managed by runtime properties':
+      {auto:'Automatic',single:'Single device',expert_offload:'Expert offload',split:'Split across devices'}[value.mode];
+    const budget=form.querySelector('[data-placement-budget]');
+    budget.textContent=targets.map(d=>(targets.length>1?d.id+' · ':'')+(d.budget_gib!=null?fmtMemory(d.budget_gib)+' GiB':'Unavailable')).join(' / ')||'Unavailable';
+    const note=container.querySelector('[data-placement-auto]');
+    note.textContent=placementProblem(m,value,mtp)||(m.long_context?.enabled?
+      'K/V offload requires one GPU. Expert weights can be streamed separately.':
+      !placementAllowsMultiple(m)?m.placement_info?.reason||'This pipeline uses one device.':
+      value.mode==='single'&&value.shared_memory!=='allow'?'':placementSummary(value,mtp));
+    note.hidden=!note.textContent;
     const weights=m.placement_info?.reservation_floor_gib,warning=container.querySelector('[data-reservation-warning]');
     warning.textContent=!['split','expert_offload'].includes(value.mode)&&weights!=null&&weights>Number(form.elements.memory_gib.value)?`The reservation is below the stored language weights (${fmtMemory(weights)} GiB). Full-GPU loads reserve at least this amount; cache and buffers need extra headroom.`:'';
     warning.hidden=!warning.textContent;
@@ -380,8 +413,18 @@ function bindMemoryDefault(form, apply=false){
   updateMemoryDefault(form,apply);
 }
 function modelOptions(task){return state.models.filter(m=>m.task===task&&m.enabled!==false).map(m=>`<option value="${esc(m.id)}">${esc(m.id)}</option>`).join('');}
+// The section below the header owns the scrollbar. Chat uses its own edge
+// scroller, so carry the section gutter across when changing views.
+const workspace=$('.shell');
+function measurePageGutter(){
+  if(document.body.classList.contains('chat-open'))return;
+  document.body.style.setProperty('--page-gutter',(workspace.offsetWidth-workspace.clientWidth)+'px');
+}
+new ResizeObserver(measurePageGutter).observe(workspace);
 function show(name){
   if(!views.includes(name))name='models';
+  if(name!==view)workspace.scrollTop=0;
+  if(name==='chat')measurePageGutter();
   if(view==='downloads' && name!=='downloads')resetImportHistory();
   window.Help?.hide();view=name;$('#view-label').textContent={models:'Models',devices:'Devices',server:'API & server',downloads:'Imports',chat:'Chat'}[name];
   try{sessionStorage.setItem('lazyrig.view',name);}catch{}
@@ -396,7 +439,7 @@ function show(name){
   if(name==='server')renderServer();
   if(name==='downloads')renderDownloads();
   document.body.classList.toggle('chat-open',name==='chat');
-  if(name==='chat')window.Chat?.show();
+  if(name==='chat')window.Chat?.show();else window.Chat?.hide();
   window.ModelActivity?.show(name==='models');
   $('#server-activity').hidden=name!=='models';
   window.Help?.install();
@@ -441,6 +484,7 @@ async function refreshState(full){
     $('#connection').textContent='Server online';
     const versionLabel='v'+state.version.replace(/(alpha|beta)(-test)?$/, ' $1$2');
     $('#version').textContent=versionLabel;
+    window.AppUpdates?.status(true);
     document.title='LazyRig · '+versionLabel;
     const {openvino_version, genai_version, note} = state.hardware;
     $('#backend-version').textContent = [openvino_version || note, genai_version && 'GenAI ' + genai_version].filter(Boolean).join('\n');
@@ -462,6 +506,7 @@ async function refreshState(full){
     window.Help?.install();
   }catch(error){
     $('#connection').textContent=runtimeUpdatePending?'Updating runtime…':'Disconnected';
+    window.AppUpdates?.status(false);
     importStatusConnected = false;
     window.ModelActivity?.disconnect();
     if (view === 'downloads' && state) renderDownloads();
@@ -474,8 +519,8 @@ function createModelRow(id){
   const row=document.createElement('tr'), alias=esc(id);
   row.dataset.modelRow=id;
   row.innerHTML=`<td><div class="model-identity"><span class="model-avatar"></span><div>
-    <button class="model-name" data-edit="${alias}"></button><small class="model-alias">${alias}</small>
-    <div class="model-meta"></div>
+    <button class="model-name" data-edit="${alias}"></button>
+    <div class="model-details"><small class="model-alias">${alias}</small><div class="model-meta"></div></div>
     <div data-model-warning class="fine placement-warning" hidden></div></div></div></td>
     <td data-model-device="${alias}"></td><td data-model-status="${alias}"></td>
     <td><div class="controls">
@@ -558,7 +603,13 @@ function updateModelRow(row,model,deviceChoices){
 }
 
 function renderModels(){
-  $('#detected-devices').textContent='Detected hardware: '+(state.hardware.devices.map(deviceLabel).join(' | ')||'none');
+  const hardware=$('#detected-devices');
+  const devicesLabel=state.hardware.devices.map(deviceLabel);
+  const detected=JSON.stringify(devicesLabel);
+  if(hardware.dataset.devices!==detected){
+    hardware.innerHTML=devicesLabel.map(label=>'<span>'+esc(label)+'</span>').join('')||'None';
+    hardware.dataset.devices=detected;
+  }
   $('#models-empty').hidden=!!state.models.length;
   const table=$('#models-table'), ids=new Set(state.models.map(m=>m.id));
   const existing=new Map();
@@ -663,11 +714,11 @@ function syncMtpControls(form,values){
   const xattention=sparsePrefillMode(values)==='XATTENTION';
   const prefix=form.elements.runtime_enable_prefix_caching;
   const saved=values.enable_prefix_caching;
-  const mtpCache=state.hardware?.mtp_prefix_caching_supported===true;
+  const mtpCache=state.hardware?.mtp_prefix_caching_supported;
   const device=form.elements.device;
   const stateful=device.dataset.statefulSplit==='true'||form.elements.plugin_config.dataset.stateful==='true';
   const unavailable=device.value.startsWith('NPU')||stateful;
-  const paused=active&&!mtpCache;
+  const paused=active&&mtpCache===false;
   const zeroInterval=values.cache_interval_multiplier===0||values.checkpoint_spacing_tokens===0;
   // An older registry may contain both. Keep a way to switch either one off.
   mtp.disabled=xattention&&!active;
@@ -676,8 +727,8 @@ function syncMtpControls(form,values){
   sparse.querySelector('option[value="XATTENTION"]').disabled=active;
   mtp.dataset.help=xattention
     ?'XAttention is selected. The OpenVINO MTP graph lacks the input XAttention needs. Choose Off or Tri-shape under Sparse prefill to enable MTP.'
-    :mtpCache?'MTP uses the exported draft head and greedy decoding. This GenAI build supports shared prefix caching with MTP. Choose Off or Tri-shape for sparse prefill.'
-    :'MTP uses the exported draft head and greedy decoding. This GenAI build pauses prefix caching during MTP. Choose Off or Tri-shape for sparse prefill.';
+    :mtpCache===false?'This GenAI build pauses prefix caching during MTP. Choose Off or Tri-shape for sparse prefill.'
+    :'MTP uses the exported draft head. Sampling with prompt reuse can be incompatible with linear attention. If rejected, disable reuse or set temperature to 0.';
   sparse.dataset.help=active
     ?'MTP is enabled. Turn it off to select XAttention. Tri-shape uses a different prefill method.'
     :'Off leaves the model attention unchanged. Tri-shape and XAttention are optional prefill modes. Selecting XAttention disables the MTP control.';
@@ -688,12 +739,13 @@ function syncMtpControls(form,values){
   }
   prefix.disabled=unavailable||paused;
   const defaults=state.hardware?.scheduler_defaults||{};
-  const defaultLabel='LazyRig default · '+(zeroInterval||unavailable||paused?'Disabled':'Enabled');
+  const defaultLabel='LazyRig default · '+(zeroInterval||unavailable||paused||(active&&mtpCache==null)?'Disabled':'Enabled');
   prefix.options[0].text=defaultLabel;
   prefix.value=prefix.disabled?'false':saved===undefined?'':String(saved);
   const preference=saved===undefined?'LazyRig default':saved?'Enabled':'Disabled';
   prefix.dataset.help=unavailable?'Cross-request prefix caching requires a paged-attention CPU or GPU worker. Your saved preference applies when the model uses one.'
     :paused?`This GenAI build pauses prefix caching during MTP. Switching MTP off restores your saved choice (${preference}).`
+    :active&&mtpCache==null?'This GenAI build does not report MTP cache compatibility. Enable explicitly to try shared prefix caching.'
     :'LazyRig enables shared prompt prefixes on paged-attention workers. Choose Disabled to opt out for this model. Reloading the worker clears its cache.';
   const batch=form.elements.runtime_max_num_batched_tokens;
   const customScheduler=active||Object.keys(values).some(key=>key!=='sparse_attention_config'&&(key!=='use_sparse_attention'||values.use_sparse_attention));
@@ -1048,13 +1100,13 @@ function experimentalControls(lc,on,banks) {
     '<label class="checkbox"><input id="long-context-switch" role="switch" type="checkbox" aria-describedby="d11-compatibility" '+(on?'checked':'')+'>K/V offload (Experimental)</label>'+
     '<p class="fine" id="d11-compatibility" role="status">'+esc([d.reference,d.status,d.message,trial].filter(Boolean).join(' · '))+'</p>'+
     (on?'<label class="kv-placement-switch" for="kv-placement-auto"><span>Automatic K/V placement</span>'+
-      '<input type="checkbox" role="switch" id="kv-placement-auto" name="kv_adaptive" aria-describedby="kv-mode-help kv-mode-warning" '+(lc.adaptive!==false?'checked':'')+'></label>'+
+      '<input type="checkbox" role="switch" class="switch-track" id="kv-placement-auto" name="kv_adaptive" aria-describedby="kv-mode-help kv-mode-warning" '+(lc.adaptive!==false?'checked':'')+'></label>'+
       '<p class="fine" id="kv-mode-help"></p><p class="fine placement-warning" id="kv-mode-warning" role="status" hidden></p>'+
       '<p class="fine" id="kv-live-state" hidden></p>':'')+
     '<div id="kv-manual" '+(!on||lc.adaptive!==false?'hidden':'')+'>'+
     '<label for="kv-ram-offload">'+(dense?'Dense K/V banks in RAM':'Packed K/V banks in RAM')+'<input class="d10-bank-slider" type="range" id="kv-ram-offload" name="kv_ram_offload_banks" min="0" max="'+lc.bank_total+'" step="1" value="'+bankCount+'" '+(on?'':'disabled')+' aria-describedby="kv-ram-help" aria-valuetext="'+bankCount+' of '+lc.bank_total+' banks in RAM"></label>'+
     '<div class="d10-bank-scale"><span>0</span><output id="d10-bank-value" for="kv-ram-offload">'+bankCount+' of '+lc.bank_total+' banks</output><span>'+lc.bank_total+'</span></div>'+
-    '<p class="fine" id="kv-ram-help">'+(dense?'Dense U4. More RAM banks can save VRAM but slow deep-context decode.':'Applies only to packed K/V pairs. Attention index data also uses RAM. Fewer offloaded banks need more VRAM; lower the context limit if the model cannot load.')+'</p></div>'+
+    '<p class="fine" id="kv-ram-help">'+(dense?'Dense K/V supports U4, U8, FP16 and BF16. More RAM banks can save VRAM but slow deep-context decode.':'Applies only to packed K/V pairs. Attention index data also uses RAM. Fewer offloaded banks need more VRAM; lower the context limit if the model cannot load.')+'</p></div>'+
     (on?'<p class="fine" id="d11-allocation"></p><p class="fine placement-warning" id="d11-budget-note" role="status" hidden></p><button type="button" class="secondary" id="d11-budget-edit" hidden>Device settings</button>':'')+
     (on&&lc.shares_system_memory?'<p class="fine">This integrated GPU shares system RAM. The slider changes allocation placement, not the physical amount of RAM available.</p>':'')+
     '<p id="r4b-save-note" class="fine" role="status">'+(on&&!lc.verified?'The first save verifies the export. ':'')+'Changes to the runtime may unload the model. Click Load when ready.</p>'+
@@ -1093,12 +1145,13 @@ function bindExperimental(form,id,lc,on) {
   if(restoring)form.dataset.restoring='true';
   if(restoring||lc.blocked){
     if(lc.blocked&&on)form.querySelector('[type=submit]').disabled=true;
-    form.querySelectorAll('section :is(input,select,button,textarea):not(#long-context-switch):not(#d10-preset):not([data-save-preset]):not([data-delete-preset])').forEach(
+    // Registration removal is independent of the unavailable export and its settings.
+    form.querySelectorAll('section :is(input,select,button,textarea):not(#long-context-switch):not(#remove-model):not(#d10-preset):not([data-save-preset]):not([data-delete-preset])').forEach(
       el=>lock(el,'Save the mode change to restore and edit the stock preferences.'));
     return;
   }
   form.dataset.d10Runtime='true';
-  const fields=form.elements, max=lc.context_limit, dense=lc.cold_only;
+  const fields=form.elements, max=lc.context_limit, dense=lc.bank_kind==='dense', generic=!lc.tiled_indexed;
   const contextHelp=document.createElement('p');
   contextHelp.className='fine d10-context-note';
   contextHelp.id='d10-context-note';
@@ -1130,7 +1183,7 @@ function bindExperimental(form,id,lc,on) {
     form.querySelector('[data-settings-section="'+section+'"]').prepend(p);
   };
   fields.device.onchange=()=>updateMemoryDefault(form,false);
-  if(dense){
+  if(generic){
     const message=fields.pipeline.value!=='vlm'?'':lc.vision_input?'Images use the vision encoder and count toward the context limit. Each request processes its full history.':'This export has no supported image input path with K/V offload. Turn it off for stock vision.';
     const draftNote=fields.mtp_enabled.querySelector('[value="true"]').disabled?'':'Turn off K/V offload to use MTP on this layout.';
     if(message||draftNote)note('generation',[message,draftNote].filter(Boolean).join(' '));
@@ -1138,12 +1191,12 @@ function bindExperimental(form,id,lc,on) {
     if(fields.pipeline.value==='vlm'&&!lc.vision_input)note('generation','The vision components do not match this K/V route. Use stock mode for images.');
     note('generation','MTP requires Expert offload at 0% and prompt reuse off. Draft placement is separate.');
   }
-  if(dense){
+  if(generic){
     // A carried unsupported choice must remain visible and removable.
     fields.mtp_enabled.querySelector('[value="true"]').disabled=fields.mtp_enabled.value!=='true';
     if(fields.mtp_enabled.value!=='true')lock(fields.mtp_enabled,'MTP is unavailable on this cache layout.');
   }
-  note('runtime',dense?'This K/V route supports one sequence and processes every request from scratch.':'K/V offload uses one sequence. Blank checkpoint spacing uses 32,768 tokens when prompt reuse is on.');
+  note('runtime',lc.cold_only?'This K/V route supports one sequence and processes every request from scratch.':dense?'One sequence. Prompt reuse uses complete K/V pages. Recurrent checkpoint spacing does not apply.':'K/V offload uses one sequence. Blank checkpoint spacing uses 32,768 tokens when prompt reuse is on.');
   note('advanced','The JSON editors and the simple controls edit the same settings. Only settings required by this cache layout or unsupported by the runtime are locked.');
   const reasons=lc.runtime_locks, precision=fields.runtime_KV_CACHE_PRECISION;
   if(precision&&lc.kv_cache_precisions?.length){
@@ -1152,11 +1205,11 @@ function bindExperimental(form,id,lc,on) {
       option.disabled=!available;
       if(!available)option.title='Unavailable with this cache layout';
     }
-    if(lc.kv_cache_precisions.length===1)precision.title='Dense K/V offload supports U4. Blank uses U4.';
+    precision.title='K/V offload supports U4, U8, FP16 and BF16. Blank uses U4. This sets primary K/V storage only.';
   }
   for(const [key,reason] of Object.entries(reasons)){
     const field=fields['runtime_'+key];
-    if(dense&&key==='enable_prefix_caching'&&field?.value==='true')continue;
+    if(lc.cold_only&&key==='enable_prefix_caching'&&field?.value==='true')continue;
     // Keep an inherited conflict repairable without editing raw JSON.
     if(field?.value&&key!=='max_num_seqs'&&key!=='enable_prefix_caching'&&
        !(key==='cache_size'&&Number(field.value)===0)){
@@ -1205,8 +1258,14 @@ function bindExperimental(form,id,lc,on) {
   fields.runtime_COMPILATION_NUM_THREADS.closest('label').dataset.help='Limits build-time threads for the GPU decoder and GPU draft. Blank uses the runtime default.';
   const prefixStatus=form.querySelector('[data-prefix-cache-status]');
   const updatePrefixStatus=()=>{
+    if(lc.cold_only){
+      prefixStatus.textContent=lc.runtime_locks.enable_prefix_caching;
+      prefixStatus.hidden=false;
+      return;
+    }
     if(dense){
-      prefixStatus.textContent='This K/V route has no checkpoint cache. Turn K/V offload off to reuse prompts.';
+      const on=fields.runtime_enable_prefix_caching.value==='true';
+      prefixStatus.textContent=on?'Matching token prefixes can reuse complete K/V pages.':'Prompt reuse is off. Blank uses the default (off).';
       prefixStatus.hidden=false;
       return;
     }
@@ -1244,7 +1303,7 @@ function bindExperimental(form,id,lc,on) {
       else if(Number(fields.runtime_NUM_STREAMS?.value)>1)reason='Use one GPU stream for live placement or choose Manual.';
     }
     help.textContent=automatic?
-      'Starts packed banks on the GPU with one execution stream. As the cache grows, moves one bank at a time to RAM and back when headroom returns. '+(dense?'':'Index data also uses RAM. ')+
+      'Starts packed banks on the GPU with one execution stream. As the cache grows, moves one bank at a time to RAM and back when headroom returns. '+(lc.tiled_indexed?'Index data also uses RAM. ':'')+
       'Changing mode applies on the next load.':'Manual: use a fixed number of banks in RAM. Changing mode applies on the next load.';
     warning.textContent=reason;
     warning.hidden=!reason;
@@ -1341,7 +1400,7 @@ function bindExportInspection(form,registered,lc){
         if(f.pipeline.value==='vlm'&&layout.vision_input===false)warnings.push('Images are unavailable with K/V offload on this export.');
         if(slider.valueAsNumber>layout.bank_total)warnings.push('Reduce the RAM bank count.');
         if(f.experimental_expert_percent?.valueAsNumber>0&&!layout.expert_available)warnings.push('Expert offload is unavailable on this export and device.');
-        if(f.mtp_enabled.value==='true'&&(!mtp_available||layout.cold_only))warnings.push('MTP is unavailable on this export.');
+        if(f.mtp_enabled.value==='true'&&(!mtp_available||!layout.tiled_indexed))warnings.push('MTP is unavailable on this export.');
         if(layout.kv_family!==lc.kv_family||layout.bank_total!==lc.bank_total)
           warnings.push('The layout has changed. Save and reopen to see the new bank range and device estimates.');
         note.textContent='Selected export · '+layout.bank_total+' '+layout.bank_kind+' K/V banks · '+
@@ -1418,7 +1477,7 @@ function editModel(id,initialTab='general',preview=null){
   // A sampling notice can be inside the form when a context change rebuilds it.
   if($('#model-editor').contains($('#toast')))hideToast();
   $('#model-editor').innerHTML=`<form id="model-form" class="settings-form">
-    <div class="panel-heading modal-heading"><span class="modal-symbol">${UI.icon('tune')}</span><div><h2 id="model-settings-title">${esc(m.id)} · Settings</h2><p class="fine">${esc(m.name||m.id)} · OpenVINO</p></div>${UI.button('x','Close model settings','id="close-editor"')}</div>
+    <div class="panel-heading modal-heading"><span class="modal-symbol">${UI.icon('tune')}</span><div><h2 id="model-settings-title">Model settings</h2><p class="fine">${esc(m.name||m.id)}${m.name&&m.name!==m.id?`<span class="model-subtitle-id"> · ${esc(m.id)}</span>`:''}</p></div><div data-editor-state></div>${UI.button('x','Close model settings','id="close-editor"')}</div>
     <div class="settings-layout">${UI.tabNavigation()}<div class="settings-scroll">${UI.section('general')}${ModelPresets.menu()}${experimentalControls(lc,on,banks)}${!lc&&registered.kv_layout_hint?'<p class="fine">Detected '+esc(registered.kv_layout_hint.bank_total)+' '+esc(registered.kv_layout_hint.family)+' K/V banks. '+esc(registered.kv_layout_hint.note)+'</p>':''}
     <div class="model-availability"><label class="checkbox"><input type="checkbox" name="enabled" ${m.enabled!==false?'checked':''}> Expose this model through the API</label>${!isText?`<label class="checkbox"><input type="checkbox" name="default_image_tool" ${m.default_image_tool?'checked':''}> Use as default image tool</label>`:''}</div>
     <div class="grid three">${field('name','Display name',m.name,'text')}
@@ -1433,9 +1492,9 @@ function editModel(id,initialTab='general',preview=null){
     ${m.image_editing?.kind==='flux2-klein'?`<label class="checkbox"><input type="checkbox" name="klein_multi_reference" ${m.klein_multi_reference?'checked':''}> Klein multi-reference (preview)</label><p class="fine">Up to four total inputs on compatible distilled Klein 4B and 9B exports. Attach the base image first. On a LoRA preset, set strength to 0 to turn the adapter off for multi-reference edits. Stock single-image edits are unchanged.</p>`:''}
     <label>Exported model directory<div class="input-action"><input name="path" id="edit-path" value="${esc(m.path)}"><button type="button" data-browse="edit-path">Browse</button></div></label>
     ${!isText?`<h2>Memory after image requests</h2><label>Image model retention<select name="keep_image_model_loaded"><option value="auto" ${(m.keep_image_model_loaded??'auto')==='auto'?'selected':''}>Automatic (default)</option><option value="false" ${m.keep_image_model_loaded===false?'selected':''}>Unload after each request</option><option value="true" ${m.keep_image_model_loaded===true?'selected':''}>Keep loaded between requests</option></select></label><label>Text model after images<select name="restore_text_after_image"><option value="false" ${!m.restore_text_after_image?'selected':''}>Load on next request (default)</option><option value="true" ${m.restore_text_after_image?'selected':''}>Restore previous text models</option></select></label>`:''}
-    </section>${UI.section('devices')}<h3>Where your model runs</h3><p class="fine">${on?'K/V offload uses one GPU. Expert offload streams model weights separately.':placementAllowsMultiple(m)?'Choose Automatic, a single device, or an explicit split. Split workers reserve each participating device’s planning budget. Actual usage can differ.':esc(m.placement_info?.reason||'This pipeline uses one device.')}</p>${placementEditor(m)}${expertControls(lc,on)}
+    </section>${UI.section('devices')}<h3>Where your model runs</h3>${placementEditor(m)}${expertControls(lc,on)}
     <label>Memory reservation (GiB)<div class="input-action"><input name="memory_gib" type="number" min="0.1" max="9999" step="any" value="${esc(m.memory_gib)}"><button type="button" class="secondary" data-memory-default>Default</button></div></label>
-    </section>${UI.section('generation')}<h2>Default generation settings</h2>
+    ${placementFacts()}</section>${UI.section('generation')}<h2>Default generation settings</h2>
     ${m.diffusion_scheduler_info?.klein_generation_defaults?'<button type="button" data-klein-defaults class="secondary">Use model defaults</button>':''}
     ${isText&&qwenSampling?`<label>${qwenFamily==='qwen4'?'Qwen4':'Qwen3.8'} sampling preset<select id="sampling-preset"><option value="">Custom / keep current settings</option>${samplingPresets.map(p=>`<option value="${esc(p.id)}">${esc(p.label)}</option>`).join('')}</select></label>`:''}
     ${isText&&qwenFamily==='qwen4'?'<div id="qwen4-greedy" hidden><p class="fine">Temperature 0 uses greedy decoding. Save after changing the sampling preset.</p><button type="button" class="secondary" id="reset-qwen4-thinking">Use Qwen4 Thinking</button></div>':''}
@@ -1477,6 +1536,7 @@ function editModel(id,initialTab='general',preview=null){
   syncModelEditorTriggers();
   $('#close-editor').onclick=()=>UI.close($('#model-editor'));
   UI.tabs($('#model-form'),initialTab);
+  syncPlacementEffective();
   const createPreset=$('#create-lora-preset');
   if(createPreset)createPreset.onclick=()=>openLoraPreset(m);
   bindBrowse();bindMemoryDefault($('#model-form'));
@@ -1628,14 +1688,14 @@ function editModel(id,initialTab='general',preview=null){
     const greedy=f.querySelector('#qwen4-greedy');
     const syncSampling=()=>{
       const fields=f.elements,mtp=fields.mtp_enabled.value==='true';
-      if(greedy)greedy.hidden=mtp||fields.gen_temperature.valueAsNumber!==0;
+      if(greedy)greedy.hidden=fields.gen_temperature.valueAsNumber!==0;
       if(samplingSelect)samplingSelect.value='';
       let context;
       try{context=JSON.parse(fields.template_context.value);}catch{} // Incomplete template edit.
       const valid=context&&typeof context==='object'&&!Array.isArray(context);
       const thinking=valid&&context.enable_thinking!==false&&!['none','off'].includes(context.reasoning_effort);
-      const recipe=valid&&!mtp&&samplingPresets.find(p=>p.template_context.enable_thinking===thinking);
-      const automatic=qwenFamily==='qwen4'&&recipe?.generation;
+      const recipe=valid&&samplingPresets.find(p=>p.template_context.enable_thinking===thinking);
+      const automatic=!mtp&&qwenFamily==='qwen4'&&recipe?.generation;
       for(const key of ['temperature','top_p','top_k','min_p','presence_penalty','frequency_penalty','repetition_penalty']){
         fields['gen_'+key].placeholder=automatic&&key in automatic?'Qwen4 default · '+automatic[key]:
           key==='temperature'?(mtp?'Default · 0 (MTP)':'Default · 0.7'):'Model / runtime default';
@@ -1666,14 +1726,11 @@ function editModel(id,initialTab='general',preview=null){
         f.elements.gen_frequency_penalty.value='0';
         f.dispatchEvent(new Event('recipe-applied'));
         syncSampling();
-        toast(!on&&f.elements.mtp_enabled.value==='true'?'Preset filled. Disable MTP to use sampled decoding, or keep MTP and set temperature to 0.':'Preset filled. Save model settings to apply.');
+        toast('Preset filled. Save model settings to apply.');
       }catch(error){syncSampling();toast(error.message);}
     };
     if(samplingSelect)samplingSelect.onchange=e=>applySampling(e.target.value);
     if(greedy)greedy.querySelector('button').onclick=()=>applySampling('qwen4-thinking');
-    f.elements.mtp_enabled.onchange=()=>{
-      if(!on&&f.elements.mtp_enabled.value==='true')f.elements.gen_temperature.value=0;
-    };
   }
   if(!isText){
     const f=$('#model-form');
@@ -1795,7 +1852,9 @@ function editModel(id,initialTab='general',preview=null){
     }catch(e){toast(e.message);}
   };
   $('#remove-model').onclick=async()=>{
-    if(!await ModelPresets.confirm('Remove model?',`Remove ${id} and its saved presets from the registry? Files stay on disk.`,'Remove'))return;
+    const unload=modelState(id)==='loaded'?' The loaded model will be unloaded.':'';
+    const message=`Remove ${id} and its saved presets from the registry?${unload} Model files and chat history will stay intact.`;
+    if(!await ModelPresets.confirm('Remove model?',message,'Remove'))return;
     try{const result=await api(`/api/models/${id}/remove`,{});selectedModel=null;UI.close($('#model-editor'));await refresh(true);if(result.warning)toast(result.warning);}catch(e){toast(e.message);}
   };
   bindExperimental(editorForm,id,lc,on);
@@ -1834,9 +1893,12 @@ function memoryGauge(device, reading) {
     `<small class="memory-segments">Host ${esc(workerBytes(reading.host_bytes))} · Shared ${esc(workerBytes(reading.shared_bytes))}</small>` : '';
   return `<figure class="device-memory">
     <div class="device-memory-ring" data-memory-state="${measured ? 'measured' : idle ? 'idle' : 'unavailable'}" data-memory-arcs="${esc(arcs.join(', '))}" role="img" aria-label="${esc(label + '. ' + caption)}">
-      <strong>${esc(label)}</strong>
+      <strong>${measured?esc(label).replace(/ (\S+)$/, ' <small>$1</small>'):esc(label)}</strong>
     </div>
-    <figcaption title="${reading?.source === 'openvino_gpu' ? 'Last sample after model load or inference. Runtime-tracked buffers, not total physical VRAM usage.' : ''}">${esc(caption)}${segments}${measured && capacity > 0 && reading.bytes > capacity ? '<small>Above reported capacity</small>' : ''}</figcaption>
+    <figcaption title="${reading?.source === 'openvino_gpu' ? 'Last sample after model load or inference. Runtime-tracked buffers, not total physical VRAM usage.' : ''}"><b>${esc(caption)}</b>
+      ${idle?'<small>Load a model to see worker memory.</small>':''}
+      ${measured&&capacity>0?'<small>'+Math.round(reading.bytes*100/capacity)+'% of '+(device.device_type==='discrete'?'dedicated VRAM':'reported capacity')+'</small>':''}
+      ${segments}${measured && capacity > 0 && reading.bytes > capacity ? '<small>Above reported capacity</small>' : ''}</figcaption>
     ${legend.length ? `<ul class="memory-models" aria-label="Measured model workers">${legend.join('')}</ul>` : ''}
   </figure>`;
 }
@@ -1856,8 +1918,8 @@ function renderDevices() {
     const capacity = d.device_type === 'discrete' ? 'Dedicated VRAM' : cpu ? 'System RAM' :
       d.device_type === 'integrated' ? 'Reported shared capacity' : 'Reported capacity';
     return `<article class="panel device-overview" data-device-card="${esc(d.id)}">
-      <div class="device-title"><span class="model-avatar">${UI.icon(cpu ? 'chip' : 'gpu')}</span><span class="device-id">${esc(d.id)}</span>${UI.button('gear','Settings for '+d.id,`data-edit-device="${esc(d.id)}"`)}</div>
-      <h2>${esc(d.name)}</h2><p class="fine">${esc(kind)}</p>
+      <div class="device-title"><span class="model-avatar">${UI.icon(cpu ? 'chip' : 'gpu')}</span><div><span class="device-id">${esc(d.id)}</span><h2>${esc(d.name)}</h2></div>${UI.button('gear','Settings for '+d.id,`data-edit-device="${esc(d.id)}"`)}</div>
+      <p class="fine">${esc(kind)}</p>
       ${memoryGauge(d, reading)}
       <div class="device-numbers"><span>${capacity}</span><strong>${d.total_memory_gib != null ? fmtMemory(d.total_memory_gib)+' GiB' : 'Not reported'}</strong></div>
       <div class="device-numbers"><span title="Configured scheduler limit, not measured memory">Planning budget</span><strong>${fmtMemory(d.budget_gib)} GiB</strong></div>
@@ -1906,7 +1968,9 @@ function editDevice(id){
   });
   window.Help.install();UI.open($('#device-settings-dialog'));
 }
-function renderServer(){window.MCP?.refreshSummary();const endpoints=[['GET','/v1/models'],['POST','/v1/chat/completions'],['POST','/v1/images/generations'],['POST','/v1/images/edits'],['GET','/api/artifacts'],['GET','/api/image/jobs'],['POST','/api/context']];$('#endpoints').innerHTML=endpoints.map(([method,path])=>`<div class="endpoint"><strong>${method}</strong><code>${esc(location.origin+path)}</code>${UI.button('copy','Copy URL',`data-copy="${path}"`)}</div>`).join('');$$('[data-copy]').forEach(b=>b.onclick=()=>copy(location.origin+b.dataset.copy));const f=$('#server-form'),s=state.server;for(const k of ['host','port','models_dir','load_timeout_seconds','request_timeout_seconds','download_max_gib','tls_cert','tls_key'])f.elements[k].value=s[k]??({host:'127.0.0.1',port:8765,load_timeout_seconds:900,request_timeout_seconds:3600,download_max_gib:100}[k]||'');f.elements.browser_access.value=s.browser_access||'origins';f.elements.allowed_origins.value=(s.allowed_origins||[]).join('\n');f.elements.terminal_metrics.checked=s.terminal_metrics!==false;
+function renderServer(){window.MCP?.refreshSummary();
+  $('#api-origin').textContent=location.origin;
+  const endpoints=[['GET','/v1/models'],['POST','/v1/chat/completions'],['POST','/v1/images/generations'],['POST','/v1/images/edits'],['GET','/api/artifacts'],['GET','/api/image/jobs'],['POST','/api/context']];$('#endpoints').innerHTML=endpoints.map(([method,path])=>`<div class="endpoint"><strong class="api-kind ${method}">${method}</strong><code>${esc(path)}</code>${UI.button('copy','Copy URL',`data-copy="${path}"`)}</div>`).join('');$$('[data-copy]').forEach(b=>b.onclick=()=>copy(location.origin+b.dataset.copy));const f=$('#server-form'),s=state.server;for(const k of ['host','port','models_dir','load_timeout_seconds','request_timeout_seconds','download_max_gib','tls_cert','tls_key'])f.elements[k].value=s[k]??({host:'127.0.0.1',port:8765,load_timeout_seconds:900,request_timeout_seconds:3600,download_max_gib:100}[k]||'');f.elements.browser_access.value=s.browser_access||'origins';f.elements.allowed_origins.value=(s.allowed_origins||[]).join('\n');f.elements.terminal_metrics.checked=s.terminal_metrics!==false;
   for (const [name, defaultValue] of Object.entries(InferenceClient.toolLimitDefaults)) {
     const field = f.elements[name];
     field.max = Number.MAX_SAFE_INTEGER;
@@ -2118,6 +2182,8 @@ $('#server-form').onsubmit=async e=>{e.preventDefault();try{const body=numbers(f
   // An unrelated settings save must preserve another browser’s recent edits.
   if (Object.keys(changedLimits).length) body.chat_tool_limits = changedLimits;
   body.terminal_metrics=e.target.elements.terminal_metrics.checked;body.context_compaction={enabled:e.target.elements.compaction_enabled.checked};for(const k of ['threshold','target_ratio','protect_first_n','protect_last_n','summary_max_tokens','timeout_seconds']){body.context_compaction[k]=Number(body['compaction_'+k])/(['threshold','target_ratio'].includes(k)?100:1);delete body['compaction_'+k];}delete body.compaction_enabled;body.allowed_origins=body.allowed_origins.split('\n').map(s=>s.trim()).filter(Boolean);if(!body.api_key)delete body.api_key;await api('/api/server',body);if(body.api_key){key=body.api_key;sessionStorage.setItem('lazyrig.key',key);e.target.elements.api_key.value='';hideApiKey();}UI.close($('#server-settings-dialog'));await refresh(true);toast('Server settings saved');}catch(e){toast(e.message);}};
+$('#copy-base-url').onclick=()=>copy(location.origin+'/v1');
+$('#copy-origin').onclick=()=>copy(location.origin);
 $('#example-type').onchange=exampleModels;$('#api-model').onchange=renderExample;$('#copy-example').onclick=()=>copy($('#api-example').textContent);
 $('#set-key').onclick=()=>$('#key-dialog').showModal();$('#key-form').onsubmit=async e=>{e.preventDefault();key=$('#client-key').value.trim();sessionStorage.setItem('lazyrig.key',key);dashboardAuthenticated=false;$('#key-dialog').close();await refresh(true);};bindBrowse();refresh(true);setInterval(()=>{if(!document.hidden)refresh();},2500);
 

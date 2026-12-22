@@ -606,6 +606,7 @@ window.InferenceClient = (() => {
                 const e = readFrame(block);
                 if (!e) continue;
                 step.seq = e.seq;
+                if (e.kind === 'loaded' || e.kind === 'unloaded') hooks.workersChanged?.();
                 if (e.kind === 'text' && step.kind === 'chat') { m.content = visibleText(e.content, step.body.tools); m.reasoning = e.reasoning_content; m.timings = e.timings || m.timings; m.context = e.context; }
                 if (e.kind === 'context_compacted' && e.checkpoint) rememberCheckpoints([e.checkpoint]);
                 if (e.kind === 'progress') m.progress = {step: e.step, steps: e.steps};
@@ -620,11 +621,7 @@ window.InferenceClient = (() => {
                 else if (e.kind === 'image_started') m.phase = f.editing ? 'Editing image' : 'Generating image';
                 else if (e.kind === 'progress') m.phase = 'Denoising';
                 else if (['loading', 'loaded', 'unloading', 'unloaded'].includes(e.kind)) m.phase = e.message || e.kind[0].toUpperCase() + e.kind.slice(1) + ' ' + (e.model || '');
-                // Keep the canonical answer and cursor current. Only a live chat
-                // append can extend a batch of display boundaries in the UI.
-                if (step.kind === 'chat' && e.kind === 'text' && !e.final)
-                  hooks.render(t, m, e.append_to !== null);
-                else render();
+                hooks.render(t, step.kind === 'chat' && e.kind === 'text' && !e.final);
               }
             }
           } finally { clearTimeout(watchdog); if (reader) { reader.cancel().catch(() => {}); reader.releaseLock(); } }
@@ -886,13 +883,21 @@ window.InferenceClient = (() => {
   // Each subscription starts with a fresh base. Job snapshots can be newer
   // than the cursor, and rendered text may already have tool markup hidden.
   function eventReader(after) {
-    let previous = null;
+    let previous = null, preview = 0;
     return block => {
       const raw = block.split('\n').find(line => line.startsWith('data: '));
       if (!raw || block.startsWith('event: end')) return null;
       const e = JSON.parse(raw.slice(6));
       if (!Number.isSafeInteger(e.seq)) throw new Error('Invalid stream cursor');
-      if (e.seq <= after) return null;
+      if (e.preview !== undefined) {
+        if (e.kind !== 'text' || e.final || e.seq !== after || !Number.isSafeInteger(e.preview))
+          throw new Error('Invalid provisional text');
+        if (e.preview <= preview) return null;
+        preview = e.preview;
+      } else {
+        if (e.seq <= after) return null;
+        preview = 0;
+      }
       if (e.kind === 'text') {
         if (typeof e.content !== 'string' || typeof e.reasoning_content !== 'string') throw new Error('Invalid text frame');
         if (e.append_to !== null) {

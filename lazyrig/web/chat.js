@@ -11,7 +11,11 @@ window.Chat = (() => {
   const active=()=>threads.get(current);
   const pending=t=>t?.messages.findLast(m=>m.role==='assistant'&&!done(m.status));
   let storageNotice='Opening saved conversations…',storageWarning=false;
-  const notice=text=>$('#chat-notice').textContent=storageWarning?'':storageNotice||text;
+  const notice=(text,quiet=false)=>{
+    const target=$('#chat-notice');
+    target.classList.toggle('sr-only',quiet&&!storageNotice);
+    target.textContent=storageWarning?'':storageNotice||text;
+  };
   const storageStatus=(text,warning=false,title='Chat cannot start yet')=>{storageNotice=text;storageWarning=warning;$('#chat-storage-warning').hidden=!warning;$('#chat-storage-warning-title').textContent=title;$('#chat-storage-warning-text').textContent=warning?text:'';notice('');};
   const auth=()=>key?{Authorization:'Bearer '+key}:{};
   // Opening the existing version avoids waiting for an old dashboard tab to
@@ -35,23 +39,34 @@ window.Chat = (() => {
       tx.oncomplete=resolve;tx.onerror=tx.onabort=()=>reject(tx.error||new Error('Could not preserve existing folders'));
     });
   }
-  function clearMCPGrants(t){
-    try{for(const id of t?.settings?.mcp_servers||[])window.MCP?.revokeForChat(t.id,id);}catch(e){storageError(e);}
-  }
-  async function deleteStoredThread(id){
-    await transaction('readwrite',store=>store.delete(id));
-    clearMCPGrants(threads.get(id));
-    // A stale membership cannot resurrect a deleted conversation. Remove it
-    // after the main record succeeds; keep deletion usable if cleanup fails.
-    await transaction('readwrite',store=>store.delete(id),'memberships').catch(storageError);
+  // Creation is explicit. Test existence and update in the same transaction so a
+  // delayed draft, pagehide or another tab cannot put a deleted record back.
+  function updateStored(value,name='threads'){
+    return new Promise((resolve,reject)=>{
+      const tx=(name==='threads'?db:folderDb).transaction(name,'readwrite');
+      const store=tx.objectStore(name),key=store.getKey(value.id);
+      let failure;
+      key.onsuccess=()=>{
+        if(key.result===undefined){
+          tx.abort();
+          if(name==='threads'&&threads.has(value.id)){
+            forgetThreads(new Set([value.id]));
+            restoreAfterRemoval(localStorage.getItem('lazyrig.chat')).catch(storageError);
+          }
+          return;
+        }
+        try{store.put(value);}catch(error){failure=error;tx.abort();}
+      };
+      tx.oncomplete=resolve;
+      tx.onabort=()=>reject(failure||tx.error||new Error('History changed in another tab. Reload before continuing.'));
+    });
   }
   // Saving a draft, a setting or streamed output does not change history order.
   // Recency belongs to a new conversation or an explicitly submitted user turn.
   async function save(t=active()){
     if(!t||!db||threads.get(t.id)!==t||deletingThreads.has(t.id))return;
-    // IndexedDB clones its argument synchronously. Do not clone embedded
-    // images a second time or use this durable path as a progress timer.
-    await transaction('readwrite',store=>store.put(t));
+    // getKey does not read the stored attachments. Only the put clones them.
+    await updateStored(t);
   }
   async function initialize(){
     storageStatus('Opening saved conversations…');
@@ -87,7 +102,7 @@ window.Chat = (() => {
     t.settings={...chatSettings(),mcp_servers:[...new Set(ids)]};checkpoint();await save(t);window.MCP?.updateChat(mcpSelection());
   }
   function defaultImageTool(){const available=state?.models.filter(m=>m.enabled!==false&&m.task==='text-to-image')||[];return available.find(m=>m.default_image_tool)||available[0];}
-  function checkpoint(){const t=active();if(!t)return;t.draft=$('#chat-prompt').value;t.settings=chatSettings();try{localStorage.setItem('lazyrig.draft.'+t.id,JSON.stringify({draft:t.draft,settings:t.settings,task:t.task,model:t.model}));}catch(e){storageError(e);}}
+  function checkpoint(){const t=active();if(!t||deletingThreads.has(t.id))return;t.draft=$('#chat-prompt').value;t.settings=chatSettings();try{localStorage.setItem('lazyrig.draft.'+t.id,JSON.stringify({draft:t.draft,settings:t.settings,task:t.task,model:t.model}));}catch(e){storageError(e);}}
   function newChatFolder(){return folders.get(selectedFolder)||null;}
   function updateNewChatDestination(){
     const folder=newChatFolder(),button=$('#chat-new');
@@ -96,10 +111,13 @@ window.Chat = (() => {
     updateChatHeading();
   }
   async function newChat({title='New conversation',task=$('#chat-task').value||'chat',model=$('#chat-model').value,messages=[],folderId=newChatFolder()?.id||null,source=null}={}){
-    $('#chat-history-search').value='';
+    exitPicking();$('#chat-history-search').value='';
     const t={id:uuid(),title,created:Date.now(),updated:Date.now(),folderId,task,model,settings:{},messages,draft:'',source};
-    threads.set(t.id,t);promoteActivity(t);select(t.id);await save(t);
-    await transaction('readwrite',store=>store.put({id:t.id,folderId}),'memberships');$('#chat-prompt').focus();
+    threads.set(t.id,t);promoteActivity(t);select(t.id);
+    // Enqueue both creates before yielding. A move, a delete or a reload
+    // must not race a late write of the original folder membership.
+    await Promise.all([transaction('readwrite',store=>store.add(t)),transaction('readwrite',store=>store.put({id:t.id,folderId}),'memberships')]);
+    if(active()===t)$('#chat-prompt').focus();
     return t;
   }
   function select(id){
@@ -107,6 +125,7 @@ window.Chat = (() => {
     // IndexedDB and the first server-state request can finish in either order.
     if(!state){pendingSelection=id;return;}
     if(!threads.has(id))return;
+    const previous=active()?$('#chat-model').value:'';
     if(active())checkpoint();
     const initialDraft=!current?$('#chat-prompt').value:'';
     selecting=true;current=id;try{localStorage.setItem('lazyrig.chat',id);}catch(e){storageError(e);}attachmentVersion++;files=[];renderFiles();const t=active();
@@ -114,7 +133,9 @@ window.Chat = (() => {
     if(!$$('#chat-threads [data-thread]').some(b=>b.dataset.thread===id))renderThreads();else updateThreadSelection();
     // A person can start typing before storage/server state finishes loading.
     if(initialDraft)t.draft=initialDraft;
-    const desired=t.model;$('#chat-task').value=t.task;modelSignature='';updateModels();if(desired&&[...$('#chat-model').options].some(o=>o.value===desired))$('#chat-model').value=desired;
+    $('#chat-task').value=t.task;
+    modelSignature='';
+    updateModels(nextModel(t,previous));
     options().reset();options().elements.image_model.value=defaultImageTool()?.id||'';for(const [name,value] of Object.entries(t.settings||{}))if(options().elements[name]){const el=options().elements[name];if(el.type==='checkbox')el.checked=value===true;else el.value=value;}
     $('#chat-prompt').value=t.draft||'';requestAnimationFrame(resizeComposer);updateTask();
     if(t.runtimeDraft?.length&&!$('#chat-attach').hidden){
@@ -122,7 +143,7 @@ window.Chat = (() => {
       files=t.runtimeDraft.slice();renderFiles();
     }
     selecting=false;t.task=$('#chat-task').value;t.model=$('#chat-model').value;checkpoint();renderMessages(true);
-    if(narrowChat.matches&&!$('#chat-history').hidden)setPanel('chat-history-toggle','chat-history','history',false,true);
+    if(drawer()&&!$('#chat-history').hidden)setPanel('chat-history-toggle','chat-history','history',false,true);
   }
   const recentFirst=(a,b)=>(b.updated||b.created||0)-(a.updated||a.created||0)||(b.created||0)-(a.created||0)||String(a.id).localeCompare(String(b.id));
   const threadFolder=t=>folders.has(t.folderId)?t.folderId:null;
@@ -171,12 +192,12 @@ window.Chat = (() => {
     ids.splice(from,1);ids.splice(ids.indexOf(targetId)+(after?1:0),0,id);
     writeHistoryOrder(folderIds,threadIds);renderThreads();
   }
-  async function revealFolder(id){const f=folders.get(id);if(f?.collapsed){const next={...f,collapsed:false};await transaction('readwrite',store=>store.put(next),'folders');folders.set(id,next);}}
+  async function revealFolder(id){const f=folders.get(id);if(f?.collapsed){const next={...f,collapsed:false};await updateStored(next,'folders');folders.set(id,next);}}
   async function moveThread(id,folderId){
     if(folderId&&!folders.has(folderId))throw new Error('That folder no longer exists.');
     const t=threads.get(id);if(!t)throw new Error('That conversation no longer exists.');
     if(threadFolder(t)===folderId)return;
-    await transaction('readwrite',store=>store.put({id:t.id,folderId}),'memberships');t.folderId=folderId;if(t.id===current)selectThreadFolder(t);await save(t).catch(storageError);
+    await updateStored({id:t.id,folderId},'memberships');t.folderId=folderId;if(t.id===current)selectThreadFolder(t);await save(t).catch(storageError);
     await revealFolder(folderId);
   }
   function renderThreads(){
@@ -190,29 +211,31 @@ window.Chat = (() => {
       return `<div class="history-folder" data-folder="${f.id}" data-folder-drop="${f.id}"><div class="history-folder-row"><button class="history-folder-toggle" data-folder-toggle="${f.id}" draggable="true" aria-expanded="${!f.collapsed}" aria-current="${f.id===selectedFolder?'location':'false'}" aria-controls="folder-contents-${f.id}" title="${esc(f.name)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V5h6l2 2h10v13H3Z"/>${f.collapsed?'':'<path d="M3 11h18"/>'}</svg><span>${esc(f.name)}</span>${count?`<small>${count}</small>`:''}</button><button class="history-folder-menu icon-button" data-folder-menu="${f.id}" aria-label="Manage folder ${esc(f.name)}" title="Manage folder">${UI.icon('more')}</button></div><div id="folder-contents-${f.id}" class="history-folder-contents" ${f.collapsed?'hidden':''}>${items(f.id)}</div></div>`;
     }).join('')+(folders.size?`<div class="history-unfiled" data-folder-drop="" aria-label="Conversations outside folders">${items(null)}</div>`:items(null));
     $('#chat-move').hidden=!folders.size||!active();
-    for(const b of $$('#chat-threads [data-thread]'))b.onclick=()=>{if(b.dataset.thread!==current)select(b.dataset.thread);else{selectThreadFolder(active());updateThreadSelection();if(narrowChat.matches)setPanel('chat-history-toggle','chat-history','history',false,true);}};
+    for(const b of $$('#chat-threads [data-thread]'))b.onclick=()=>{if(b.dataset.thread!==current)select(b.dataset.thread);else{selectThreadFolder(active());updateThreadSelection();if(drawer())setPanel('chat-history-toggle','chat-history','history',false,true);}};
     for(const b of $$('#chat-threads [data-thread-menu]'))b.onclick=()=>openThreadMenu(b);
     for(const b of $$('#chat-threads [data-folder-toggle]'))b.onclick=async()=>{
       const f=folders.get(b.dataset.folderToggle),next={...f,collapsed:!f.collapsed};
       selectFolder(f.id);folders.set(f.id,next);updateThreadSelection();
-      try{await transaction('readwrite',store=>store.put(next),'folders');renderThreads();}
+      try{await updateStored(next,'folders');renderThreads();}
       catch(e){if(folders.get(f.id)===next){folders.set(f.id,f);renderThreads();}storageError(e);}
     };
     for(const b of $$('#chat-threads [data-folder-menu]'))b.onclick=()=>openHistoryDialog('edit',b.dataset.folderMenu);
-    filterHistory();$('#chat-threads').scrollTop=historyTop;
+    filterHistory();if(pickMode)syncHistoryRows();$('#chat-threads').scrollTop=historyTop;
   }
   function updateChatHeading(){
     const t=active(),folder=t&&folders.get(threadFolder(t));
     const title=$('#chat-title');title.textContent=t?.title||'New conversation';title.title=title.textContent;
     $('#chat-folder-label').hidden=!folder;$('#chat-workspace-label').hidden=!!folder;
     $('#chat-active-folder').textContent=folder?.name||'';$('#chat-active-folder').title=folder?.name||'';
+    workspace.caption();
   }
   function filterHistory(){
     const query=$('#chat-history-search').value.trim().toLocaleLowerCase();
     let visible=0;
     for(const row of $$('#chat-threads .thread-row')){
       const t=threads.get(row.querySelector('[data-thread]').dataset.thread),folder=t&&folders.get(threadFolder(t));
-      row.hidden=!!query&&![t?.title,folder?.name].some(value=>String(value||'').toLocaleLowerCase().includes(query));
+      const matches=value=>typeof value==='string'&&value.toLocaleLowerCase().includes(query);
+      row.hidden=!!query&&!matches(t?.title)&&!matches(folder?.name)&&!t?.messages.some(m=>matches(m.text));
       if(!row.hidden)visible++;
     }
     for(const group of $$('#chat-threads .history-folder')){
@@ -223,16 +246,135 @@ window.Chat = (() => {
     }
     let empty=$('#chat-history-empty');if(!empty){empty=document.createElement('div');empty.id='chat-history-empty';empty.className='history-empty';$('#chat-threads').append(empty);}
     empty.hidden=visible>0||!query;empty.textContent='No conversations found.';
-    $('#chat-history-count').textContent=query?visible+' / '+threads.size:String(threads.size);
+    $('#chat-history-count').textContent=query?visible+' / '+threads.size:threads.size+(threads.size===1?' chat':' chats');
   }
   function updateThreadSelection(){
     updateNewChatDestination();
-    for(const b of $$('#chat-threads [data-thread]')){const selected=threadSelected(threads.get(b.dataset.thread));b.classList.toggle('active',selected);b.setAttribute('aria-current',String(selected));b.closest('.thread-row').classList.toggle('active',selected);}
-    for(const b of $$('#chat-threads [data-folder-toggle]'))b.setAttribute('aria-current',b.dataset.folderToggle===selectedFolder?'location':'false');
+    syncHistoryRows();
   }
   let historyDrag=null;
   const historyDragType='application/x-lazyrig-history';
   const historyList=$('#chat-threads');
+  // An anchor is an ID in rendered order, never a row index or a viewport position.
+  // Search expands matching folders. Off-screen rows still count, folded rows do not.
+  const historyPanel=$('#chat-history'), picks=new Set();
+  let pickMode=null, anchor=null;
+  function historyRows(kind){
+    return [...historyList.querySelectorAll(kind==='folder'?'[data-folder-toggle]':'[data-thread]')];
+  }
+  const rowId=button=>button.dataset.folderToggle||button.dataset.thread;
+  const visibleRows=kind=>historyRows(kind).filter(b=>!b.closest('[hidden]'));
+  const busyThread=id=>preparing.has(id)||!!pending(threads.get(id));
+  // A policy/tool check has no durable job yet. Signal this brief busy phase
+  // to other tabs without writing a lease that would survive a crash.
+  const busyName=id=>'lazyrig.history.busy.'+id;
+  function markHistoryBusy(id){
+    if(!navigator.locks?.query)return ()=>{};
+    let release;
+    const held=new Promise(resolve=>{release=resolve;});
+    navigator.locks.request(busyName(id),{mode:'shared'},()=>held).catch(storageError);
+    return release;
+  }
+  const quantity=(n,unit)=>n+' '+unit+(n===1?'':'s');
+
+  function clearPicks(){
+    picks.clear();anchor=null;
+    if(pickMode)syncHistoryRows();
+  }
+  // Keep the real buttons, titles, folder counts and menus in place. A batch
+  // toggles those buttons without changing the open chat or folder destination.
+  function syncHistoryRows(){
+    for(const b of historyList.querySelectorAll('[data-thread],[data-folder-toggle]')){
+      const id=rowId(b),folder=!!b.dataset.folderToggle;
+      const target=pickMode===(folder?'folder':'thread');
+      const busy=target&&!folder&&busyThread(id);
+      if(target&&(busy||b.closest('[hidden]')))picks.delete(id);
+      const selected=pickMode?target&&picks.has(id):
+        folder?id===selectedFolder:threadSelected(threads.get(id));
+      const ariaCurrent=!pickMode&&selected?(folder?'location':'true'):'false';
+      if(b.getAttribute('aria-current')!==ariaCurrent)b.setAttribute('aria-current',ariaCurrent);
+      if(!target)b.removeAttribute('aria-pressed');
+      else if(b.getAttribute('aria-pressed')!==String(selected))b.setAttribute('aria-pressed',String(selected));
+      if(!folder){
+        b.classList.toggle('active',selected);
+        b.parentElement.classList.toggle('active',selected);
+        if(b.parentElement.inert!==(pickMode==='folder'))b.parentElement.inert=pickMode==='folder';
+        if(busy!==b.disabled){
+          b.disabled=busy;
+          b.title=busy?'Stop or finish this conversation before deleting it.':b.textContent;
+        }
+      }
+    }
+    if(!pickMode)return;
+    const count=$('#chat-picked-count'),text=picks.size+' selected';
+    if(count.textContent!==text)count.textContent=text;
+    $('#chat-picked-delete').disabled=!picks.size;
+  }
+  function chooseRow(id,extend){
+    const ids=visibleRows(pickMode).map(rowId);
+    const last=ids.indexOf(id),first=extend&&anchor?.kind===pickMode?ids.indexOf(anchor.id):-1;
+    if(last<0)return;
+    if(first<0){
+      if(picks.has(id))picks.delete(id);else picks.add(id);
+      anchor={kind:pickMode,id};
+    }else{
+      for(const key of ids.slice(Math.min(first,last),Math.max(first,last)+1))picks.add(key);
+    }
+    syncHistoryRows();
+  }
+  function setPickMode(kind,id,extend=false){
+    const restore=anchor;
+    picks.clear();pickMode=kind;
+    if(!extend)anchor=null;
+    if(kind)historyPanel.dataset.picking=kind;else delete historyPanel.dataset.picking;
+    $('#chat-selection-exit').hidden=$('#chat-selection-bar').hidden=!kind;
+    $('#chat-history .panel-heading h2').textContent=kind==='folder'?'Select folders':kind?'Select chats':'Conversations';
+    if(kind){
+      chooseRow(id,extend);
+      const button=visibleRows(kind).find(b=>rowId(b)===id);
+      (button&&!button.disabled?button:$('#chat-selection-exit')).focus({preventScroll:true});
+    }else{
+      syncHistoryRows();
+      if(restore)visibleRows(restore.kind).find(b=>rowId(b)===restore.id)?.focus({preventScroll:true});
+    }
+  }
+  function exitPicking(){
+    if(pickMode)setPickMode(null);
+    anchor=null;
+  }
+  function selectHistoryRow(e){
+    const b=e.target.closest('[data-thread],[data-folder-toggle]');
+    if(!b){
+      // The existing row actions still open their own single-item menus.
+      if(e.target.closest('[data-thread-menu],[data-folder-menu]'))exitPicking();
+      return;
+    }
+    const kind=b.dataset.folderToggle?'folder':'thread',id=rowId(b);
+    if(!pickMode&&!e.shiftKey){anchor={kind,id};return;}
+    if(pickMode==='thread'&&kind==='folder'){clearPicks();return;}
+    e.preventDefault();e.stopPropagation();
+    if(e.repeat||b.disabled)return;
+    if(!pickMode)setPickMode(kind,id,true);
+    else if(kind===pickMode)chooseRow(id,e.shiftKey);
+  }
+  historyList.addEventListener('click',selectHistoryRow,true);
+  // Some browsers omit Shift on the click synthesized from a keyboard press.
+  historyList.addEventListener('keydown',e=>{
+    if(e.shiftKey&&(e.key===' '||e.key==='Enter')&&e.target.matches('[data-thread],[data-folder-toggle]'))
+      selectHistoryRow(e);
+  },true);
+  $('#chat-select-conversations').onclick=()=>{
+    const id=threadMenuId;closeThreadMenu();if(threads.has(id))setPickMode('thread',id);
+  };
+  $('#chat-select-folders').onclick=()=>{
+    const id=historyDialogId;$('#chat-folder-dialog').close();if(folders.has(id))setPickMode('folder',id);
+  };
+  $('#chat-selection-exit').onclick=exitPicking;
+  $('#chat-picked-delete').onclick=()=>{
+    syncHistoryRows();
+    if(picks.size)openHistoryDialog('batch');
+  };
+
   function clearHistoryDrop(){
     for(const el of historyList.querySelectorAll('.is-drop-target,.is-drop-before,.is-drop-after'))
       el.classList.remove('is-drop-target','is-drop-before','is-drop-after');
@@ -256,7 +398,7 @@ window.Chat = (() => {
   }
   const dropAfter=(event,el)=>{const box=el.getBoundingClientRect();return event.clientY>=box.top+box.height/2;};
   historyList.addEventListener('dragstart',e=>{
-    const button=e.target.closest('[data-thread],[data-folder-toggle]');if(!button||!ready||$('#chat-history-search').value.trim()){e.preventDefault();return;}
+    const button=e.target.closest('[data-thread],[data-folder-toggle]');if(!button||!ready||pickMode||$('#chat-history-search').value.trim()){e.preventDefault();return;}
     const kind=button.dataset.thread?'thread':'folder',id=button.dataset.thread||button.dataset.folderToggle;
     historyDrag={kind,id};closeThreadMenu();e.dataTransfer.effectAllowed='move';e.dataTransfer.setData(historyDragType,id);
     button.closest('.thread-row,.history-folder-row').classList.add('is-dragging');
@@ -288,8 +430,8 @@ window.Chat = (() => {
     threadMenuButton=null;threadMenuId=null;
     if(restoreFocus&&button?.isConnected)button.focus({preventScroll:true});
   }
-  function openThreadMenu(button){
-    const id=button.dataset.threadMenu;if(threadMenuId===id){closeThreadMenu(true);return;}
+  function openThreadMenu(button,id=button.dataset.threadMenu){
+    if(threadMenuId===id){closeThreadMenu(true);return;}
     closeThreadMenu();const t=threads.get(id);if(!t)return;
     threadMenuId=id;threadMenuButton=button;button.setAttribute('aria-expanded','true');
     const menu=$('#chat-thread-menu');$('#chat-thread-menu-title').textContent=t.title;
@@ -299,46 +441,66 @@ window.Chat = (() => {
     menu.style.top=Math.max(8,Math.min(rect.bottom+4,innerHeight-menu.offsetHeight-8))+'px';
     menu.querySelector('button:not([hidden])').focus({preventScroll:true});
   }
-  let historyDialogAction,historyDialogId,confirmingHistoryRemoval=false,removingHistoryFolder=false;
+  let historyDialogAction,historyDialogId,removal,removing=false;
   function openHistoryDialog(action,id=null){
-    if(!ready||removingHistoryFolder)return;historyDialogAction=action;historyDialogId=id;
-    const folder=folders.get(id),moving=action==='move',editing=action==='edit';
+    if(!ready||removing)return;
+    historyDialogAction=action;historyDialogId=id;
+    const folder=folders.get(id),moving=action==='move',editing=action==='edit',batch=action==='batch';
     const dialog=$('#chat-folder-dialog'),form=$('#chat-folder-form');form.reset();
-    $('#chat-folder-title').textContent=moving?'Move conversation':editing?'Manage folder':'Add folder';
-    $('#chat-folder-name-label').hidden=moving;form.elements.folder_name.required=!moving;form.elements.folder_name.value=editing?folder.name:'';
+    $('#chat-folder-name-label').hidden=moving;form.elements.folder_name.value=editing?folder.name:'';
     $('#chat-folder-destination-label').hidden=!moving;
     form.elements.folder_id.innerHTML='<option value="">No folder</option>'+orderedFolders().map(f=>`<option value="${f.id}">${esc(f.name)}</option>`).join('');
     form.elements.folder_id.value=(moving?threadFolder(threads.get(id)):null)||'';
     $('#chat-folder-submit').textContent=moving?'Move':editing?'Save':'Add';
+    $('#chat-select-folders').hidden=!editing;
     $('#chat-folder-note').hidden=editing;$('#chat-folder-note').textContent='Folders organize conversations saved in this browser.';
-    setFolderRemovalStep(false,false);
-    dialog.showModal();(moving?form.elements.folder_id:form.elements.folder_name).focus();
+    // Removing several folders defaults to keeping their contents. Single-folder
+    // removal retains its existing default and separate confirmation step.
+    if(batch)$('#chat-folder-delete-conversations').checked=false;
+    setFolderRemovalStep(batch,false);
+    dialog.showModal();
+    (batch?dialog.querySelector('.actions .close-dialog'):moving?form.elements.folder_id:form.elements.folder_name).focus();
+  }
+  function folderMembers(ids){
+    return [...threads.values()].filter(t=>ids.has(threadFolder(t))).map(t=>t.id);
   }
   function setFolderRemovalStep(confirming,focus=true){
-    if(removingHistoryFolder||confirming&&historyDialogAction!=='edit')return;
-    confirmingHistoryRemoval=confirming;
-    const editing=historyDialogAction==='edit',moving=historyDialogAction==='move',folder=folders.get(historyDialogId);
-    const count=[...threads.values()].filter(t=>threadFolder(t)===folder?.id).length;
+    const editing=historyDialogAction==='edit',moving=historyDialogAction==='move',batch=historyDialogAction==='batch';
+    if(removing||confirming&&!editing&&!batch)return;
+    const folder=folders.get(historyDialogId);
+    const ids=new Set(editing?[historyDialogId]:batch&&pickMode==='folder'?picks:[]);
+    const members=ids.size?folderMembers(ids):[...picks];
+    // Freeze the exact destructive set, including hidden contents of selected folders.
+    removal=confirming?{ids,members}:null;
+    const subject=quantity(ids.size,'folder'),chats=quantity(members.length,'conversation');
+    const batchTitle=ids.size?'Remove '+subject+'?':'Delete '+chats+'?';
     $('#chat-folder-dialog').classList.toggle('confirming-removal',confirming);
-    $('#chat-folder-title').textContent=confirming?'Remove folder?':moving?'Move conversation':editing?'Manage folder':'Add folder';
-    $('#chat-folder-summary').textContent=confirming?folder?.name||'':editing?`${count} conversation${count===1?'':'s'}`:moving?'Choose where to keep this conversation.':'Keep related conversations together.';
+    $('#chat-folder-title').textContent=batch?batchTitle:confirming?'Remove folder?':moving?'Move conversation':editing?'Manage folder':'Add folder';
+    $('#chat-folder-summary').textContent=batch?(ids.size?chats+' total, including any hidden by search or collapsed folders.':'Only the selected conversations will be removed from this browser.'):
+      confirming?folder?.name||'':editing?chats:moving?'Choose where to keep this conversation.':'Keep related conversations together.';
     $('#chat-folder-symbol').innerHTML=UI.icon(confirming?'trash':'folder');
     $('#chat-folder-fields').hidden=confirming;$('#chat-folder-submit').hidden=confirming;
-    $('#chat-folder-delete-option').hidden=$('#chat-folder-remove').hidden=$('#chat-folder-back').hidden=!confirming;
+    $('#chat-folder-delete-option').hidden=$('#chat-folder-remove').hidden=!confirming;
+    $('#chat-folder-delete-option').setAttribute('aria-label',ids.size?'Folder removal':'Conversation deletion');
+    $('#chat-folder-delete-conversations').setAttribute('aria-label',batch?'Delete conversations in the selected folders':'Delete conversations in this folder');
+    $('#chat-folder-back').hidden=!confirming||batch;
     $('#chat-folder-remove-start').hidden=!editing||confirming;
-    // Hidden name validation must not prevent keyboard use of the removal step.
     $('#chat-folder-form').elements.folder_name.required=!moving&&!confirming;
-    updateFolderRemovalNote();
+    if(confirming)updateFolderRemovalNote();
     if(focus)(confirming?$('#chat-folder-back'):$('#chat-folder-form').elements.folder_name).focus();
   }
   function updateFolderRemovalNote(){
-    const folder=folders.get(historyDialogId),count=[...threads.values()].filter(t=>threadFolder(t)===folder?.id).length;
-    $('.folder-removal-switch').hidden=!count;
-    $('#chat-folder-removal-note').textContent=!count?'This folder is empty. Only the folder will be removed.':$('#chat-folder-delete-conversations').checked?`${count} conversation${count===1?'':'s'} will be deleted. This cannot be undone.`:`${count} conversation${count===1?'':'s'} will be kept in the main history list.`;
+    if(!removal)return;
+    const {ids,members}=removal,chats=quantity(members.length,'conversation');
+    $('.folder-removal-switch').hidden=!ids.size||!members.length;
+    $('#chat-folder-remove').textContent=historyDialogAction!=='batch'?'Remove folder':ids.size?'Remove '+quantity(ids.size,'folder'):'Delete '+members.length;
+    $('#chat-folder-removal-note').textContent=!ids.size?'Folders, server jobs and files will stay in place. This cannot be undone.':
+      !members.length?(ids.size===1?'This folder is empty. Only the folder will be removed.':'These folders are empty.'):
+      $('#chat-folder-delete-conversations').checked?chats+' will be deleted. This cannot be undone.':chats+' will be kept in the main history list.';
   }
   async function saveHistoryDialog(event){
     event.preventDefault();const form=event.target;
-    if(removingHistoryFolder||confirmingHistoryRemoval)return;
+    if(removing||removal)return;
     try{
       if(historyDialogAction==='move'){
         await moveThread(historyDialogId,form.elements.folder_id.value||null);
@@ -346,38 +508,185 @@ window.Chat = (() => {
         const name=form.elements.folder_name.value.trim();if(!name)throw new Error('Enter a folder name.');
         const original=folders.get(historyDialogId),id=historyDialogAction==='edit'?historyDialogId:uuid();
         const next={...original,id,name,collapsed:original?.collapsed||false};
-        await transaction('readwrite',store=>store.put(next),'folders');folders.set(id,next);if(historyDialogAction==='create'){writeHistoryOrder(ahead(id,orderedFolders().map(f=>f.id)),orderedThreads().map(t=>t.id));selectFolder(id);}
+        if(historyDialogAction==='edit')await updateStored(next,'folders');else await transaction('readwrite',store=>store.add(next),'folders');
+        folders.set(id,next);if(historyDialogAction==='create'){writeHistoryOrder(ahead(id,orderedFolders().map(f=>f.id)),orderedThreads().map(t=>t.id));selectFolder(id);}
       }
       $('#chat-folder-dialog').close();renderThreads();
     }catch(e){toast(e.message);}
   }
-  async function removeHistoryFolder(){
-    const folder=folders.get(historyDialogId);if(!folder||removingHistoryFolder||!confirmingHistoryRemoval)return;
-    const members=[...threads.values()].filter(t=>threadFolder(t)===folder.id),deleteConversations=$('#chat-folder-delete-conversations').checked;
-    if(deleteConversations&&members.some(t=>pending(t)||preparing.has(t.id))){toast('Stop or finish active conversations in this folder before deleting them.');return;}
-    removingHistoryFolder=true;$('#chat-folder-delete-conversations').disabled=$('#chat-folder-remove').disabled=$('#chat-folder-submit').disabled=true;
-    try{
-      if(deleteConversations&&members.length){
-        for(const t of members)deletingThreads.add(t.id);
-        // Commit all conversation removals together before removing the folder.
-        // Late draft/stream callbacks must not recreate a removed conversation.
-        await new Promise((resolve,reject)=>{const tx=db.transaction('threads','readwrite');for(const t of members)tx.objectStore('threads').delete(t.id);tx.oncomplete=resolve;tx.onerror=tx.onabort=()=>reject(tx.error||new Error('Could not delete folder conversations'));});
-        for(const t of members){clearMCPGrants(t);threads.delete(t.id);try{localStorage.removeItem('lazyrig.draft.'+t.id);}catch(e){storageError(e);}}
-      }
-      await new Promise((resolve,reject)=>{const tx=folderDb.transaction(['folders','memberships'],'readwrite');tx.objectStore('folders').delete(folder.id);for(const t of members){if(deleteConversations)tx.objectStore('memberships').delete(t.id);else tx.objectStore('memberships').put({id:t.id,folderId:null});}tx.oncomplete=resolve;tx.onerror=tx.onabort=()=>reject(tx.error||new Error('Could not remove folder'));});
-      if(!deleteConversations)for(const t of members){t.folderId=null;await save(t).catch(storageError);}
-      folders.delete(folder.id);if(selectedFolder===folder.id)selectFolder(null);$('#chat-folder-dialog').close();renderThreads();
-    }catch(e){toast(e.message);}
-    finally{
-      for(const t of members)deletingThreads.delete(t.id);
-      removingHistoryFolder=false;$('#chat-folder-delete-conversations').disabled=$('#chat-folder-remove').disabled=$('#chat-folder-submit').disabled=false;
-      if(!threads.has(current)){const next=[...threads.values()].sort(recentFirst)[0];if(next)select(next.id);else await newChat({folderId:null}).catch(storageError);}
-      renderThreads();updateFolderRemovalNote();
+  const changedHistory='History changed. Reload and check the selection before deleting.';
+  const activeHistory='Stop or finish active conversations before deleting them.';
+  async function checkRemoval(plan,erase){
+    const {ids,members}=plan;
+    if(historyDialogAction==='batch'&&plan===removal){
+      if(!pickMode)throw new Error(changedHistory);
+      const eligible=new Set(visibleRows(pickMode).map(rowId));
+      const selection=ids.size?[...ids]:members;
+      if(selection.length!==picks.size||selection.some(id=>!picks.has(id)||!eligible.has(id)))throw new Error(changedHistory);
     }
+    if(erase&&navigator.locks?.query){
+      const {held,pending}=await navigator.locks.query(),names=new Set([...held,...pending].map(lock=>lock.name));
+      if(members.some(id=>names.has(busyName(id))))throw new Error(activeHistory);
+    }
+    // The membership database is authoritative, including changes from another tab.
+    const rows=await transaction('readonly',s=>s.getAll(),'memberships');
+    const byId=new Map(rows.map(m=>[m.id,m.folderId]));
+    if(members.some(id=>!threads.has(id)||(byId.get(id)||null)!==threadFolder(threads.get(id))))throw new Error(changedHistory);
+    if(ids.size){
+      const keys=await transaction('readonly',s=>s.getAllKeys(),'folders');
+      if([...ids].some(id=>!folders.has(id)||!keys.includes(id))||
+        rows.filter(m=>ids.has(m.folderId)).length!==members.length)throw new Error(changedHistory);
+    }
+  }
+  // Read and delete in one transaction. A job that reached storage in another
+  // tab after the selection was made must abort the entire destructive set.
+  function removeStoredThreads(members,fromFolders){
+    return new Promise((resolve,reject)=>{
+      const tx=db.transaction('threads','readwrite'),store=tx.objectStore('threads');
+      let reason;
+      for(const id of members){
+        const read=store.get(id);
+        read.onsuccess=()=>{
+          if(!read.result||pending(read.result)||busyThread(id)){
+            reason=read.result?activeHistory:changedHistory;
+            tx.abort();return;
+          }
+          store.delete(id);
+        };
+      }
+      tx.oncomplete=resolve;
+      tx.onabort=()=>reject(new Error(reason||(fromFolders?'Could not delete folder conversations':'Could not delete conversations')));
+    });
+  }
+  // The separate membership store is authoritative. Only mirror folderId on
+  // the latest saved row, never overwrite a newer draft or job from another tab.
+  function clearStoredFolder({ids,members}){
+    return new Promise((resolve,reject)=>{
+      const tx=db.transaction('threads','readwrite'),store=tx.objectStore('threads');
+      for(const id of members){
+        const read=store.get(id);
+        read.onsuccess=()=>{
+          const t=read.result;
+          if(t&&ids.has(t.folderId)){t.folderId=null;store.put(t);}
+        };
+      }
+      tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error||new Error('Could not update saved folder information'));
+    });
+  }
+  function removeMemberships({ids,members},erase){
+    return new Promise((resolve,reject)=>{
+      const tx=folderDb.transaction(['folders','memberships'],'readwrite');
+      const memberships=tx.objectStore('memberships');
+      for(const id of ids)tx.objectStore('folders').delete(id);
+      for(const id of members){
+        if(erase)memberships.delete(id);
+        else memberships.put({id,folderId:null});
+      }
+      tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error||new Error('Could not update folders'));
+    });
+  }
+  function forgetThreads(ids){
+    for(const id of ids)threads.delete(id);
+    try{
+      for(const id of ids)localStorage.removeItem('lazyrig.draft.'+id);
+      window.MCP?.clearChatGrants(ids);
+    }catch(e){storageError(e);}
+  }
+  function forgetFolders(ids){
+    for(const id of ids)folders.delete(id);
+    for(const t of threads.values())if(ids.has(t.folderId))t.folderId=null;
+    if(ids.has(selectedFolder))selectFolder(null);
+  }
+  async function restoreAfterRemoval(replacement){
+    // Keep the old ID until selection, so its draft is never treated as a startup draft.
+    if(!threads.has(current)){
+      if(!threads.size&&replacement){
+        const next=await transaction('readonly',s=>s.get(replacement));
+        if(next)threads.set(next.id,next);
+      }
+      const next=[...threads.values()].sort(recentFirst)[0];
+      if(next)select(next.id);else await newChat({folderId:null});
+    }
+    renderThreads();
+  }
+  // Peer notification is for prompt UI cleanup. updateStored guards stale
+  // writers even when this tab missed the notification or was suspended.
+  const historyChannel=typeof BroadcastChannel==='function'?new BroadcastChannel('lazyrig.history.removed'):null;
+  if(historyChannel)historyChannel.onmessage=({data})=>{
+    if(!ready)return;
+    for(const id of data.removed)threads.delete(id);
+    forgetFolders(data.folders);
+    restoreAfterRemoval(data.replacement).catch(storageError);
+  };
+  async function removeHistory(plan,erase){
+    if(removing||!plan)return;
+    const {ids,members}=plan;
+    if(erase&&members.some(busyThread)){toast(activeHistory);return;}
+    removing=true;
+    const removed=new Set(),removedFolders=new Set(),dialog=$('#chat-folder-dialog');
+    const controls=dialog.querySelectorAll('button, #chat-folder-delete-conversations');
+    for(const button of controls)button.disabled=true;
+    if(erase)for(const id of members)deletingThreads.add(id);
+    try{
+      await checkRemoval(plan,erase);
+      if(erase&&members.length){
+        await removeStoredThreads(members,ids.size);
+        for(const id of members)removed.add(id);
+        forgetThreads(removed);
+      }
+      // This store lives in a separate database. Never discard the folder or
+      // its memberships before a requested conversation deletion has committed.
+      await removeMemberships(plan,erase);
+      for(const id of ids)removedFolders.add(id);
+      forgetFolders(ids);
+      if(!erase&&members.length)await clearStoredFolder(plan).catch(storageError);
+    }catch(error){
+      toast(removed.size?'Conversations deleted. Folder cleanup failed. Reload to check your folders.':error.message);
+    }finally{
+      for(const id of members)deletingThreads.delete(id);
+      for(const button of controls)button.disabled=false;
+      removing=false;
+      if(removed.size||removedFolders.size){
+        const order=historyOrder();
+        writeHistoryOrder(order.folderIds.filter(id=>!removedFolders.has(id)),order.threadIds.filter(id=>!removed.has(id)));
+        if(dialog.open)dialog.close();
+        removal=null;exitPicking();
+        await restoreAfterRemoval().catch(storageError);
+        historyChannel?.postMessage({removed,folders:removedFolders,replacement:current});
+      }
+    }
+  }
+  $('#chat-folder-dialog').addEventListener('close',e=>{if(!e.target.open)removal=null;});
+  $('#chat-folder-dialog').addEventListener('cancel',e=>{if(removing)e.preventDefault();});
+  function modelsFor(task){
+    return state?.models.filter(m=>m.enabled!==false&&(task==='chat'?m.task==='text-generation':
+      task==='edit'?m.capabilities?.image_editing:m.task==='text-to-image'))||[];
+  }
+  // Choose once when opening a conversation. Polls must never undo a deliberate
+  // picker change, and a running turn and its saved messages keep their own model.
+  function nextModel(t,previous){
+    if(pending(t)||preparing.has(t.id))return t.model;
+    const draft=t.runtimeDraft||[];
+    const media=t.task==='chat'?chatMedia(requestHistory(t),draft):null;
+    const compatible=modelsFor(t.task).filter(m=>{
+      if(media?.images&&!InferenceClient.vision(m))return false;
+      if(media?.video&&!m.attachments?.native_video)return false;
+      return t.task!=='edit'||draft.length<=InferenceClient.referenceLimit(m);
+    });
+    const loaded=compatible.filter(m=>{
+      if(modelState(m.id)!=='loaded')return false;
+      // A resident image generator isn't necessarily an edit worker, or vice versa.
+      if(t.task==='chat')return true;
+      const op=state.scheduler.workers.find(w=>w.model===m.id)?.operation;
+      if(t.task==='image')return op==='generate';
+      return op===(draft.length>1&&m.image_editing?.kind==='flux2-klein'?'klein_multi_edit':'edit');
+    });
+    return loaded.find(m=>m.id===previous)?.id||loaded.find(m=>m.id===t.model)?.id||
+      loaded[0]?.id||compatible.find(m=>m.id===t.model)?.id||compatible[0]?.id||t.model;
   }
   function updateModels(preferredModel=''){
     if(!state)return;if(pendingSelection){const id=pendingSelection;pendingSelection=null;select(id);return;}const task=$('#chat-task').value;
-    const available=state.models.filter(m=>m.enabled!==false&&(task==='chat'?m.task==='text-generation':task==='edit'?m.capabilities?.image_editing:m.task==='text-to-image'));
+    const available=modelsFor(task);
     const signature=JSON.stringify([task,available.map(m=>[m.id,m.generation,m.capabilities,m.image_editing,m.attachments]),state.models.map(m=>[m.id,m.task,m.pipeline,m.enabled,m.capabilities?.image_editing])]);
     if(signature!==modelSignature){const old=preferredModel||active()?.model||$('#chat-model').value;$('#chat-model').innerHTML=available.map(m=>`<option value="${esc(m.id)}">${esc(m.id)}</option>`).join('')||'<option value="">No compatible models</option>';if(available.some(m=>m.id===old))$('#chat-model').value=old;modelSignature=signature;
       const im=options().elements.image_model,oldImage=im.value;im.innerHTML='<option value="">Disabled</option>'+modelOptions('text-to-image');im.value=oldImage;const enhancer=options().elements.enhancement_model,oldEnhancer=enhancer.value;enhancer.innerHTML=state.models.filter(m=>m.enabled!==false&&m.task==='text-generation'&&(task!=='edit'||InferenceClient.vision(m))).map(m=>`<option value="${esc(m.id)}">${esc(m.id)}</option>`).join('')||'<option value="">No compatible models</option>';if([...enhancer.options].some(o=>o.value===oldEnhancer))enhancer.value=oldEnhancer;updateTask();
@@ -398,7 +707,7 @@ window.Chat = (() => {
   function imageRuntimeMessage(model,count){
     const profile=state?.qwen_runtime;
     if(!profile||state.mode!=='openvino'||(model?.runtime_profile!=='qwen-image-21'&&model?.image_editing?.kind!=='qwen-image-21'))return '';
-    if(profile.ready||(count<2&&profile.single_image_ready))return '';
+    if(profile.state==='unverified'||profile.ready||(count<2&&profile.single_image_ready))return '';
     return count>1?profile.message:profile.single_image_message;
   }
   function updateRuntimeWarning(model,attempted=false){
@@ -406,7 +715,8 @@ window.Chat = (() => {
     const selection=[current,task,model?.id,attachmentVersion,files.length].join('/');
     if(attempted)warning.dataset.attempt=selection;
     const show=warning.dataset.attempt===selection||(task==='edit'&&files.length>1);
-    const message=show?imageRuntimeMessage(model,files.length):'';
+    const unknown=state?.qwen_runtime?.state==='unverified'&&model?.runtime_profile==='qwen-image-21';
+    const message=show?(unknown?state.qwen_runtime.message:imageRuntimeMessage(model,files.length)):'';
     warning.hidden=!message;
     if(message)warning.querySelector('span').textContent=message;
   }
@@ -430,7 +740,8 @@ window.Chat = (() => {
     const attachLabel=pickerOptions(task,model,vision,toolEnabled,referenceLimit);
     attachButton.hidden=!attach;attachButton.title=attachLabel;attachButton.setAttribute('aria-label',attachLabel);
     $('#chat-files').multiple=task!=='edit'||referenceLimit>1;
-    $('#chat-prompt').placeholder=task==='image'?'Describe the image you want to create…':task==='edit'?'Describe how to edit your image…':vision?'Ask a question or attach a file…':toolEnabled?'Chat or describe an image edit…':'Message your model or attach a document…';
+    $('#chat-prompt').dataset.hint=task==='image'?'Describe the image you want to create…':task==='edit'?'Describe how to edit your image…':vision?'Ask a question or attach a file…':toolEnabled?'Chat or describe an image edit…':'Message your model or attach a document…';
+    workspace.fit();
     const size=options().elements.size,old=manualSize?'custom':size.value;size.innerHTML='<option value="auto">Automatic</option><option value="custom">Custom dimensions</option>'+(imageModel?.image_size_constraints?.presets||[]).filter(p=>p.width<=imageModel.max_width&&p.height<=imageModel.max_height).map(p=>`<option value="${p.width}x${p.height}">${p.aspect_ratio} · ${p.width} × ${p.height}</option>`).join('');if([...size.options].some(o=>o.value===old))size.value=old;
     for(const axis of ['width','height']){const input=options().elements[axis];input.min=imageModel?.image_size_constraints?.minimum||256;input.max=imageModel?.['max_'+axis]||1024;input.step=imageModel?.image_size_constraints?.multiple_of||64;}
     manualSize=size.value==='custom';
@@ -451,7 +762,7 @@ window.Chat = (() => {
     button.hidden=!busySteerable(m)||!(input.value.trim()||files.length);
     button.disabled=button.hidden||readingFiles>0||!!queuedSteer(m);
   }
-  function updateButtons(){updateSteerButton(pending(active()));const busy=!!pending(active()),preparingTools=preparing.has(active()?.id);$('#chat-send').hidden=busy;$('#chat-stop').hidden=!busy;$('#chat-send').disabled=!ready||!$('#chat-model').value||readingFiles>0||preparingTools;$('#chat-stop').disabled=!!(pending(active())?.stopRequested||pending(active())?.cancelRequested);$('#chat-model').disabled=busy||readingFiles>0||preparingTools;$('#chat-task').disabled=busy||readingFiles>0||preparingTools;$('#chat-folder-new').disabled=!ready;$('#chat-new').disabled=!ready||!state;window.MCP?.updateChat(mcpSelection());}
+  function updateButtons(){if(pickMode==='thread')syncHistoryRows();updateSteerButton(pending(active()));const busy=!!pending(active()),preparingTools=preparing.has(active()?.id);$('#chat-send').hidden=busy;$('#chat-stop').hidden=!busy;$('#chat-send').disabled=!ready||!$('#chat-model').value||readingFiles>0||preparingTools;$('#chat-stop').disabled=!!(pending(active())?.stopRequested||pending(active())?.cancelRequested);$('#chat-model').disabled=busy||readingFiles>0||preparingTools;$('#chat-task').disabled=busy||readingFiles>0||preparingTools;$('#chat-folder-new').disabled=!ready;$('#chat-new').disabled=!ready||!state;workspace.caption();window.MCP?.updateChat(mcpSelection());}
   // Escape first, then add only a small set of known Markdown elements. Raw
   // HTML, remote images, scripts and arbitrary URL schemes are never rendered.
   function markdown(text,tail){
@@ -501,18 +812,75 @@ window.Chat = (() => {
       };
     }
   }
-  function metricHTML(m){const c=m.context||{},t=m.timings||{},items=[];
-    if(t.prompt_per_second!=null)items.push('Prompt ≈ '+Number(t.prompt_per_second).toFixed(1)+' t/s');
-    const liveDecode=!done(m.status)&&Object.hasOwn(t,'x_live_decode_tps');
-    const decode=liveDecode?t.x_live_decode_tps:t.predicted_per_second;
-    if(decode!=null)items.push('Decode '+Number(decode).toFixed(1)+' t/s');
-    if(c.context_limit)items.push('Context '+fmt(c.used_tokens||c.input_tokens)+' / '+fmt(c.context_limit)+(c.accuracy?.startsWith('estimated')?' ≈':''));
+  function replyAuthor(m){
+    const image=m.task==='image'||m.task==='edit';
+    return UI.icon(image?'replyImage':'replySpark')+`<strong>${esc(m.model||'ASSISTANT')}</strong>`+
+      (image?`<span>${m.task==='edit'?'IMAGE EDIT':'IMAGE GENERATION'}</span>`:'');
+  }
+  function metricNotices(m){
+    const c=m.context||{},items=[];
     if(c.compaction?.applied){
       const label=c.compaction.summary_calls===0?'Context summary reused':'Context compacted';
       items.push(label+' \u00b7 '+fmt(c.compaction.input_tokens_before)+' \u2192 '+fmt(c.compaction.input_tokens_after));
     }
     if(m.finishReason==='length')items.push('Output limit reached'+(c.output_budget?' · request budget '+fmt(c.output_budget)+' tokens':''));
     return items.map(v=>`<span>${esc(v)}</span>`).join('');
+  }
+  function detailHTML(stats){
+    return stats.map(([label,value,note])=>`<div><dt>${label}</dt><dd>${esc(value)}</dd>${note?`<small>${esc(note)}</small>`:''}</div>`).join('');
+  }
+  // All rates and counts belong to this reply, even after switching models.
+  function renderMetrics(row,m){
+    const box=row.querySelector('.message-metrics');
+    if(!box)return;
+    const c=m.context||{},t=m.timings||{},live=!done(m.status);
+    const rate=live&&Object.hasOwn(t,'x_live_decode_tps')?t.x_live_decode_tps:t.predicted_per_second;
+    const input=c.input_tokens??t.prompt_n,output=c.generated_tokens??t.predicted_n;
+    const used=c.used_tokens??(Number.isFinite(input)&&Number.isFinite(output)?input+output:input);
+    const stats=[];
+    const tokens=(n,type)=>Number.isFinite(n)?`${fmt(n)} ${type} tokens`:'';
+    if(Number.isFinite(t.prompt_per_second))stats.push(['Prompt ≈',t.prompt_per_second.toFixed(1)+' t/s',tokens(input,'input')]);
+    if(Number.isFinite(rate))stats.push(['Decode',rate.toFixed(1)+' t/s',tokens(output,'output')]);
+    if(Number.isFinite(used)&&c.context_limit>0){
+      const approx=c.accuracy?.startsWith('estimated')?' ≈':'';
+      stats.push(['Context',`${fmt(used)} / ${fmt(c.context_limit)}${approx}`,(100*used/c.context_limit).toFixed(1)+'% used'+approx]);
+    }
+    const meta=box.querySelector('.reply-meta'),info=row.querySelector('.message-info');
+    let button=meta.querySelector('.stat-trigger'),details=box.querySelector('.metric-details');
+    if(!stats.length){
+      info.classList.remove('has-rate');button?.remove();details?.remove();return;
+    }
+    // Keep the focused control and its disclosure state across streaming frames.
+    if(!button){
+      button=document.createElement('button');
+      button.className='stat-trigger';button.type='button';
+      button.setAttribute('aria-expanded','false');
+      details=document.createElement('dl');details.className='metric-details';details.hidden=true;
+      details.id='metrics-'+m.id;button.setAttribute('aria-controls',details.id);
+      button.innerHTML=UI.icon('replyPulse')+'<span class="stat-spinner"></span><span class="stat-state">Generating</span><span class="full-rates"></span><span class="short-rate"></span>'+UI.icon('down');
+      button.onclick=()=>{
+        details.hidden=!details.hidden;button.setAttribute('aria-expanded',String(!details.hidden));
+        if(!details.hidden){
+          details.innerHTML=detailHTML(button.stats);
+          details.scrollIntoView({block:'nearest',behavior:'instant'});
+        }
+        workspace.syncEdge();
+      };
+      meta.prepend(button);box.append(details);
+    }
+    const generating=live&&m.phase==='Generating response'&&!m.stopRequested&&!m.cancelRequested&&!m.progress;
+    info.classList.toggle('has-rate',generating);
+    const stamp=JSON.stringify([generating,stats]);
+    if(button.lastStats===stamp)return;
+    button.lastStats=stamp;
+    button.classList.toggle('live',generating);
+    button.setAttribute('aria-label','Generation details · '+stats.map(([label,value])=>label+' '+value).join(' · '));
+    button.querySelector('.full-rates').innerHTML=stats.map(([label,value])=>`<span>${label} <b>${esc(value)}</b></span>`).join('');
+    const short=stats.find(([label])=>label==='Decode')||stats[0];
+    const compact=button.querySelector('.short-rate'),text=(short[0]==='Decode'?'':short[0]+' ')+short[1];
+    if(compact.textContent!==text)compact.textContent=text;
+    button.stats=stats;
+    if(!details.hidden)details.innerHTML=detailHTML(button.stats);
   }
   // Follow is user intent, not a distance recomputed on every token. A small
   // upward wheel/touch/key movement must win over the next streaming update.
@@ -555,7 +923,7 @@ window.Chat = (() => {
     const el=$('#chat-messages');if(force)followLatest=true;
     if(followLatest&&!scrollingPointer&&(force||!holdsText(el)))el.scrollTop=el.scrollHeight;
     else if(savedTop!==null)el.scrollTop=savedTop;
-    previousScrollTop=el.scrollTop;$('#chat-latest').hidden=atLatest();
+    previousScrollTop=el.scrollTop;$('#chat-latest').hidden=atLatest();workspace.syncEdge();
   }
   function imageRecoveryNotice(m){
     if(!m.imageRecovery)return '';
@@ -789,7 +1157,7 @@ window.Chat = (() => {
     if(list.steeringStamp===stamp)return;
     list.steeringStamp=stamp;
     const pendingIcon='<span class="steer-pending" role="img" aria-label="Pending" title="Pending"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 4.5V8l2.2 1.5"/></svg></span>';
-    const replyHead=`<div class="message-head steer-reply-head"><strong>${esc(m.model||'ASSISTANT')}</strong></div>`;
+    const replyHead=`<div class="message-head steer-reply-head">${replyAuthor(m)}</div>`;
     list.innerHTML=notes.map((n,index)=>{
       const pending=n.status!=='applied'&&!done(m.status);
       const status=n.status==='applied'?'':pending?pendingIcon:`<span>${n.status==='dispatching'?'Delivery unconfirmed':'Not sent'}</span>`;
@@ -870,14 +1238,13 @@ window.Chat = (() => {
     return out;
   }
   function renderMessages(scroll=false){
-    burst=null;
     const t=active();if(!t)return;const container=$('#chat-messages'),top=readScrollPosition();
     const rows=new Map([...container.children].map(row=>[row.dataset.message,row]));
     const openedTools=new Set([...container.querySelectorAll('[data-mcp-call][open]')].map(e=>e.dataset.mcpCall));
     const openedCompactions=new Set([...container.querySelectorAll('[data-compaction-id][open]')].map(e=>e.dataset.compactionId));
     const bodyHTML='<div class="message-body"></div>',mediaHTML='<div class="message-images"></div>';
     const template=document.createElement('template');
-    template.innerHTML=t.messages.length?t.messages.map((m,i)=>`<article class="message ${m.role}" data-message="${m.id}" data-mcp-stamp="${esc(mcpStamp(m))}">${compactionHTML(m,openedCompactions)}<div class="message-head"><strong>${m.role==='user'?'YOU':esc(m.model||'ASSISTANT')}</strong>${m.role==='assistant'?`<span>${esc(m.task==='chat'?'':m.task==='edit'?'IMAGE EDIT':'IMAGE GENERATION')}</span>`:''}</div><div class="message-card"><div class="message-tool-narration"></div><div class="message-steering"></div>${mcpActivityHTML(m,openedTools,rows.get(m.id)?.querySelector('.mcp-completed')?.open)}${m.role==='assistant'?mediaHTML+bodyHTML:bodyHTML+mediaHTML}${m.role==='assistant'?`<div class="message-footer"><div class="message-metrics">${metricHTML(m)}</div>${!done(m.status)?`<div class="job-progress"><span>${esc(m.stopRequested||m.cancelRequested?'Cancelling…':m.phase||'Submitting…')}</span>${m.progress?`<progress value="${m.progress.step}" max="${m.progress.steps}"></progress><span>${m.progress.step}/${m.progress.steps} steps</span>`:''}</div>`:''}${imageRecoveryNotice(m)}${m.toolNameWarning?`<p class="fine mcp-name-warning" role="note">${esc(m.toolNameWarning)}</p>`:''}${m.enhancement?.rewritten_prompt?`<details class="image-prompt"><summary>Image prompt</summary><p>${esc(m.enhancement.rewritten_prompt)}</p>${m.enhancement.width && m.enhancement.height ? `<span class="fine">${m.enhancement.width} × ${m.enhancement.height}</span>` : ''}</details>`:''}${m.error?`<div class="job-error">${esc(savedChatError(m.error))}${m.errorCode==='qwen_runtime_required'?' <button class="text-button" type="button" data-open-update>Open Update runtime</button>':''}${resumableEdit(m)?` <button class="text-button" type="button" data-retry-edit="${esc(m.id)}">Retry edit</button>`:''}${m.status==='failed'&&m.errorCode!=='qwen_runtime_required'&&m.errorCode!=='chat_tool_limit'?(m.toolCalls?.length?'<div class="fine">Earlier tool activity is saved. Check the current state before repeating an action.</div>':rejectedUpload(t.messages[i-1],m)?'<div class="fine">This upload stays visible here. Attach a supported image to try again.</div>':m.task==='chat'?'<div class="fine">Your request stays in the conversation. The unfinished reply won’t be sent as history.</div>':'<div class="fine">This failed request will not be resent with later messages.</div>'):''}</div>`:''}<div class="message-tools">${UI.button('copy','Copy message',`data-copy-message="${m.id}"`)}${m.jobId?UI.button('code','Response JSON',`data-result="${m.jobId}"`)+UI.button('refresh','Refresh status',`data-refresh-job="${m.id}"`):''}</div></div>`:''}</div></article>`).join(''):
+    template.innerHTML=t.messages.length?t.messages.map((m,i)=>`<article class="message ${m.role}" data-message="${m.id}" data-mcp-stamp="${esc(mcpStamp(m))}">${compactionHTML(m,openedCompactions)}<div class="message-head${m.task==='image'||m.task==='edit'?' art':''}">${m.role==='user'?'<strong>YOU</strong>':replyAuthor(m)}</div><div class="message-card"><div class="message-tool-narration"></div><div class="message-steering"></div>${mcpActivityHTML(m,openedTools,rows.get(m.id)?.querySelector('.mcp-completed')?.open)}${m.role==='assistant'?mediaHTML+bodyHTML:bodyHTML+mediaHTML}${m.role==='assistant'?`<div class="message-footer"><div class="message-info">${metricNotices(m)}${!done(m.status)?`<div class="job-progress"><span>${esc(m.stopRequested||m.cancelRequested?'Cancelling…':m.phase||'Submitting…')}</span>${m.progress?`<progress value="${m.progress.step}" max="${m.progress.steps}"></progress><span>${m.progress.step}/${m.progress.steps} steps</span>`:''}</div>`:''}${imageRecoveryNotice(m)}${m.toolNameWarning?`<p class="fine mcp-name-warning" role="note">${esc(m.toolNameWarning)}</p>`:''}${m.enhancement?.rewritten_prompt?`<details class="image-prompt"><summary>Image prompt</summary><p>${esc(m.enhancement.rewritten_prompt)}</p>${m.enhancement.width && m.enhancement.height ? `<span class="fine">${m.enhancement.width} × ${m.enhancement.height}</span>` : ''}</details>`:''}${m.error?`<div class="job-error">${esc(savedChatError(m.error))}${m.errorCode==='qwen_runtime_required'?' <button class="text-button" type="button" data-open-update>Open Update runtime</button>':''}${resumableEdit(m)?` <button class="text-button" type="button" data-retry-edit="${esc(m.id)}">Retry edit</button>`:''}${m.status==='failed'&&m.errorCode!=='qwen_runtime_required'&&m.errorCode!=='chat_tool_limit'?(m.toolCalls?.length?'<div class="fine">Earlier tool activity is saved. Check the current state before repeating an action.</div>':rejectedUpload(t.messages[i-1],m)?'<div class="fine">This upload stays visible here. Attach a supported image to try again.</div>':m.task==='chat'?'<div class="fine">Your request stays in the conversation. The unfinished reply won’t be sent as history.</div>':'<div class="fine">This failed request will not be resent with later messages.</div>'):''}</div>`:''}</div><div class="message-metrics"><div class="reply-meta"><div class="message-tools">${UI.button('copy','Copy message',`data-copy-message="${m.id}"`)}${m.jobId?UI.button('code','Response JSON',`data-result="${m.jobId}"`)+UI.button('refresh','Refresh status',`data-refresh-job="${m.id}"`):''}</div></div></div></div>`:''}</div></article>`).join(''):
       '<div class="chat-empty"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 4H3v13h5v4l5-4h8Z"/><path d="M7 9h10M7 13h6"/></svg><h2>Start a conversation</h2><p>Chat, understand an image, or create one.</p></div>';
     // Keep the actual articles and text panes mounted through tool activity and
     // completion. Reattaching the same node later still collapses a DOM Range.
@@ -900,13 +1267,13 @@ window.Chat = (() => {
           else calls?.remove();
           row.dataset.mcpStamp=next.dataset.mcpStamp;
         }
-        const footer=row.querySelector('.message-footer');
-        if(footer)footer.replaceWith(next.querySelector('.message-footer'));
+        for(const part of ['.message-info','.message-tools'])row.querySelector(part)?.replaceWith(next.querySelector(part));
       }
       index++;
     }
     for(const row of container.querySelectorAll('article')){
       const message=renderedMessages.get(row.dataset.message);
+      if(message.role==='assistant')renderMetrics(row,message);
       const rounds=toolRoundText(message);
       renderMessageMedia(row,message);renderToolRoundText(row,rounds);renderSteering(row,message,rounds);renderMessageBody(row,message,finalMessageText(message,rounds));renderReasoning(row,message);
     }
@@ -940,71 +1307,39 @@ window.Chat = (() => {
       loadArtifact(figure).catch(e=>{if(figure.isConnected)figure.textContent=e.message;}).finally(()=>{figure.loading=false;});
     }
     syncChatScroll(scroll,top);updateButtons();
-    notice(pending(t)?'Accepted requests continue on the server. This browser resumes the tool conversation when you return.':'Conversations are saved in this browser. Generated files are saved on the server.');
+    notice(pending(t)?'Accepted requests continue on the server. This browser resumes the tool conversation when you return.':'Conversations are saved in this browser. Generated files are saved on the server.',true);
   }
-  // SQLite can release several committed text events together. Keep only
-  // their actual display boundaries, never a second answer or a saved cursor.
-  let burst=null;
-  function stageReply(m,append){
-    if(!append||m!==burst?.message||burst?.painting)burst=null;
-    if(!m?.content||m.stopRequested||m.cancelRequested||document.hidden)return;
-    const batch=burst??={message:m,ends:[],start:performance.now()};
-    const n=m.content.length, last=batch.ends.at(-1);
-    if(n===last)return;
-    if(n<last||batch.ends.length>=4)batch.skip=true;
-    if(!batch.skip)batch.ends.push(n);
-  }
-  function renderReply(row,m,text){
-    const batch=burst;
-    const body=row.querySelector(':scope > .message-card > .message-body');
-    if(!batch||batch.message!==m||batch.skip||batch.ends.length<2||batch.ends.at(-1)!==text.length||
-        body.renderedText?.length>=batch.ends[0]||holdsText(body)){
-      burst=null;
-      renderMessageBody(row,m,text);
+  // Paint the latest complete fragment on the next browser frame. Never
+  // defer already available text to mimic token boundaries after a commit.
+  function scheduleRender(t,textOnly=false){
+    if(t.id!==current)return;
+    if(renderPending?.thread===t){
+      if(!textOnly)renderPending.textOnly=false;
       return;
     }
-    // Show the first event immediately and finish within ~60 ms. Slow or
-    // background frames catch up directly. Stop, corrections and new renders
-    // invalidate callbacks without changing the workflow or delaying the SSE reader.
-    batch.painting=true;
-    const last=batch.ends.length-1;
-    const step=Math.min(32,60/last);
-    let index=-1;
-    function paint(){
-      if(burst!==batch||!row.isConnected||m.content!==text)return;
-      const next=document.hidden||m.stopRequested||m.cancelRequested||done(m.status)
-        ?last:Math.min(last,Math.floor((performance.now()-batch.start)/step));
-      if(next>index){
-        const followUp=index>=0;
-        const top=followUp?readScrollPosition():null;
-        renderMessageBody(row,m,text.slice(0,batch.ends[next]));
-        if(followUp){bindCodeCopy(row);syncChatScroll(false,top);}
-        index=next;
-      }
-      if(index<last)requestAnimationFrame(paint);
-      else burst=null;
-    }
-    paint();
-  }
-  function scheduleRender(t,message,append=false){
-    if(t.id!==current)return;
-    stageReply(message,append);
-    if(renderPending)return;
-    renderPending=true;
+    const frame=renderPending={thread:t,textOnly};
     requestAnimationFrame(()=>{
-      renderPending=false;if(t.id!==current)return;
+      if(renderPending!==frame)return;
+      renderPending=null;
+      if(t.id!==current)return;
       const m=t.messages.findLast(item=>item.role==='assistant');
       const row=m&&document.querySelector(`article[data-message="${m.id}"]`);
       if(!row||done(m.status)||row.dataset.mcpStamp!==mcpStamp(m)||(m.artifacts||[]).length!==row.querySelectorAll(':scope > .message-card > .message-images > figure').length||
           (m.imageRecovery?.status||'')!==(row.querySelector('.image-recovery')?.dataset.recoveryStatus||'')){renderMessages();return;}
       const top=readScrollPosition();
       const rounds=toolRoundText(m);
-      renderToolRoundText(row,rounds);renderSteering(row,m,rounds);renderReply(row,m,finalMessageText(m,rounds));
+      renderToolRoundText(row,rounds);renderSteering(row,m,rounds);renderMessageBody(row,m,finalMessageText(m,rounds));
       renderReasoning(row,m);
-      row.querySelector('.message-metrics').innerHTML=metricHTML(m);
-      const progress=row.querySelector('.job-progress');if(progress)progress.innerHTML=`<span>${esc(m.stopRequested||m.cancelRequested?'Cancelling…':m.phase||'Working…')}</span>${m.progress?`<progress value="${m.progress.step}" max="${m.progress.steps}"></progress><span>${m.progress.step}/${m.progress.steps} steps</span>`:''}`;
+      renderMetrics(row,m);
+      const progress=row.querySelector('.job-progress');
+      if(progress){
+        const html=`<span>${esc(m.stopRequested||m.cancelRequested?'Cancelling…':m.phase||'Working…')}</span>${m.progress?`<progress value="${m.progress.step}" max="${m.progress.steps}"></progress><span>${m.progress.step}/${m.progress.steps} steps</span>`:''}`;
+        if(progress.lastMarkup!==html){progress.innerHTML=html;progress.lastMarkup=html;}
+      }
       bindCodeCopy(row);
-      syncChatScroll(false,top);updateButtons();
+      syncChatScroll(false,top);
+      // No composer or MCP selection can change from a text fragment alone.
+      if(!frame.textOnly)updateButtons();
     });
   }
   async function artifactBlob(url){
@@ -1159,16 +1494,34 @@ window.Chat = (() => {
     if(clips.length>2||clips.reduce((n,item)=>n+item.video_frames.frames.length,0)>24)
       throw new Error('Use up to two clips and 24 sampled frames per conversation. Start a new chat.');
   }
-  function checkChatMedia(history,model){
+  function chatMedia(history,draft=[]){
     const clips=[];
-    for(const m of history){
-      for(const file of m.attachments||[])if(isVideo(file))clips.push(file);
-      if(!model?.attachments?.native_video&&m.apiHistory?.some(r=>Array.isArray(r.content)&&r.content.some(p=>p.type==='video_frames')))
-        throw new Error('This chat contains video. Choose a video-capable VLM or start a new chat.');
-      for(const note of m.steering||[])if(note.status==='applied')
-        for(const file of note.attachments)if(isVideo(file))clips.push(file);
+    let images=false,apiVideo=false;
+    function inspect(items){
+      for(const file of items||[]){
+        if(isVideo(file))clips.push(file);
+        if(isPicture(file))images=true;
+      }
     }
-    checkMedia(clips,model);
+    inspect(draft);
+    for(const m of history){
+      inspect(m.attachments);
+      for(const row of m.apiHistory||[])if(Array.isArray(row.content)){
+        for(const part of row.content){
+          if(part.type==='image_url')images=true;
+          if(part.type==='video_frames')apiVideo=true;
+        }
+      }
+      for(const note of m.steering||[])if(note.status==='applied')inspect(note.attachments);
+    }
+    return {images,video:apiVideo||clips.length>0,clips};
+  }
+  function checkChatMedia(history,model){
+    const media=chatMedia(history);
+    if(media.video&&!model?.attachments?.native_video)
+      throw new Error(model?.attachments?.video_reason||'This chat contains video. Choose a video-capable VLM or start a new chat.');
+    checkMedia(media.clips,model);
+    return media;
   }
   function chatContent(text,items,vision){
     return InferenceClient.userContent(text,vision?items:(items||[]).filter(f=>f.kind==='document'));
@@ -1354,9 +1707,8 @@ window.Chat = (() => {
     const settings=chatSettings(),body={model:t.model},history=requestHistory(t);
     if(t.task==='chat'){
       const selected=selectedModelInfo(),vision=InferenceClient.vision(selected);
-      checkChatMedia(history,selected);
-      if(!vision&&selected?.long_context?.enabled&&selected.pipeline==='vlm'&&history.some(m=>
-        pictures(m.attachments).length||m.apiHistory?.some(row=>Array.isArray(row.content)&&row.content.some(p=>p.type==='image_url'))))
+      const media=checkChatMedia(history,selected);
+      if(media.images&&!vision&&selected?.long_context?.enabled&&selected.pipeline==='vlm')
         throw new Error('This conversation contains images. Turn off K/V offload for this export or choose a compatible vision model.');
       if(!vision&&!settings.image_model&&history.some(m=>m.task==='chat'&&pictures(m.attachments).length))throw new Error('This conversation contains images. Select a vision model, enable the Image tool for edits, or start a new chat.');
       body.messages=[];if(settings.system_prompt.trim())body.messages.push({role:'system',content:settings.system_prompt});
@@ -1452,6 +1804,7 @@ window.Chat = (() => {
   }
   async function retryEdit(t,m,command='Retry edit',fromComposer=false){
     if(active()!==t||!resumableEdit(m)||pending(t)||preparing.has(t.id)||deletingThreads.has(t.id))return;
+    const release=markHistoryBusy(t.id);
     preparing.add(t.id);updateButtons();
     try{
       const f=m.workflow, pictures=f.imageBody.image;
@@ -1488,7 +1841,7 @@ window.Chat = (() => {
         renderThreads();renderMessages(true);
       }
       watch(t,m);
-    }catch(e){toast(e.message);}finally{preparing.delete(t.id);updateButtons();}
+    }catch(e){toast(e.message);}finally{release();preparing.delete(t.id);updateButtons();}
   }
   async function queueSteering(){
     const t=active(),m=pending(t),input=$('#chat-prompt');
@@ -1566,6 +1919,7 @@ window.Chat = (() => {
     let body;try{body=requestBody(turn,user);}catch(e){toast(e.message);return;}
     const settings=structuredClone(t.settings),sources=imageSources(turn),models=structuredClone(state.models);
     const message={id:uuid(),role:'assistant',model:t.model,task,status:'submitting',content:'',artifacts:[]};
+    const release=markHistoryBusy(t.id);
     preparing.add(t.id);updateButtons();
     try{
       const useMCP = task === 'chat' && settings.mcp_servers?.length;
@@ -1585,7 +1939,7 @@ window.Chat = (() => {
       if(threads.get(t.id)!==t||deletingThreads.has(t.id))throw new Error('This conversation is being removed. No request was sent.');
       message.workflow=InferenceClient.create({task,body,settings,models,sources,user,mcp:catalog,toolLimits:policy?.chat_tool_limits});
     }catch(e){toast(e.message);return;}
-    finally{preparing.delete(t.id);updateButtons();}
+    finally{release();preparing.delete(t.id);updateButtons();}
     t.messages.push(user,message);if(t.title==='New conversation')t.title=prompt.slice(0,50)||(files.find(f=>!isPicture(f))?.name||'Image conversation').slice(0,50);
     const previousUpdated=t.updated, previousDraft=t.draft, previousFiles=t.runtimeDraft, previousPrompt=t.runtimeDraftPrompt;
     t.updated=Date.now();
@@ -1637,12 +1991,19 @@ window.Chat = (() => {
     if(terminal)await save(t);
     scheduleRender(t);return terminal;
   }
+  // An explicit switch can finish before the next normal poll. A state read
+  // started before the transition cannot tell us which worker is now loaded.
+  function workersChanged(){
+    if(pendingRefresh)pendingRefresh.then(()=>refresh());
+    else refresh();
+  }
   async function watch(t,m){
     if(m.status==='awaiting_auth'&&!dashboardAuthenticated)return;
     if(!m.workflow)return watchLegacy(t,m);
     if(watching.has(m.id)||done(m.status))return;
+    const release=markHistoryBusy(t.id);
     watching.set(m.id,true);
-    try{await InferenceClient.run(t,m,{save,render:scheduleRender,imageRuntimeMessage,authenticationRequired:requireClientKey,controller:value=>watching.set(m.id,value),
+    try{await InferenceClient.run(t,m,{save,workersChanged,render:scheduleRender,imageRuntimeMessage,authenticationRequired:requireClientKey,controller:value=>watching.set(m.id,value),
       isStopped:()=>localStorage.getItem('lazyrig.stop.'+m.id)==='true',
       approval:id=>localStorage.getItem('lazyrig.mcp-approval.'+id),
       autoApproveMCP:serverId=>window.MCP?.chatAllows(t.id,serverId),
@@ -1651,10 +2012,11 @@ window.Chat = (() => {
         let data=url;if(!url.startsWith('data:')){const asset=await artifactBlob(url);data=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(reader.error);reader.readAsDataURL(asset.blob);});}
         const img=new Image();img.src=data;await img.decode();return {url:data,width:img.naturalWidth,height:img.naturalHeight};
       }});}catch(e){m.status='failed';m.error=e.message;await save(t).catch(storageError);scheduleRender(t);}
-    finally{watching.delete(m.id);updateButtons();}
+    finally{release();watching.delete(m.id);updateButtons();}
   }
   async function watchLegacy(t,m){
-    if(watching.has(m.jobId))return;watching.set(m.jobId,true);let delay=1000;
+    if(watching.has(m.jobId))return;const release=markHistoryBusy(t.id);
+    watching.set(m.jobId,true);let delay=1000;
     try{for(;;){
       try{
         if(await finish(t,m))break;
@@ -1672,6 +2034,7 @@ window.Chat = (() => {
             else if(e.kind==='context')m.context=e;
             else if(e.kind==='artifact'){if(!m.artifacts.some(a=>a.url===e.artifact.url))m.artifacts.push(e.artifact);m.phase='Image saved · completing handoff';}
             else if(['loading','loaded','unloading','unloaded','restoring','resuming','image_started','tool_call'].includes(e.kind))m.phase=e.message||e.kind.replaceAll('_',' ')+' '+(e.model||'');
+            if(e.kind==='loaded'||e.kind==='unloaded')workersChanged();
             if(e.phase)m.phase=e.phase;
             scheduleRender(t);
           }
@@ -1682,7 +2045,7 @@ window.Chat = (() => {
         if(e.status===404){m.status='interrupted';m.error='No saved job found for this receipt. Check Recent activity before trying again.';await save(t);scheduleRender(t);break;}
         m.phase='Connection lost · reconnecting to saved job';scheduleRender(t);await wait(delay);delay=Math.min(delay*2,10000);
       }
-    }}finally{watching.delete(m.jobId);updateButtons();}
+    }}finally{release();watching.delete(m.jobId);updateButtons();}
   }
   async function clientRequestsFolder(){
     const existing=[...folders.values()].find(f=>f.kind==='client-requests')||[...folders.values()].find(f=>f.name==='Client requests');
@@ -1736,15 +2099,15 @@ window.Chat = (() => {
   function downloadJSON(value,name){const url=URL.createObjectURL(new Blob([JSON.stringify(value,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),10000);}
   $('#chat-composer').onsubmit=send;
   $('#chat-new').onclick=()=>newChat().catch(storageError);
-  $('#chat-history-search').oninput=()=>{closeThreadMenu();filterHistory();$('#chat-threads').scrollTop=0;};
+  $('#chat-history-search').oninput=()=>{closeThreadMenu();clearPicks();filterHistory();$('#chat-threads').scrollTop=0;};
   $('#chat-folder-new').onclick=()=>openHistoryDialog('create');
   $('#chat-move').onclick=()=>{const id=threadMenuId;closeThreadMenu();if(threads.has(id))openHistoryDialog('move',id);};
   $('#chat-folder-form').onsubmit=saveHistoryDialog;
   $('#chat-folder-remove-start').onclick=()=>setFolderRemovalStep(true);
   $('#chat-folder-back').onclick=()=>setFolderRemovalStep(false);
-  $('#chat-folder-remove').onclick=()=>removeHistoryFolder();
+  $('#chat-folder-remove').onclick=()=>removeHistory(removal,!removal?.ids.size||$('#chat-folder-delete-conversations').checked);
   $('#chat-folder-delete-conversations').onchange=updateFolderRemovalNote;
-  $('#chat-task').onchange=()=>{modelSignature='';updateModels();updateTask();};$('#chat-model').onchange=updateTask;
+  $('#chat-task').onchange=()=>{modelSignature='';updateModels();};$('#chat-model').onchange=updateTask;
   for(const type of ['input','change'])options().elements.size.addEventListener(type,e=>{
     manualSize=e.target.value==='custom';
   });
@@ -1759,7 +2122,15 @@ window.Chat = (() => {
     const field=$('#chat-prompt'),container=$('#chat-messages');
     if(!field.clientWidth)return;
     const top=readScrollPosition();
-    field.style.height='auto';field.style.height=Math.min(field.scrollHeight,160,innerHeight*.22)+'px';
+    const line=field.closest('.compose-line');
+    line.classList.remove('long-draft');
+    field.style.height='auto';
+    if(field.value){
+      if($('.chat-workspace').clientWidth<=700&&(field.value.includes('\n')||field.scrollHeight>field.clientHeight+26))
+        line.classList.add('long-draft');
+      field.style.height=Math.min(field.scrollHeight,152)+'px';
+    }
+    workspace.fit();
     syncChatScroll(false,top);
   }
   window.addEventListener('resize',()=>requestAnimationFrame(resizeComposer));
@@ -1786,29 +2157,43 @@ window.Chat = (() => {
     try{localStorage.setItem('lazyrig.stop.'+m.id,'true');await save(t);if(m.status!=='submitting')await cancelJob(t,m);}
     catch(e){watching.get(m.workflow?m.id:m.jobId)?.abort?.();toast('Stop request not confirmed: '+e.message+'. Reconnecting will retry cancellation.');}
   };
-  const narrowChat=matchMedia('(max-width:900px)');
+  const narrowChat=matchMedia('(max-width:1120px)');
+  const drawer=()=>narrowChat.matches||document.body.classList.contains('maximized');
+  const workspace=ChatWorkspace({
+    modelsFor,thread:active,history:drawer,saveTop:readScrollPosition,
+    restoreTop:top=>syncChatScroll(false,top),resize:resizeComposer,
+    more:button=>{if(active())openThreadMenu(button,active().id);},
+    setHistory:open=>setPanel('chat-history-toggle','chat-history','history',open),
+    selectModel(task,id){
+      $('#chat-task').value=task;modelSignature='';updateModels(id);
+    }
+  });
   const panels=[['chat-history-toggle','chat-history','history'],['chat-settings-toggle','chat-options','parameters']];
   function setPanel(button,panel,label,open,restoreFocus=false){
     const container=$('#chat-messages'),top=readScrollPosition();
     closeThreadMenu();
+    if(!open&&panel==='chat-history')exitPicking();
     window.Help.hide();$('#'+panel).hidden=!open;
     if(panel==='chat-options'){if(open)UI.open($('#chat-settings-dialog'));else UI.close($('#chat-settings-dialog'));}
     $('#'+button).setAttribute('aria-expanded',String(open));$('#'+button).title=panel==='chat-options'?'Conversation settings':(open?'Hide ':'Show ')+label;
     if(panel==='chat-history'){$('#'+button).setAttribute('aria-label',(open?'Hide ':'Show ')+'history');updateHistoryLayout();}
     window.Help.install();if(open&&panel==='chat-options')options().scrollTop=0;
-    if(restoreFocus)$('#'+button).focus({preventScroll:true});
+    if(restoreFocus){
+      const target=$('#'+button);
+      (target.getClientRects().length?target:$('#chat-more')).focus({preventScroll:true});
+    }
     syncChatScroll(false,top);
-    if(open&&panel==='chat-history'&&narrowChat.matches)$('#chat-history-search').focus({preventScroll:true});
+    if(open&&panel==='chat-history'&&drawer())$('#chat-history-search').focus({preventScroll:true});
   }
   function updateHistoryLayout(){
-    const open=!$('#chat-history').hidden,mobile=narrowChat.matches;
+    const open=!$('#chat-history').hidden,mobile=drawer();
     $('#chat-history-scrim').hidden=!open||!mobile;
-    $('.chat-layout').style.setProperty('--chat-history-top',($('.chat-toolbar').offsetHeight+12)+'px');
-    $('.chat-message-area').inert=$('.chat-composer-area').inert=open&&mobile;
+    workspace.dock();
+    workspace.fit();
   }
   new ResizeObserver(updateHistoryLayout).observe($('.chat-toolbar'));
   $('#chat-history-close').onclick=$('#chat-history-scrim').onclick=()=>setPanel('chat-history-toggle','chat-history','history',false,true);
-  narrowChat.addEventListener('change',()=>setPanel('chat-history-toggle','chat-history','history',!narrowChat.matches));
+  narrowChat.addEventListener('change',()=>setPanel('chat-history-toggle','chat-history','history',!drawer()));
   for(const [button,panel,label] of panels)$('#'+button).onclick=()=>setPanel(button,panel,label,$('#'+panel).hidden);
   $('#close-chat-settings').onclick=$('#done-chat-settings').onclick=()=>setPanel('chat-settings-toggle','chat-options','parameters',false,true);
   $('#chat-settings-dialog').addEventListener('close',()=>{options().hidden=true;$('#chat-settings-toggle').setAttribute('aria-expanded','false');$('#chat-settings-toggle').title='Conversation settings';window.Help.hide();});
@@ -1830,6 +2215,10 @@ window.Chat = (() => {
   document.addEventListener('keydown',e=>{
     if(e.key==='Escape'&&!$('#chat-thread-menu').hidden){e.preventDefault();closeThreadMenu(true);return;}
     if(e.key!=='Escape'||e.defaultPrevented||$('#chat-view').hidden||document.querySelector('dialog[open]'))return;
+    if(pickMode){e.preventDefault();exitPicking();return;}
+    if(document.body.classList.contains('maximized')&&$('#chat-history').hidden&&$('#chat-options').hidden){
+      e.preventDefault();$('#chat-maximize').click();return;
+    }
     const open=panels.filter(([,panel])=>!$('#'+panel).hidden);
     const target=open.find(([button,panel])=>$('#'+panel).contains(e.target)||e.target===$('#'+button))||open.find(([,panel])=>panel==='chat-options')||open[0];
     if(target){e.preventDefault();setPanel(...target,false,true);}
@@ -1896,14 +2285,7 @@ window.Chat = (() => {
     const t=threads.get(threadMenuId);closeThreadMenu();if(!t)return;
     if(pending(t)||preparing.has(t.id)){toast('Stop or finish the active job before deleting this conversation.');return;}
     if(!confirm('Delete “'+t.title+'”? Server artifacts remain available.'))return;
-    try{
-      await deleteStoredThread(t.id);localStorage.removeItem('lazyrig.draft.'+t.id);threads.delete(t.id);
-      if(current===t.id){
-        // Keep the old ID until selection so its draft is not treated as a startup draft.
-        const next=[...threads.values()].sort(recentFirst)[0];if(next)select(next.id);else await newChat();
-      }
-      renderThreads();
-    }catch(e){storageError(e);}
+    await removeHistory({ids:new Set(),members:[t.id]},true);
   };
   $('#chat-export').onclick=()=>{const t=threads.get(threadMenuId);closeThreadMenu();if(t)downloadJSON({...t,messages:t.messages.map(publicReply)},'lazyrig-conversation.json');};
   document.addEventListener('pointerdown',e=>{if(!e.target.closest('#chat-thread-menu,[data-thread-menu]'))closeThreadMenu();});
@@ -1918,13 +2300,13 @@ window.Chat = (() => {
   });
   window.addEventListener('pagehide',()=>{checkpoint();save().catch(()=>{});});
   document.addEventListener('keydown',e=>{
-    if(e.key!=='Tab'||!narrowChat.matches||$('#chat-history').hidden||$('#chat-view').hidden||document.querySelector('dialog[open]'))return;
-    const controls=[...$('.chat-toolbar').querySelectorAll('button,select'),...$('#chat-history').querySelectorAll('button,input,[tabindex="0"]')].filter(el=>!el.disabled&&el.getClientRects().length);
+    if(e.key!=='Tab'||!drawer()||$('#chat-history').hidden||$('#chat-view').hidden||document.querySelector('dialog[open]'))return;
+    const controls=[...$('#chat-history').querySelectorAll('button,input,[tabindex="0"]')].filter(el=>!el.disabled&&el.getClientRects().length);
     const index=controls.indexOf(document.activeElement),next=index<0?(e.shiftKey?controls.length-1:0):(index+(e.shiftKey?-1:1)+controls.length)%controls.length;
     e.preventDefault();controls[next]?.focus();
   });
-  setPanel('chat-history-toggle','chat-history','history',!narrowChat.matches);
+  setPanel('chat-history-toggle','chat-history','history',!drawer());
   updateButtons();
   const initialized=initialize();
-  return {show(){for(const t of threads.values())for(const m of t.messages)if(m.role==='assistant'&&(m.workflow||m.jobId)&&!done(m.status))watch(t,m);updateModels();renderThreads();renderMessages(true);requestAnimationFrame(resizeComposer);},updateModels,recover,resumeAuthenticated,layout:resizeComposer,mcpSelection,setMCPServers};
+  return {hide(){exitPicking();workspace.hide();},show(){workspace.dock();for(const t of threads.values())for(const m of t.messages)if(m.role==='assistant'&&(m.workflow||m.jobId)&&!done(m.status))watch(t,m);updateModels();renderThreads();renderMessages(true);requestAnimationFrame(resizeComposer);},updateModels,recover,resumeAuthenticated,layout:resizeComposer,mcpSelection,setMCPServers};
 })();

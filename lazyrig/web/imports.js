@@ -143,7 +143,7 @@ function createDownloadCard(job) {
   row.innerHTML = `<div class="panel-heading"><h2></h2><span class="status"></span></div>
     <code></code><p data-import-phase></p><progress class="download-progress"></progress>
     <p class="import-signal" data-import-signal hidden></p><p class="import-timing fine" data-import-timing hidden></p>
-    <button class="text-button" data-cancel-download>Cancel</button>
+    <button class="text-button" data-cancel-download>Cancel import</button>
     <p class="fine danger" data-import-error hidden></p><p class="fine danger" data-registration-error hidden></p>
     <p class="fine danger" data-cleanup-error hidden></p>
     <p class="fine danger" data-storage-error hidden></p>
@@ -242,6 +242,8 @@ function renderDownloads() {
       (b.finished_at || b.created) - (a.finished_at || a.created) || b.id.localeCompare(a.id));
     jobs = [...jobs.filter(job => !done(job.status)), ...archived];
   }
+  $('#no-imports').hidden = jobs.length > 0;
+  $('#import-count').textContent = jobs.length ? jobs.length + (olderImports ? ' shown' : ' recent') : '';
   const more = $('#download-older');
   more.hidden = !(olderImports ? olderCursor : state.download_history_cursor);
   more.disabled = historyPending || !importStatusConnected;

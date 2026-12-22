@@ -1,12 +1,12 @@
 # Runtime updates and recovery
 
-The bundled K/V offload components target the December 17 Windows nightly.
+The bundled K/V offload components target the December 21 Windows nightly.
 The experimental pairing remains labeled **Unverified** even on that base.
 The startup check tests local compatibility before a model load.
 
 The official runtime is the installed OpenVINO, OpenVINO GenAI and Tokenizers package set. **Update runtime** and **update-runtime.bat** change that set for this installation. The updater does not require a matching experimental build. It preserves the model registry and the experimental preference. It neither loads a model nor builds native code.
 
-The bundled [K/V offload (Experimental)](KV-OFFLOAD.md) components target the December 17 Windows nightly below. Other installations can be tried after local checks. The official updater changes the three stock packages. It leaves the two experimental DLLs intact.
+The bundled [K/V offload (Experimental)](KV-OFFLOAD.md) components target the December 21 Windows nightly below. Other installations can be tried after local checks. The official updater changes the three stock packages. It leaves the two experimental DLLs intact.
 
 ## Updating
 
@@ -19,7 +19,7 @@ The bundled [K/V offload (Experimental)](KV-OFFLOAD.md) components target the De
 
 The experimental worker reuses the installed OpenVINO core, CPU plugin, applicable runtime libraries, Python bindings and Tokenizers. It uses two private replacements for OpenVINO GenAI and the Intel GPU plugin. **Changes inside those two official DLLs do not carry into the private versions.** The replacements keep their recorded builds until a separately qualified patch supersedes them.
 
-On the Dec 17 build, 348 official files are shared through hard links in a private worker view. Each base and patch combination has a separate identity. Do not edit or replace files in that view. A configured experimental compiled cache is scoped to that identity. The stock cache stays separate.
+On the Dec 21 build, 348 official files are shared through hard links in a private worker view. Each base and patch combination has a separate identity. Do not edit or replace files in that view. A configured experimental compiled cache is scoped to that identity. The stock cache stays separate.
 
 ## Status and troubleshooting
 
@@ -41,15 +41,15 @@ If the worker reports a missing entry point, the installed dependencies cannot l
 
 Before replacing stock, the installer must have all three exact original recovery wheels. Filenames and SHA-256 hashes matter. Two builds with the same displayed version can contain different native code. Replacing a retained file, even with a wheel carrying the same name, can make recovery unavailable. A failed stock activation attempts a local rollback. After an interruption, the normal launcher runs pending recovery before serving. For a manual repair, close instances using this installation and run the recovery command below. Keep the local wheels and metadata. If repair fails, review `logs/runtime-update.log` and `logs/runtime-update.json`. Preserve your data and use a new folder if required files were externally removed.
 
-After initial setup, an offline first switch can use `.runtime/pair-wheelhouse`. Supply unmodified original wheels for the installed base and destination. The bundled list of known wheel hashes includes the pinned Windows x64 CPython 3.13 Stable 2026.5.1.0, Dec 4, Dec 11 and Dec 17 sets. For other builds use the official online updater first. Unrecognized local files alone confer no trust. The Intel index may eventually retire a nightly. Keep the originals separately if you need future recovery.
+After initial setup, an offline first switch can use `.runtime/pair-wheelhouse`. Supply unmodified original wheels for the installed base and destination. The bundled list of known wheel hashes includes the pinned Windows x64 CPython 3.13 Stable 2026.5.1.0, Dec 4, Dec 11 and Dec 21 sets. For other builds use the official online updater first. Unrecognized local files alone confer no trust. The Intel index may eventually retire a nightly. Keep the originals separately if you need future recovery.
 
 | Official file | SHA-256 |
 | --- | --- |
-| openvino-2027.0.0.dev20261217-24423-cp313-cp313-win_amd64.whl | dfa5093455ff5f67a998ee39d2810901ed7242f92437a8a9f9283cba3a633333 |
-| openvino_genai-2027.0.0.0.dev20261217-3053-cp313-cp313-win_amd64.whl | 700a0a8bcc2f2f0e84b9eb187ffc6abd7865348faa411ec049aefd457a11fcd7 |
-| openvino_tokenizers-2027.0.0.0.dev20261217-py3-none-win_amd64.whl | e04a0884a12f3951cccc49da6ed7fc2599f0219b0b5324ff5da0057b5c597417 |
+| openvino-2027.0.0.dev20261221-24466-cp313-cp313-win_amd64.whl | 1d09b69f323651feb217b09d74bfa854e60778f5d23c8051b41b6bd91e309aea |
+| openvino_genai-2027.0.0.0.dev20261221-3067-cp313-cp313-win_amd64.whl | 48093411305cfac8374a75c2ecf8c40c40f54336c43afb838604147da39ea477 |
+| openvino_tokenizers-2027.0.0.0.dev20261221-py3-none-win_amd64.whl | 1b6a59c3b07001ce96955a380de3bdc2b1f6b0b3866eff2f5a1bf44d9ffe3366 |
 
-The SHA-256 of `runtime-packs/seed/manifest.json` is `25000daffad9a2beaf95601a86942a386fc66a4011efe6b6f1cf170a9a46a1bd`. Check the ZIP digest on the GitHub release before first use. No test keys, online publisher or automatic background updates are enabled.
+The SHA-256 of `runtime-packs/seed/manifest.json` is `e3ead8f230fcc6a18a59c879a12caf0b04dc17977338c80f050231dce5de389d`. Check the ZIP digest on the GitHub release before first use. No test keys, online publisher or automatic background updates are enabled.
 
 ## Console equivalents
 
@@ -57,7 +57,7 @@ Close the server for installs. The following are independent examples. Choose on
 
 ~~~bat
 update-runtime.bat --check --nightly
-update-runtime.bat --nightly --version 2027.0.0.0.dev20261217
+update-runtime.bat --nightly --version 2027.0.0.0.dev20261221
 update-runtime.bat --offline --check --nightly
 update-runtime.bat --revert
 update-runtime.bat --restore-verified

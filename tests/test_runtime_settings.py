@@ -184,7 +184,7 @@ class RuntimeSettingsTests(unittest.TestCase):
             '2026.4.1.0-3408-ab01d1771e4': False, '2026.5.0.0-3525-aaaa111': False,
             '2026.5.0.0-3526-03f7fe13ac2': True, '2026.5.0.0-3630-1137abc-releases/2026/5': True,
             '2026.5.0.0.dev20261013': True, '2026.5.0.0': True, '2027.0.0.0-3694-739b7463cf1': True,
-            'unknown': False,
+            'unknown': None,
         }
         for version, supported in versions.items():
             native = SimpleNamespace(__version__=version, draft_model=lambda *args: object(),
@@ -195,7 +195,8 @@ class RuntimeSettingsTests(unittest.TestCase):
                 with self.subTest(version=version, saved=saved), patch('lazyrig.runtime_settings.ensure_export'):
                     model = {'device': 'CPU', 'pipeline': 'vlm', 'path': '/fixture', 'scheduler_config': dict(saved),
                              'mtp': {'enabled': True, 'pause_prefix_caching': True}}
-                    expected = supported and saved.get('enable_prefix_caching', True) and 0 not in [
+                    self.assertIs(supports_prefix_caching(native), supported)
+                    expected = supported is not False and saved.get('enable_prefix_caching', supported is True) and 0 not in [
                         saved.get('cache_interval_multiplier'), saved.get('checkpoint_spacing_tokens')]
                     scheduler = pipeline_properties(native, model)['scheduler_config']
                     self.assertEqual(scheduler.enable_prefix_caching, expected)

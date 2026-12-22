@@ -332,7 +332,7 @@ def main():
                 assert position()['gap'] <= 2
                 report['checks'].append('Manual return to the bottom resumes following')
 
-                bar = page.locator('#chat-messages').evaluate('''(e) => {
+                bar = page.locator('#chat-edge').evaluate('''(e) => {
                     const r=e.getBoundingClientRect();
                     return {x:r.x,y:r.y,width:r.width,client:e.clientHeight,
                         content:e.scrollHeight,gutter:e.offsetWidth-e.clientWidth,top:e.scrollTop};

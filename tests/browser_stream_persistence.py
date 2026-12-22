@@ -177,7 +177,7 @@ def wait(page, test, limit=24):
 
 def run(
     baseline=False, reconnect=False, scenario="complete", count=180, delay=0.034, legacy=False, drop=False, draft=False,
-    follow_up=False,
+    follow_up=False, stop_preview=False,
 ):
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
@@ -344,20 +344,29 @@ def run(
             wait(page, lambda: len(sse) > 1)
             assert page.evaluate("!!window.didCutSSE") and sse[-1] != "after=0", sse
         wait(page, waiting.is_set)
-        wait(page, lambda: service.job(jid).get("text") == prefix + "".join(rows))
-        page.wait_for_timeout(260)
+        if stop_preview:
+            assert scenario == "cancel" and not (drop or reconnect or legacy)
+            expect(page.locator("#chat-messages .assistant .message-body").first).to_contain_text(
+                "Report " + str(count).zfill(4))
+            assert service.store.job(jid)["text"] != prefix + "".join(rows)
+        else:
+            wait(page, lambda: service.job(jid).get("text") == prefix + "".join(rows))
+            page.wait_for_timeout(260)
         elapsed = time.monotonic() - t0
         store = service.store
         store.db.set_trace_callback(None)
         final = wal_state(dbpath)
         events = store.events(jid)
         texts = [e for e in events if e["kind"] == "text"]
-        assert (
-            len(texts) == count
-            and texts[-1]["text"] == prefix + "".join(rows)
-            and len(set(e["seq"] for e in texts)) == count
-        )
-        assert not any(e["text"] != prefix + "".join(rows[:i]) for i, e in enumerate(texts, 1))
+        # Only durable checkpoints get event IDs. Each is an exact monotonic
+        # prefix. Nothing visible in the dashboard grants its own cursor.
+        indices = [int(e['context']['generated_tokens']) // 100 for e in texts]
+        assert indices == sorted(set(indices)) and 0 < indices[0] <= indices[-1] <= count
+        assert (indices[-1] < count) == stop_preview
+        assert all('preview' not in e for e in events)
+        assert len({e['seq'] for e in texts}) == len(texts)
+        assert all(e['text'] == prefix + ''.join(rows[:i]) for e, i in zip(texts, indices))
+        assert texts[-1]['text'] == prefix + ''.join(rows[:indices[-1]])
         mid = page.evaluate("idbProbe.slice(" + str(before) + ")")
         if follow_up:
             expect(page.locator("#chat-messages .assistant .message-body").first).to_contain_text("Lantern_739")
@@ -375,6 +384,11 @@ def run(
         ), (len(end["content"]), len(service.job(jid)["content"]))
         assert len(sent) == 1 and trials == [1] and not errors, (trials, sent, errors)
         assert service.job(jid)["status"] == expected
+        if stop_preview:
+            committed = service.store.events(jid)
+            kinds = [e["kind"] for e in committed]
+            assert kinds.index("cancelling") > max(i for i, k in enumerate(kinds) if k == "text")
+            assert [e["text"] for e in committed if e["kind"] == "text"][-1] == prefix + "".join(rows)
         if draft:
             assert end["draft"] == "Another question while you finish…"
             expect(page.locator("#chat-prompt")).to_have_value(end["draft"])
@@ -384,10 +398,10 @@ def run(
         report = {
             "build": __build__,
             "browser": browser.version,
-            "events": count,
+            "events": len(texts), "worker_fragments": count,
             "worker_token_counter": count * 100,
             "synthetic_png_bytes": len(screenshot()["buffer"]),
-            "scenario": scenario,
+            "scenario": scenario, "stop_preview": stop_preview,
             "reload": reconnect,
             "legacy": legacy,
             "drop": drop,
@@ -416,9 +430,9 @@ def run(
         if baseline:
             assert len(mid) >= 3, report
         else:
-            assert sql["inserts"] == count and not sql["jobs"], report
+            assert sql["inserts"] == len(texts) and not sql["jobs"], report
             if delay <= 0.035 and count >= 60:
-                assert sql["commits"] < count, report
+                assert sql["commits"] < count and len(texts) < count // 2, report
         # Bytes from IDB are serialized sizes, WAL frames come from SQLite's
         # read-only shared index. Neither is a physical drive measurement.
         if follow_up:
@@ -476,6 +490,7 @@ if __name__ == "__main__":
     args.add_argument("--reload", action="store_true")
     args.add_argument("--legacy", action="store_true")
     args.add_argument("--drop", action="store_true")
+    args.add_argument("--stop-preview", action="store_true")
     args.add_argument("--draft", action="store_true")
     args.add_argument("--scenario", default="complete", choices=["complete", "cancel", "failure"])
     args.add_argument("--count", type=int, default=180)
@@ -491,7 +506,7 @@ if __name__ == "__main__":
         options.legacy,
         options.drop,
         options.draft,
-        options.follow_up,
+        options.follow_up, options.stop_preview,
     )
     if options.output:
         options.output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")

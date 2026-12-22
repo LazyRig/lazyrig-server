@@ -1,5 +1,26 @@
 # Changelog
 
+## v0.44
+
+### Dashboard and Chat
+
+- The redesigned desktop and mobile dashboard gives conversations more room. Maximize Chat, open history in a drawer and see context counts in each reply’s metrics.
+- Read new text as it arrives while LazyRig writes fewer progress updates to disk. Reloading reconnects to the same job. Stop and completion save pending text. An unexpected server exit can lose the most recent unsaved fragments.
+- Select several conversations or folders by row, touch or Shift-click. Check the count before confirming, and decide whether to keep a folder’s conversations in Unfiled. Quick moves and deletions survive a late save.
+- Opening an older conversation leaves loaded models alone. Chat prefers a compatible loaded model for the next turn without changing past messages or their model labels.
+- Remove unavailable registrations even when their model files have moved. Removing an entry keeps the files and chat history.
+
+### App updates
+
+- Click the version badge to check for a newer LazyRig release. Download and install are separate actions. After a successful restart the initiating tab refreshes automatically. OpenVINO keeps its own updater.
+- To upgrade from v0.43.1, [install the Server ZIP once](docs/UPGRADING.md). To use an older app version, restore it manually with compatible data.
+
+### K/V offload (Experimental)
+
+- The updated Windows components support U4, U8, FP16 and BF16 key and value storage on compatible dense and indexed attention layouts. Cache precision is independent of model weights and compute precision.
+- Compatible dense text decoders can reuse prompt blocks. Eligible indexed layouts retain checkpoint reuse with matching images and extracted document text. Dense vision and dense recurrent layouts still require prompt reuse off with experimental placement. Use the official runtime when those models need prefix reuse.
+- Layout, device, runtime and memory checks still apply. See [requirements and limits](docs/KV-OFFLOAD.md).
+
 ## v0.43.1
 
 ### Added

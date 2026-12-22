@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from playwright.sync_api import expect, sync_playwright
+from model_controls import model_section
 from lazyrig import long_context_dev as kv, runtime_overlay
 from lazyrig.server import handler
 from support import DEFAULT, Service, FixtureWorker
@@ -49,7 +50,7 @@ def session(config, browser, *, expected_inspection_failures=0):
 def open_form(page, mid, tab='generation'):
     page.locator(f'.model-name[data-edit="{mid}"]').click()
     expect(page.locator('#model-editor')).to_be_visible()
-    page.locator(f'#model-tab-{tab}').click()
+    model_section(page, tab)
     return page.locator('#model-form')
 
 

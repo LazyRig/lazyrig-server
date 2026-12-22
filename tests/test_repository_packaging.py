@@ -1,4 +1,4 @@
-"""GitHub retains illustrated guides. Both named app downloads are text editions."""
+"""Only the selected README screenshots enter Source. Server remains text only."""
 import re
 import tempfile
 import unittest
@@ -26,23 +26,35 @@ class IllustratedCheckoutTests(unittest.TestCase):
         for builder in (pack.build, pack.build_source_archive):
             with self.subTest(builder=builder.__name__), tempfile.TemporaryDirectory() as out:
                 with ZipFile(builder(out)) as archive:
-                    self.assertFalse(any('/docs/images/' in n for n in archive.namelist()))
+                    keep = pack.core.SOURCE_CAPTURES if builder == pack.build_source_archive else set()
+                    pictures = {n.removeprefix('lazyrig-server/') for n in archive.namelist()
+                                if '/docs/images/' in n}
+                    self.assertEqual(pictures, set(keep))
+                    for filename in pictures:
+                        self.assertEqual(archive.read('lazyrig-server/' + filename), (root / filename).read_bytes())
                     self.assertFalse(any('/docs/assets/' in n or n.endswith(pack.ARCHIVE_NOTES)
                                          for n in archive.namelist()))
                     notes = (root / pack.ARCHIVE_NOTES).read_bytes().rstrip()
                     text = (root / 'CHANGELOG.md').read_bytes()
                     prefix = text.split(b'## v0.43\n', 1)[0]
-                    self.assertTrue(prefix.startswith(b'# Changelog\n\n## v0.43.1\n'))
+                    self.assertTrue(prefix.startswith(b'# Changelog\n\n## v0.44\n'))
                     history = text.split(b'## v0.42.1\n', 1)[1]
                     self.assertEqual(archive.read('lazyrig-server/CHANGELOG.md'),
                                      prefix + notes + b'\n\n## v0.42.1\n' + history)
                     for name, data in articles.items():
                         original = data.decode()
-                        expected = re.sub(r'(?m)^[ \t]*!\[[^]\n]*\]\((?:docs/)?images/'
-                                          r'tutorial/[^)\n]+\.png\)[ \t]*\n\n', '', original)
+                        expected = re.sub(r'(?m)^[ \t]*!\[[^]\n]*\]\(((?:docs/)?images/'
+                                          r'tutorial/[^)\n]+\.png)\)[ \t]*\n\n',
+                                          lambda m: m[0] if m[1] in keep else '', original)
+
                         self.assertEqual(archive.read('lazyrig-server/' + name), expected.encode())
                         self.assertEqual((root / name).read_bytes(), data)
                     if builder == pack.build_source_archive:
+                        members = set(archive.namelist())
+                        for path in members:
+                            if path.startswith('lazyrig-server/tests/') and path.endswith('.py'):
+                                for mod in re.findall(rb'(?m)^\s*(?:from|import) (test_\w+)\b', archive.read(path)):
+                                    self.assertIn(f'lazyrig-server/tests/{mod.decode()}.py', members, path)
                         self.assertEqual(archive.read('lazyrig-server/tools/build_release.py'),
                                          (root / 'tools/release_archive.py').read_bytes())
 

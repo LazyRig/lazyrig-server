@@ -10,6 +10,7 @@ import threading
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from PIL import Image
+from chat_controls import chat_choice
 from playwright.sync_api import expect, sync_playwright
 from lazyrig.server import handler
 from support import DEFAULT, Service
@@ -86,10 +87,19 @@ def check_toolbar_layout(modal, expected_rows):
 
 
 def check_artifact_caption(figure):
-    copy_button = figure.get_by_role('button', name='Copy image URL').bounding_box()
-    name = figure.locator('.artifact-model').bounding_box()
+    expect(figure.get_by_role('button', name='Copy image URL')).to_be_visible()
+    expect(figure.locator('.artifact-model')).to_be_visible()
+    # Final metadata can replace the provisional figure between Playwright calls.
+    # Measure the currently mounted pair together. Do not retry the layout assertions.
+    boxes = figure.page.wait_for_function("""() => {
+        const fig = document.querySelector('.message.assistant figure');
+        const pair = ['.artifact-url', '.artifact-model'].map(s => fig?.querySelector(s)?.getBoundingClientRect());
+        return pair.every(rect => rect?.width > 0 && rect.height > 0) && pair.map(rect => rect.toJSON());
+    }""")
+    copy_button, name = boxes.json_value()
+    boxes.dispose()
     assert 0 < name['x'] - copy_button['x'] - copy_button['width'] <= 10, (name, copy_button)
-    assert abs(name['y'] + name['height']/2 - copy_button['y'] - copy_button['height']/2) <= 1
+    assert abs(name['y'] + name['height']/2 - copy_button['y'] - copy_button['height']/2) <= 1, (name, copy_button)
     expect(figure.locator('figcaption')).not_to_contain_text('GenAI')
 
 
@@ -116,7 +126,7 @@ def main():
                 expect(page.locator('#connection')).to_have_text('Server online')
                 expect(page.locator('#backend-version')).to_have_text('core-test\nGenAI genai-test')
                 page.locator('nav [data-view="chat"]').click()
-                page.locator('#chat-task').select_option('edit')
+                chat_choice(page, 'task', 'edit')
                 urls=[source_image((400,200),'blue'),source_image((170,240),'green')]
                 page.locator('#chat-files').set_input_files([
                     {'name':name,'mimeType':'image/png','buffer':base64.b64decode(url.split(',')[1])}
@@ -175,8 +185,8 @@ def main():
                 result=page.locator('.message.assistant figure img')
                 expect(result).to_have_count(1)
                 expect(page.locator('figure .artifact-model')).to_have_text('Edited with '+config['models'][1]['name'])
-                check_artifact_caption(page.locator('.message.assistant figure'))
                 expect(page.locator('#chat-stop')).to_be_hidden()
+                check_artifact_caption(page.locator('.message.assistant figure'))
                 path=next((Path(directory)/'artifacts').glob('*.png'))
                 original=path.read_bytes()
                 page.locator('#chat-prompt').fill('Preserve my follow-up instruction')

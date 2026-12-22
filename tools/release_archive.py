@@ -25,10 +25,11 @@ USER_ASSETS = {
     'tools/prepare_klein4b_background_lora.py',
     'lazyrig/prompts/image_generation.txt', 'lazyrig/prompts/image_editing.txt',
 } | {'lazyrig/web/' + name for name in (
-    'index.html', 'favicon.svg', 'style.css', 'redesign.css', 'ui.js', 'app.js', 'help.js',
+    'chat-workspace.js', 'workspace.css', 'app-update.js', 'index.html', 'favicon.svg', 'style.css', 'redesign.css', 'ui.js', 'app.js', 'help.js',
     'model-presets.js', 'model-activity.js', 'model-activity.css', 'imports.js', 'image-preview.js', 'mcp.js', 'client.js', 'chat.js',
 )}
 RUNTIME_MODULES = {
+    'app_archive', 'app_update', 'app_install',
     'adaptive_kv_layout', 'd11_experts', 'long_context_dev', 'live_kv', 'model_presets', 'model_activity', 'native_activity',
     'public_diagnostics', 'pair_catalog', 'pair_probe', 'pair_runtime', 'pair_update', 'runtime_overlay', 'stock_inventory',
     '__init__', '__main__', 'admission', 'attachments', 'catalog', 'chat_images', 'compaction', 'compat', 'config',
@@ -46,17 +47,17 @@ RUNTIME_MODULES = {
 # collect arbitrary DLLs, caches or local pack revisions from a working tree.
 PINNED_ASSETS = {
     'NOTICE':
-        'ba8335e59576501a947fafbcddfd9816d601793055013e2ca0a7a981a438c480',
+        '92ee7e68518011fdd775195bf77c91bfe80b2b219622e915a5a38eea84c64e32',
     'licenses/COMPONENTS.json':
-        '145a945a4edb784b91f7761587de0819ff077928e8284060fa87dbcf021a1d54',
+        'bcb0891ae7e77e5801bb697051a3aee7d21d3df79e271df248d6fa59f1ea58f1',
     'licenses/NATIVE-SOURCES.json':
-        'df014f61eeed71b2a5ab24cc22e25f5090e75e296a790ab774c6eb8a894353fd',
+        'a8cded0d0777873df301bb294a4539cf956ea7cb78226874237b7296e2399c32',
     'licenses/native/OpenCL/cl_headers/LICENSE':
         '3ddf9be5c28fe27dad143a5dc76eea25222ad1dd68934a047064e56ed2fa40c5',
     'licenses/native/OpenVINO/cm-sort-MIT.txt':
         '0bf0d08d6d0a272ff56ae48b3f5156cdcc64a86b7030c71b9640dbd000997a9c',
     'licenses/native/OpenVINO/licensing/third-party-programs.txt':
-        'dece99f13b817c2772cd8be55708263036dd4c08becfcedd8d6fe0e73a63b224',
+        'fb2375313cded7058a6deb0b399badc4d899aca28338a9fbb9faf1f69aa7e516',
     'licenses/native/OpenVINO/thirdparty/level_zero/level-zero/LICENSE':
         '434a2578f74de739459d97d6b972fef7c13cad12d3a230894b9eaed71277864f',
     'licenses/native/OpenVINO/thirdparty/pugixml/LICENSE.md':
@@ -93,28 +94,28 @@ PINNED_ASSETS = {
         'cf48cdd9ed87c2031b68fb1b9f4cfb55d00dcf815b21a30bf8304aa1e5e6f76a',
     'diagnostics/native-source/itt-reference/ittnotify.h':
         'abb1155c0f2b9c338f7452952761cdc553b5e49e4c49d2490d4ac672c7dc54b0',
-    'licenses/vendors/openvino-2027.0.0.dev20261217.dist-info/licenses/LICENSE':
+    'licenses/vendors/openvino-2027.0.0.dev20261221.dist-info/licenses/LICENSE':
         'c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4',
-    'licenses/vendors/openvino-2027.0.0.dev20261217.dist-info/licenses/licensing/onednn_third-party-programs.txt':
+    'licenses/vendors/openvino-2027.0.0.dev20261221.dist-info/licenses/licensing/onednn_third-party-programs.txt':
         'f1b16991dfe8488f3f5f07cccba575c31c91175a9f2c8d9e1569665f86e0b2f6',
-    'licenses/vendors/openvino-2027.0.0.dev20261217.dist-info/licenses/licensing/onetbb_third-party-programs.txt':
+    'licenses/vendors/openvino-2027.0.0.dev20261221.dist-info/licenses/licensing/onetbb_third-party-programs.txt':
         'b10997cc50652ba6ab365e3bc43e13057681cd4a56533b46171529bd249749f3',
-    'licenses/vendors/openvino-2027.0.0.dev20261217.dist-info/licenses/licensing/runtime-third-party-programs.txt':
+    'licenses/vendors/openvino-2027.0.0.dev20261221.dist-info/licenses/licensing/runtime-third-party-programs.txt':
         'caf4040a8c3043c9fdc7638ccc61078b40ce623e69e3bcd2bc544ae70a368b2f',
-    'licenses/vendors/openvino_genai-2027.0.0.0.dev20261217.dist-info/LICENSE':
+    'licenses/vendors/openvino_genai-2027.0.0.0.dev20261221.dist-info/LICENSE':
         'c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4',
-    'licenses/vendors/openvino_genai-2027.0.0.0.dev20261217.dist-info/third-party-programs.txt':
+    'licenses/vendors/openvino_genai-2027.0.0.0.dev20261221.dist-info/third-party-programs.txt':
         'd9b815b6614fe936d53656b5e7a859ed38cf88646732ea739c121d82c074c4aa',
-    'licenses/vendors/openvino_tokenizers-2027.0.0.0.dev20261217.dist-info/LICENSE':
+    'licenses/vendors/openvino_tokenizers-2027.0.0.0.dev20261221.dist-info/LICENSE':
         'c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4',
-    'licenses/vendors/openvino_tokenizers-2027.0.0.0.dev20261217.dist-info/third-party-programs.txt':
+    'licenses/vendors/openvino_tokenizers-2027.0.0.0.dev20261221.dist-info/third-party-programs.txt':
         '2ff6b0591db27bd4fe22dc00312309f1eaae7fc79a8c3a84fbc2c1522cf9f8a4',
     'runtime-packs/seed/manifest.json':
-        '25000daffad9a2beaf95601a86942a386fc66a4011efe6b6f1cf170a9a46a1bd',
+        'e3ead8f230fcc6a18a59c879a12caf0b04dc17977338c80f050231dce5de389d',
     'runtime-packs/seed/openvino_genai.dll':
-        '6253fadf0acdbad081939be8a79978de8c6bb4b4731866d46c696a7210f03ef6',
+        'ea4c491c29837708fc8becd56ee5ceffb7dddb1bccc040df4661021e03253847',
     'runtime-packs/seed/openvino_intel_gpu_plugin.dll':
-        '91d66cf435829c8b5d56943882428970878f0c077e5d07c82109889299319034',
+        '0ebf758f4a326fb0ad1e95427871ed3a497c3083a3770736270e2d327eb6518a',
 }
 USER_FILES = (USER_ROOT_FILES | USER_ASSETS | set(PINNED_ASSETS) | {'docs/' + name for name in USER_DOCS}
               | {'lazyrig/' + name + '.py' for name in RUNTIME_MODULES})
@@ -137,6 +138,34 @@ if (_test_files != sorted(set(_test_files)) or not _test_files or
 REPOSITORY_FILES.update('tests/' + name for name in _test_files)
 
 
+# Only these original screenshots accompany the named Source ZIP. The
+# runnable Server always gets a text README, even when built from Source.
+SOURCE_CAPTURES = frozenset({
+    'docs/images/tutorial/v044-models.png',
+    'docs/images/tutorial/v044-app-badge.png',
+    'docs/images/tutorial/v044-app-update.png',
+})
+ARTICLES = frozenset(('README.md', 'docs/GETTING-STARTED.md', 'docs/MCP.md'))
+
+
+def text_edition(data, name, keep=frozenset()):
+    """Keep approved illustrations and strip other standalone image blocks."""
+    lines = iter(data.decode('utf-8').splitlines(keepends=True))
+    result = []
+    for line in lines:
+        match = TUTORIAL_IMAGE.fullmatch(line.strip())
+        if match:
+            if name not in ARTICLES or next(lines, '\n') not in ('\n', '\r\n'):
+                raise ValueError(f'Unexpected tutorial illustration format in {name}')
+            if name == 'README.md' and match[1] in keep:
+                result.extend((line, '\n'))
+        elif re.search(r'images/tutorial/|!\[|<img\b', line, re.I):
+            raise ValueError(f'Unexpected image reference in {name}')
+        else:
+            result.append(line)
+    return ''.join(result).encode('utf-8')
+
+
 def _select(root, names):
     root = Path(root)
     files = {root / name for name in names}
@@ -149,7 +178,7 @@ def release_files(root=ROOT):
     root = Path(root)
     files = _select(root, USER_FILES)
     # A maintainer can keep captures alongside the tutorial while reviewing them.
-    # Only the images referenced in public documentation go into the ZIPs.
+    # Validate every link before projecting the appropriate edition.
     images = set()
     for doc in files:
         if doc.suffix == '.md':
@@ -225,7 +254,14 @@ def _build(destination, root, creator):
     missing = required - {p.relative_to(root).as_posix() for p in files}
     if missing:
         raise ValueError('Required package files missing: ' + ', '.join(sorted(missing)))
-    payload = {p.relative_to(root).as_posix(): p.read_bytes() for p in files}
+    keep = SOURCE_CAPTURES if creator else frozenset()
+    payload = {}
+    for path in files:
+        name = path.relative_to(root).as_posix()
+        if name.startswith('docs/images/tutorial/') and name not in keep:
+            continue
+        data = path.read_bytes()
+        payload[name] = text_edition(data, name, keep) if name.endswith('.md') else data
     for name, expected in PINNED_ASSETS.items():
         if hashlib.sha256(payload[name]).hexdigest() != expected:
             raise ValueError('Release asset differs from the reviewed build: ' + name)

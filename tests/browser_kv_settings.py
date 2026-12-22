@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from playwright.sync_api import expect, sync_playwright
+from model_controls import model_section
 from lazyrig import long_context_dev as kv, runtime_overlay
 from lazyrig.server import handler
 from support import DEFAULT, Service
@@ -102,7 +103,7 @@ def run(width):
             expect(menu).to_have_value(expected)
 
         def tab(name):
-            form.locator(f'[data-settings-tab="{name}"]').click()
+            model_section(page, name)
 
         def check_picker(container, fixed):
             picker = container.locator('[data-device-picker]')
@@ -290,9 +291,36 @@ def run(width):
             expect(sampling).to_have_value(expected)
             check_menu('stock')
         assert (data / 'settings.json').read_bytes() == before
+
+        # Unqualified runtime: changing only primary cache storage must not
+        # set the inference precision hint or mark the model qualified.
+        page.reload()
+        expect(page.locator('#connection')).to_have_text('Server online')
+        expect(edit()).not_to_be_checked()
+        menu.select_option('0')
+        tab('runtime')
+        precision = form.locator('[name=runtime_KV_CACHE_PRECISION]')
+        hint = form.locator('[name=runtime_INFERENCE_PRECISION_HINT]')
+        expect(precision).to_have_value('u4')
+        for code in ('u4', 'u8', 'f16', 'bf16'):
+            expect(precision.locator(f'option[value="{code}"]')).to_be_enabled()
+        expect(precision.locator('option[value="f32"]')).to_be_disabled()
+        precision.select_option('bf16')
+        expect(hint).to_have_value('')
+        check_menu()
+        saved = save()
+        assert saved['plugin_config'] == {'KV_CACHE_PRECISION': 'bf16'}
+        assert kv.handshake(saved)['kv_native_placement'].endswith(':bf16:5')
+        page.reload()
+        expect(page.locator('#connection')).to_have_text('Server online')
+        expect(edit()).to_be_checked()
+        tab('runtime')
+        expect(precision).to_have_value('bf16')
+        expect(hint).to_have_value('')
+        expect(page.locator('#d11-compatibility')).to_contain_text('Unverified')
         assert not any(url.endswith('/load') for url in requests)
         assert not errors, errors
-        print(json.dumps({'width': width, 'settings_saved': 6, 'automatic_loads': 0,
+        print(json.dumps({'width': width, 'settings_saved': 7, 'bf16_reopened': True, 'automatic_loads': 0,
                           'named_presets': labels, 'stock_128': True, 'sampling_matching': True, 'custom_mtp_reopened': True,
                           'stock_restored': True, 'retained_budget': 19.8}))
 

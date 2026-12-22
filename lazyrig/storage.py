@@ -85,11 +85,32 @@ _STREAM_LIMIT = 16
 _STREAM_BYTES = 256 * 1024
 
 
+# Text can be previewed only by this process's dashboard. Nothing except
+# SQLite can issue a cursor. A preview is disposable until commit.
+_PREVIEW_DELAY = 1.0
+_PREVIEW_LIMIT = 128
+
+
+class _DashboardReader:
+    """One wakeup and two scalars per connection. Never queue copies of a reply."""
+    def __init__(self):
+        self.wake = threading.Event()
+        self.refresh = True
+        self.shown = 0
+
+    def set(self):
+        self.refresh = True
+        self.wake.set()
+
+
 class _EventBatch:
     """Encoded deltas, one cumulative head and one small immutable projection."""
 
-    def __init__(self):
-        self.due = time.monotonic() + _STREAM_DELAY
+    def __init__(self, preview=False):
+        self.preview = preview
+        self.fragments = 0
+        self.stage = None
+        self.due = time.monotonic() + (_PREVIEW_DELAY if preview else _STREAM_DELAY)
         self.entries = []
         self.size = 0
         self.head = None
@@ -321,11 +342,15 @@ class Store:
         self._notify(job['id'])
 
     @contextmanager
-    def subscribe(self, jid):
-        """Wake this reader after a commit. The database is the only event queue."""
-        changed = threading.Event()
+    def subscribe(self, jid, *, dashboard=False):
+        """Normal readers see only commits. The private dashboard may preview text."""
+        changed = _DashboardReader() if dashboard else threading.Event()
         with self.lock:
             self._subscribers.setdefault(jid, set()).add(changed)
+            batch = self._stream_batches.get(jid)
+            if not dashboard and batch and batch.preview:
+                batch.due = min(batch.due, time.monotonic() + _STREAM_DELAY)
+                self._stream_wakeup.notify()
         try:
             yield changed
         finally:
@@ -334,6 +359,18 @@ class Store:
                 readers.remove(changed)
                 if not readers:
                     del self._subscribers[jid]
+
+    def preview(self, jid, reader, after):
+        """Read the latest frozen head under the same lock as the SQLite page."""
+        batch = self._stream_batches.get(jid)
+        if (not batch or not batch.preview or batch.failed or self._storage_error
+                or batch.fragments <= reader.shown):
+            return None
+        reader.shown = batch.fragments
+        body = json.loads(batch.entries[-1][0])
+        state, _ = batch.head
+        return {**body["item"], **{key: state[key] for key in body["fields"]},
+                "preview": reader.shown, "seq": after}
 
     def _notify(self, jid):
         # Only after SQLite's context manager has committed successfully.
@@ -648,8 +685,21 @@ class Store:
             if pending and (not batch_progress or pending.failed):
                 self._flush_stream(jid)
                 pending = None
-            batch = pending or _EventBatch()
-            head = batch.head or self._write_heads.get(jid)
+            # Only progress text visible exclusively to the bundled dashboard
+            # can be replaced before it receives a durable sequence number.
+            listeners = self._subscribers.get(jid, ())
+            preview = bool(batch_progress and kind == 'text' and not data.get('final')
+                           and listeners and not self._storage_error
+                           and all(isinstance(r, _DashboardReader) for r in listeners))
+            if pending and (pending.preview != preview or
+                            (preview and pending.stage != data.get('stage'))):
+                self._flush_stream(jid)
+                pending = None
+            batch = pending or _EventBatch(preview=preview)
+            # A replacement delta always starts at the *committed* head. Keep
+            # the current head immutable for slow readers. Never rebase a delta
+            # on a provisional row which may be replaced before it is written.
+            head = self._write_heads.get(jid) if preview else (batch.head or self._write_heads.get(jid))
             state = None
             checkpoint_size = 0
             encoding, checkpoint, body = 1, 0, item
@@ -695,6 +745,11 @@ class Store:
                 update = json.dumps({key: job_update[key] for key in STREAM_JOB_FIELDS if key in job_update})
             # Freeze only compact payloads. Worker context/progress dictionaries
             # are mutable and must never be observed by the background writer.
+            if preview:
+                batch.entries.clear()
+                batch.stage = data.get('stage')
+                batch.fragments += 1
+                batch.size = 0
             batch.entries.append((payload, encoding, checkpoint, kind))
             batch.size += len(payload)
             batch.update = update
@@ -709,11 +764,17 @@ class Store:
             self._stream_batches[jid] = batch
             last_step = kind == 'progress' and data.get('step') is not None and data.get('step') == data.get('steps')
             if (data.get('final') or last_step or (kind == 'text' and head is None) or
-                    len(batch.entries) >= _STREAM_LIMIT or batch.size >= _STREAM_BYTES or
+                    len(batch.entries) >= _STREAM_LIMIT or batch.fragments >= _PREVIEW_LIMIT
+                    or batch.size >= _STREAM_BYTES or
                     time.monotonic() >= batch.due):
                 self._flush_stream(jid)
-            elif pending is None:
-                self._schedule_stream(jid)
+            else:
+                if pending is None:
+                    self._schedule_stream(jid)
+                if batch.preview:
+                    for reader in listeners:
+                        if isinstance(reader, _DashboardReader):
+                            reader.wake.set()
 
     @storage_operation
     def events(self, jid, after=0):

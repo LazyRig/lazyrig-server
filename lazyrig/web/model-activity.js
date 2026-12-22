@@ -6,6 +6,8 @@
   const legend=document.querySelector('#lram-legend'), counts=document.querySelector('#lram-counts');
   const core=document.querySelector('#lram-number'), phase=document.querySelector('#lram-phase');
   const note=document.querySelector('#lram-note'), geometry=document.querySelector('.lram-figure');
+  const kicker=panel.querySelector('#lram-kicker'), hint=panel.querySelector('#lram-hint');
+  const badge=panel.querySelector('#lram-state'), device=panel.querySelector('#lram-device');
   const ns='http://www.w3.org/2000/svg', rad=Math.sqrt(3), tau=2*Math.PI;
   const reduced=matchMedia('(prefers-reduced-motion: reduce)');
   let models=[], resident={}, view=false, connected=true, inFrame=false, picked='', signature='', revision=0;
@@ -98,10 +100,16 @@
     });
     tiles.replaceChildren(base);glow.replaceChildren(pulses);legend.replaceChildren(keys);
     legend.hidden=!kinds.size;
-    const inventory=[plan.block_count?noun(plan.block_count,'block'):'',plan.bank_count?noun(plan.bank_count,'expert bank'):'',
-      plan.component_count?noun(plan.component_count,'component stage'):''].filter(Boolean).join(' \u00b7 ');
-    replace(counts,inventory+(stride>1?' \u00b7 grouped cells':''));
-    replace(document.querySelector('#lram-map-desc'), inventory || 'Architecture not available');
+    const image=models.find(m=>m.id===picked)?.task==='text-to-image';
+    replace(kicker,image?'Image pipeline':'Model layout');
+    const layers=[plan.block_count?noun(plan.block_count,'block'):'',plan.bank_count?noun(plan.bank_count,'expert bank'):''].filter(Boolean);
+    const stages=plan.component_count?noun(plan.component_count,'component stage'):'';
+    const inventory=[...layers,stages].filter(Boolean).join(' \u00b7 ');
+    const summary=image?inventory:layers.join(' \u00b7 ')||stages;
+    replace(counts,summary||'Layout unavailable');
+    const description=inventory+(stride>1?' \u00b7 grouped cells':'');
+    counts.title=description;
+    replace(document.querySelector('#lram-map-desc'),description||'Architecture not available');
   }
   function allowed(){return view&&connected&&inFrame&&!document.hidden&&Boolean(picked);}
   async function getPath(suffix, signal) {
@@ -182,14 +190,39 @@
         delay:0,easing:reduced.matches?'steps(1,end)':(vision?'ease-in-out':'ease-out')});
     fades.set(key,a);a.onfinish=()=>{if(fades.get(key)===a)fades.delete(key);};
   }
-  function showNote(text){
+  function showNote(text,fallback=''){
     replace(note,text);
     note.hidden=!text;
+    replace(hint,text?'':fallback);
+    hint.hidden=Boolean(text)||!fallback;
   }
+  function showContext(row,active){
+    const model=models.find(m=>m.id===picked);
+    const effective=model?.effective_placement;
+    const target=row.resident?effective?.target:
+      model?.placement?.mode==='auto'?'Automatic':model?.placement?.devices?.join(' + ')||model?.device;
+    const state=row.resident?(active?'Generating':'Loaded'):
+      row.worker_state==='loading'?'Loading':row.worker_state==='unloading'?'Unloading':
+      row.worker_state==='disabled'?'Disabled':model?.unavailable_reason?'Unavailable':'Unloaded';
+    if(badge.textContent!==state){
+      replace(badge,state);
+      badge.dataset.state=state;
+    }
+    replace(device,target||'');
+    const caption=row.resident?'Loaded device':'Configured placement';
+    if(device.title!==caption)device.title=caption;
+    showNote(activityNote(row),stateNotes[state]);
+  }
+  const stateNotes={
+    Loaded:'No recent activity.',Generating:'Waiting for activity details.',
+    Unloaded:'Load this model to see activity.',Unavailable:'Check the model files and location.',
+    Disabled:'Enable this model to see activity.',Loading:'Loading this model.',Unloading:'Unloading this model.'
+  };
+
   function activityNote(row){
     // Missing worker, idle and missing observations are not capability checks.
     if(!row.resident||!lastPlan||loading)return '';
-    if(row.block_reporting)return row.active?'Named runtime work in this request.':'Named work reported on the last run.';
+    if(row.block_reporting)return row.active?'Each lit cell shows a component active in this request.':'Named work reported on the last run.';
     if(row.component_reporting)return row.request_activity?'Denoising progress from the image pipeline.':'Named model component activity.';
     if(row.named_slots>0&&row.published_slots===0)return 'Received names outside the verified layout.';
     if(row.request_activity===true&&row.gpu_activity_status==='request')return 'Request progress only. This worker does not report named blocks.';
@@ -253,7 +286,7 @@
       if(renewed)scheduleExpiry();
     }
     replace(core,number);replace(phase,status);
-    showNote(activityNote(row));
+    showContext(row,isResident&&reporting&&row.active===true);
   }
   function schedule(ms){
     clearTimeout(timer);
@@ -314,7 +347,7 @@
         loading=false;resetSignal();
         const pending=pendingRow();
         render(pending);
-        if(pending.resident)showNote('Activity unavailable. Reconnecting…');
+        showNote('Activity unavailable. Reconnecting…');
         next=1800;
       }
     } finally {

@@ -160,11 +160,13 @@ def main():
                 page.locator('#done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else '#chat-settings-toggle').click()
                 page.locator('#chat-prompt').fill('Draw a small robot')
                 page.locator('#chat-send').click()
+                # Stop is also hidden while the send handler is preparing its job.
+                # Wait for the continuation first, then its durable terminal state.
+                expect(page.locator('.message.assistant .message-body')).to_contain_text('The image job finished', timeout=20000)
                 expect(page.locator('#chat-stop')).not_to_be_visible(timeout=20000)
-                expect(page.locator('.message.assistant .message-body')).to_contain_text('The image job finished')
                 parent = active_id()
                 workflow = next(t for t in records() if t['id'] == parent)['messages'][-1]['workflow']
-                assert len(workflow['completed']) == 3, workflow
+                assert workflow['next'] == 'done' and len(workflow['completed']) == 3, workflow
                 posted = len(submissions)
                 for step in workflow['completed']:
                     page.evaluate('jid => Chat.recover(jid)', step['id'])

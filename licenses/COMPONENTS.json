@@ -1,8 +1,8 @@
 {
-  "build": "20261219.3",
+  "build": "20261222.10",
   "components": {
     "app": {
-      "origin": "LazyRig contributors, v0.43.1 build 20261219.3",
+      "origin": "LazyRig contributors, v0.44 build 20261222.10",
       "retain": [
         "LICENSE",
         "NOTICE",
@@ -32,13 +32,13 @@
       "terms": "Apache-2.0"
     },
     "genai": {
-      "origin": "https://github.com/openvinotoolkit/openvino.genai/tree/f445a9cbccdeb5bddf955a1375b12cf3b6ad3046",
+      "origin": "https://github.com/openvinotoolkit/openvino.genai/tree/a45ebcc715c05e66580556b225ef62d3339ea673",
       "retain": [
         "LICENSE",
         "NOTICE",
         "THIRD_PARTY_NOTICES.md",
-        "licenses/vendors/openvino_genai-2027.0.0.0.dev20261217.dist-info/LICENSE",
-        "licenses/vendors/openvino_genai-2027.0.0.0.dev20261217.dist-info/third-party-programs.txt",
+        "licenses/vendors/openvino_genai-2027.0.0.0.dev20261221.dist-info/LICENSE",
+        "licenses/vendors/openvino_genai-2027.0.0.0.dev20261221.dist-info/third-party-programs.txt",
         "licenses/NATIVE-SOURCES.json"
       ],
       "review": "Keep the upstream license and attribution. Mark changed files and preserve relevant notices.",
@@ -46,13 +46,13 @@
       "terms": "Apache-2.0"
     },
     "gpu": {
-      "origin": "https://github.com/openvinotoolkit/openvino/tree/e4f6380e1d7978af2cb76fa121e1a2b78ffadcbd",
+      "origin": "https://github.com/openvinotoolkit/openvino/tree/b7c6867b39113879702cf29f456469b88222e017",
       "retain": [
         "LICENSE",
         "NOTICE",
         "THIRD_PARTY_NOTICES.md",
-        "licenses/vendors/openvino-2027.0.0.dev20261217.dist-info/licenses/LICENSE",
-        "licenses/vendors/openvino-2027.0.0.dev20261217.dist-info/licenses/licensing/runtime-third-party-programs.txt",
+        "licenses/vendors/openvino-2027.0.0.dev20261221.dist-info/licenses/LICENSE",
+        "licenses/vendors/openvino-2027.0.0.dev20261221.dist-info/licenses/licensing/runtime-third-party-programs.txt",
         "licenses/native/OpenVINO/licensing/third-party-programs.txt",
         "licenses/NATIVE-SOURCES.json"
       ],
@@ -61,12 +61,12 @@
       "terms": "Apache-2.0"
     },
     "gpu-headers": {
-      "origin": "https://github.com/openvinotoolkit/openvino/tree/e4f6380e1d7978af2cb76fa121e1a2b78ffadcbd/src/plugins/intel_gpu",
-      "rapidjson_reference": "https://github.com/openvinotoolkit/openvino/tree/e4f6380e1d7978af2cb76fa121e1a2b78ffadcbd/src/plugins/intel_gpu/thirdparty/rapidjson",
+      "origin": "https://github.com/openvinotoolkit/openvino/tree/b7c6867b39113879702cf29f456469b88222e017/src/plugins/intel_gpu",
+      "rapidjson_reference": "https://github.com/openvinotoolkit/openvino/tree/b7c6867b39113879702cf29f456469b88222e017/src/plugins/intel_gpu/thirdparty/rapidjson",
       "retain": [
         "licenses/native/OpenVINO/cm-sort-MIT.txt",
         "licenses/native/OpenVINO/licensing/third-party-programs.txt",
-        "licenses/vendors/openvino-2027.0.0.dev20261217.dist-info/licenses/licensing/runtime-third-party-programs.txt",
+        "licenses/vendors/openvino-2027.0.0.dev20261221.dist-info/licenses/licensing/runtime-third-party-programs.txt",
         "NOTICE"
       ],
       "review": "Retain all copyright, permission or condition text and disclaimers in redistributions. Keep the upstream license and attribution. Mark changed files and preserve relevant notices.",
@@ -153,7 +153,7 @@
       "origin": "https://github.com/KhronosGroup/OpenCL-Headers/tree/6fe718c31a45fe25151362a72ef041c3a1047cbd and https://github.com/KhronosGroup/OpenCL-CLHPP/tree/5661a0efc215b1e05d3b90315c64f670101fdbde and https://github.com/KhronosGroup/OpenCL-ICD-Loader/tree/b7bd2803acc779c03d96588e9ca9e9568a18698a",
       "retain": [
         "licenses/native/OpenCL/cl_headers/LICENSE",
-        "licenses/vendors/openvino-2027.0.0.dev20261217.dist-info/licenses/LICENSE"
+        "licenses/vendors/openvino-2027.0.0.dev20261221.dist-info/licenses/LICENSE"
       ],
       "review": "Keep the upstream license and attribution. Mark changed files and preserve relevant notices.",
       "role": "OpenCL C/C++ headers and loader build inputs. No device driver is bundled.",
@@ -168,7 +168,7 @@
         "licenses/native/oneDNN/third_party/ittnotify/LICENSE.BSD",
         "licenses/native/oneDNN/third_party/xbyak/COPYRIGHT",
         "licenses/native/oneDNN/third_party/opencl/LICENSE",
-        "licenses/vendors/openvino-2027.0.0.dev20261217.dist-info/licenses/licensing/onednn_third-party-programs.txt"
+        "licenses/vendors/openvino-2027.0.0.dev20261221.dist-info/licenses/licensing/onednn_third-party-programs.txt"
       ],
       "review": "Keep the upstream license and attribution. Mark changed files and preserve relevant notices. Retain all copyright, permission or condition text and disclaimers in redistributions.",
       "role": "oneDNN 3.15.0 GPU static library and source-matched dependency texts. These include Intel compute headers, Level Zero, OpenCL, MDAPI, nGEN and Xbyak. Notices cover optional configurations too.",
@@ -186,8 +186,8 @@
     "tbb": {
       "origin": "oneTBB 2021.13.3 build headers and matching official runtime wheel inventories",
       "retain": [
-        "licenses/vendors/openvino-2027.0.0.dev20261217.dist-info/licenses/LICENSE",
-        "licenses/vendors/openvino-2027.0.0.dev20261217.dist-info/licenses/licensing/onetbb_third-party-programs.txt"
+        "licenses/vendors/openvino-2027.0.0.dev20261221.dist-info/licenses/LICENSE",
+        "licenses/vendors/openvino-2027.0.0.dev20261221.dist-info/licenses/licensing/onetbb_third-party-programs.txt"
       ],
       "review": "Keep the upstream license and attribution. Mark changed files and preserve relevant notices.",
       "role": "Header and dynamic import. Standalone TBB DLLs are supplied by the official base.",
@@ -207,10 +207,10 @@
     "vendor-files": {
       "origin": "Exact three Windows CPython 3.13 wheels, see licenses/NATIVE-SOURCES.json",
       "retain": [
-        "licenses/vendors/openvino-2027.0.0.dev20261217.dist-info/licenses/LICENSE",
-        "licenses/vendors/openvino_genai-2027.0.0.0.dev20261217.dist-info/LICENSE",
-        "licenses/vendors/openvino_tokenizers-2027.0.0.0.dev20261217.dist-info/LICENSE",
-        "licenses/vendors/openvino_tokenizers-2027.0.0.0.dev20261217.dist-info/third-party-programs.txt"
+        "licenses/vendors/openvino-2027.0.0.dev20261221.dist-info/licenses/LICENSE",
+        "licenses/vendors/openvino_genai-2027.0.0.0.dev20261221.dist-info/LICENSE",
+        "licenses/vendors/openvino_tokenizers-2027.0.0.0.dev20261221.dist-info/LICENSE",
+        "licenses/vendors/openvino_tokenizers-2027.0.0.0.dev20261221.dist-info/third-party-programs.txt"
       ],
       "review": "Keep the upstream license and attribution. Mark changed files and preserve relevant notices.",
       "role": "Runtime and tokenizer wheel notices included for reference. Dependencies themselves are installed separately.",
@@ -228,7 +228,7 @@
       "terms": "Windows SDK, MSVC runtime and device driver terms"
     },
     "xetla": {
-      "origin": "https://github.com/openvinotoolkit/openvino/tree/e4f6380e1d7978af2cb76fa121e1a2b78ffadcbd/src/plugins/intel_gpu/thirdparty/xetla",
+      "origin": "https://github.com/openvinotoolkit/openvino/tree/b7c6867b39113879702cf29f456469b88222e017/src/plugins/intel_gpu/thirdparty/xetla",
       "retain": [
         "licenses/native/TernOCL/LICENSE.xetla"
       ],
@@ -247,7 +247,7 @@
     }
   },
   "coverage": "Server = shared. Source = shared + source_only. Every file is assigned by exact path, including the generated digest manifest. A native component list includes linked, incorporated and associated build inputs conservatively. It does not imply every optional upstream routine executes.",
-  "native_build": "20261219.3-dev",
+  "native_build": "20261222.6-dev",
   "review": "Source references for dependency snapshots follow the respective pinned CMake files. Retained source hashes are in NATIVE-SOURCES.json. No independent publisher signature is claimed. Separately installed packages require a new inventory if redistributed.",
   "schema": 1,
   "shared": {
@@ -344,6 +344,15 @@
       "app"
     ],
     "lazyrig/admission.py": [
+      "app"
+    ],
+    "lazyrig/app_archive.py": [
+      "app"
+    ],
+    "lazyrig/app_install.py": [
+      "app"
+    ],
+    "lazyrig/app_update.py": [
       "app"
     ],
     "lazyrig/attachments.py": [
@@ -565,7 +574,13 @@
     "lazyrig/vision.py": [
       "app"
     ],
+    "lazyrig/web/app-update.js": [
+      "app"
+    ],
     "lazyrig/web/app.js": [
+      "app"
+    ],
+    "lazyrig/web/chat-workspace.js": [
       "app"
     ],
     "lazyrig/web/chat.js": [
@@ -608,6 +623,9 @@
       "app"
     ],
     "lazyrig/web/ui.js": [
+      "app"
+    ],
+    "lazyrig/web/workspace.css": [
       "app"
     ],
     "lazyrig/windows_job.py": [
@@ -690,37 +708,37 @@
     "licenses/native/safetensors-h/LICENSE": [
       "safe"
     ],
-    "licenses/vendors/openvino-2027.0.0.dev20261217.dist-info/licenses/LICENSE": [
+    "licenses/vendors/openvino-2027.0.0.dev20261221.dist-info/licenses/LICENSE": [
       "gpu",
       "ocl",
       "tbb",
       "vendor-files"
     ],
-    "licenses/vendors/openvino-2027.0.0.dev20261217.dist-info/licenses/licensing/onednn_third-party-programs.txt": [
+    "licenses/vendors/openvino-2027.0.0.dev20261221.dist-info/licenses/licensing/onednn_third-party-programs.txt": [
       "onednn",
       "vendor-files"
     ],
-    "licenses/vendors/openvino-2027.0.0.dev20261217.dist-info/licenses/licensing/onetbb_third-party-programs.txt": [
+    "licenses/vendors/openvino-2027.0.0.dev20261221.dist-info/licenses/licensing/onetbb_third-party-programs.txt": [
       "tbb",
       "vendor-files"
     ],
-    "licenses/vendors/openvino-2027.0.0.dev20261217.dist-info/licenses/licensing/runtime-third-party-programs.txt": [
+    "licenses/vendors/openvino-2027.0.0.dev20261221.dist-info/licenses/licensing/runtime-third-party-programs.txt": [
       "gpu",
       "gpu-headers",
       "vendor-files"
     ],
-    "licenses/vendors/openvino_genai-2027.0.0.0.dev20261217.dist-info/LICENSE": [
+    "licenses/vendors/openvino_genai-2027.0.0.0.dev20261221.dist-info/LICENSE": [
       "genai",
       "vendor-files"
     ],
-    "licenses/vendors/openvino_genai-2027.0.0.0.dev20261217.dist-info/third-party-programs.txt": [
+    "licenses/vendors/openvino_genai-2027.0.0.0.dev20261221.dist-info/third-party-programs.txt": [
       "genai",
       "vendor-files"
     ],
-    "licenses/vendors/openvino_tokenizers-2027.0.0.0.dev20261217.dist-info/LICENSE": [
+    "licenses/vendors/openvino_tokenizers-2027.0.0.0.dev20261221.dist-info/LICENSE": [
       "vendor-files"
     ],
-    "licenses/vendors/openvino_tokenizers-2027.0.0.0.dev20261217.dist-info/third-party-programs.txt": [
+    "licenses/vendors/openvino_tokenizers-2027.0.0.0.dev20261221.dist-info/third-party-programs.txt": [
       "vendor-files"
     ],
     "requirements-converter.txt": [
@@ -830,6 +848,15 @@
     "docs/RUNTIME-PACKAGING.md": [
       "app"
     ],
+    "docs/images/tutorial/v044-app-badge.png": [
+      "app"
+    ],
+    "docs/images/tutorial/v044-app-update.png": [
+      "app"
+    ],
+    "docs/images/tutorial/v044-models.png": [
+      "app"
+    ],
     "requirements-dev.txt": [
       "app"
     ],
@@ -837,6 +864,9 @@
       "app"
     ],
     "tests/browser_activity_transitions.py": [
+      "app"
+    ],
+    "tests/browser_app_refresh.py": [
       "app"
     ],
     "tests/browser_artifact_models.py": [
@@ -855,6 +885,9 @@
       "app"
     ],
     "tests/browser_chat_device.py": [
+      "app"
+    ],
+    "tests/browser_chat_layout.py": [
       "app"
     ],
     "tests/browser_chat_media_order.py": [
@@ -884,7 +917,13 @@
     "tests/browser_gpu_recovery.py": [
       "app"
     ],
+    "tests/browser_history_batch.py": [
+      "app"
+    ],
     "tests/browser_history_delete.py": [
+      "app"
+    ],
+    "tests/browser_history_models.py": [
       "app"
     ],
     "tests/browser_history_new_folder.py": [
@@ -968,6 +1007,9 @@
     "tests/browser_redesign.py": [
       "app"
     ],
+    "tests/browser_registry_removal.py": [
+      "app"
+    ],
     "tests/browser_registry_sync.py": [
       "app"
     ],
@@ -995,6 +1037,9 @@
     "tests/browser_stream_persistence.py": [
       "app"
     ],
+    "tests/browser_switches.py": [
+      "app"
+    ],
     "tests/browser_toggle_registration.py": [
       "app"
     ],
@@ -1002,6 +1047,9 @@
       "app"
     ],
     "tests/capture_tutorial.py": [
+      "app"
+    ],
+    "tests/chat_controls.py": [
       "app"
     ],
     "tests/dashboard_delta_contract.cjs": [
@@ -1023,6 +1071,9 @@
       "app"
     ],
     "tests/media_fixtures.py": [
+      "app"
+    ],
+    "tests/model_controls.py": [
       "app"
     ],
     "tests/model_presets_fixture.py": [
@@ -1068,6 +1119,9 @@
       "app"
     ],
     "tests/support.py": [
+      "app"
+    ],
+    "tests/test_app_update.py": [
       "app"
     ],
     "tests/test_attachments.py": [
@@ -1119,6 +1173,9 @@
       "app"
     ],
     "tests/test_cpu_threads.py": [
+      "app"
+    ],
+    "tests/test_dashboard_checkpoints.py": [
       "app"
     ],
     "tests/test_dashboard_delta.py": [
@@ -1194,6 +1251,9 @@
       "app"
     ],
     "tests/test_klein_view.py": [
+      "app"
+    ],
+    "tests/test_kv_precision.py": [
       "app"
     ],
     "tests/test_live_kv.py": [

@@ -125,7 +125,7 @@ def reserve(model, hardware, files):
 
     target = model["device"]
     gpu, cpu = hardware[target], hardware["CPU"]
-    if gpu.get("device_type") != "discrete" or not gpu.get("kv_remote_memory"):
+    if gpu.get("device_type") != "discrete" or gpu.get("kv_remote_memory") is False:
         raise ValueError("Expert plus K/V offload requires one discrete Intel GPU with remote K/V support.")
     plan = model["_placement"]
     rate = model["placement"]["expert_offload_percent"]

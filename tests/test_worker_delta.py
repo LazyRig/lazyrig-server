@@ -25,7 +25,7 @@ class DeltaWorkerTests(unittest.TestCase):
         with patch.object(obj, '_receive', return_value=iter(events)):
             return list(obj.run({'action': 'text'}, 2, threading.Event(), **kwargs))
 
-    def test_coalesced_and_empty_pieces_flush_once_and_final_result_is_authoritative(self):
+    def test_displayable_pieces_flush_per_callback_and_final_result_is_authoritative(self):
         status = SimpleNamespace(RUNNING=0, CANCEL=2)
         genai = SimpleNamespace(StreamingStatus=status, StreamerBase=object, TextStreamer=Decoder)
         conn = Mock()
@@ -37,15 +37,15 @@ class DeltaWorkerTests(unittest.TestCase):
         stream.end()
         stream.end()
         events = [args[0][0].copy() for args in conn.send.call_args_list]
-        self.assertEqual([ev['delta'] for ev in events], ['', 'e\u0301🎮', '</think>世界'])
+        self.assertEqual([ev['delta'] for ev in events], ['', 'e\u0301', '🎮', '</think>世界'])
         self.assertTrue(all('text' not in ev for ev in events))
-        self.assertEqual([ev['generated_tokens'] for ev in events], [1, 3, 4])
+        self.assertEqual([ev['generated_tokens'] for ev in events], [1, 2, 3, 4])
         self.assertEqual(''.join(stream.pieces), 'e\u0301🎮</think>世界!')
         obj = worker.ProcessWorker.__new__(worker.ProcessWorker)
         obj.conn = Mock()
         result = {'kind': 'result', 'text': 'corrected!', 'generated_tokens': 4}
         out = self.run_as_parent(obj, [*events, result])
-        self.assertEqual([e['text'] for e in out], ['', 'e\u0301🎮', 'e\u0301🎮</think>世界', 'corrected!'])
+        self.assertEqual([e['text'] for e in out], ['', 'e\u0301', 'e\u0301🎮', 'e\u0301🎮</think>世界', 'corrected!'])
         self.assertTrue(all('delta' not in e for e in out))
         again = self.run_as_parent(obj, [{'kind':'text','delta':'new'}, {'kind':'result','text':'new!'}])
         self.assertEqual(again[0]['text'], 'new')

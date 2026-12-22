@@ -53,20 +53,36 @@ def exercise(page, origin, width):
     model = page.locator('#model-editor')
     expect(model).to_be_visible()
     assert page.evaluate("getComputedStyle(document.documentElement).overflowY === 'hidden'")
-    tabs = model.get_by_role('tablist')
-    assert tabs.evaluate('(el) => el.scrollWidth <= el.clientWidth + 1')
-    if width <= 600:
-        assert tabs.get_by_role('tab').count() == 5
-        assert tabs.evaluate('''el => [...el.children].every(tab => {
-            const t = tab.getBoundingClientRect(), bar = el.getBoundingClientRect();
-            return t.left >= bar.left && t.right <= bar.right && t.height >= 44;
-        })''')
-    runtime = tabs.get_by_role('tab', name='Runtime')
-    runtime.click()
-    check_scroll_body(model)
-    runtime.press('End')
-    expect(tabs.get_by_role('tab', name='Advanced')).to_be_focused()
-    tabs.get_by_role('tab', name='Devices').click()
+    if width <= 710:
+        section = model.get_by_role('combobox', name='Model settings section')
+        expect(section).to_be_visible()
+        assert section.locator('option').all_text_contents() == [
+            'General', 'Devices', 'Generation', 'Runtime', 'Advanced']
+        assert section.bounding_box()['height'] >= 40
+        expect(model.locator('.settings-tabs')).to_be_hidden()
+        section.select_option('runtime')
+        check_scroll_body(model)
+        section.click()
+        page.keyboard.press('End')
+        page.keyboard.press('Enter')
+        expect(section).to_be_focused()
+        expect(model.locator('#model-section-advanced')).to_be_visible()
+        section.select_option('devices')
+    else:
+        tabs = model.get_by_role('tablist')
+        assert tabs.evaluate('(el) => el.scrollWidth <= el.clientWidth + 1')
+        expect(tabs.get_by_role('tab')).to_have_count(5)
+        runtime = tabs.get_by_role('tab', name='Runtime')
+        runtime.click()
+        check_scroll_body(model)
+        runtime.press('End')
+        expect(tabs.get_by_role('tab', name='Advanced')).to_be_focused()
+        tabs.get_by_role('tab', name='Devices').click()
+    expect(model.locator('[data-placement-name]')).to_be_visible()
+    expect(model.locator('[data-placement-budget]')).to_be_visible()
+    expect(model.locator('[data-placement-effective]')).to_be_visible()
+    expect(model.locator('[data-editor-state]')).to_contain_text('unloaded')
+    assert model.evaluate('(d) => d.scrollWidth <= d.clientWidth + 1')
     picker = model.locator('.device-picker')
     trigger = picker.locator('summary')
     trigger.click()

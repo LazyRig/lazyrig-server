@@ -10,6 +10,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from chat_controls import chat_action
 from playwright.sync_api import sync_playwright, expect
 from lazyrig import __version__, runtime_update
 from lazyrig.server import handler
@@ -109,12 +110,12 @@ def main():
                     return false;
                 }''', invalid_edit), 'Editing must continue to reject multiline enhancements'
                 page.locator('nav [data-view="chat"]').click()
-                page.locator('#done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else '#chat-settings-toggle').click()
+                chat_action(page, 'done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else 'chat-settings-toggle')
                 options = page.locator('#chat-options')
                 expect(options.locator('[name="image_model"]')).to_have_value('qwen-image')
                 expect(options.locator('[name="max_tokens"]')).to_have_attribute('placeholder', '8192')
                 expect(options.locator('[name="enhance_prompt"]')).not_to_be_checked()
-                page.locator('#done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else '#chat-settings-toggle').click()
+                chat_action(page, 'done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else 'chat-settings-toggle')
 
                 def send(prompt):
                     page.locator('#chat-prompt').fill(prompt)
@@ -131,9 +132,9 @@ def main():
                 expect(page.locator('.artifact-edit-chat')).to_have_count(0)
                 page.locator('#chat-prompt').fill('Keep my draft')
                 original_thread = page.evaluate("localStorage.getItem('lazyrig.chat')")
-                page.locator('#done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else '#chat-settings-toggle').click()
+                chat_action(page, 'done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else 'chat-settings-toggle')
                 options.locator('[name="image_model"]').select_option('')
-                page.locator('#done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else '#chat-settings-toggle').click()
+                chat_action(page, 'done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else 'chat-settings-toggle')
                 page.locator('.artifact-use').click()
                 expect(page.locator('#chat-task')).to_have_value('chat')
                 expect(page.locator('#chat-model')).to_have_value('qwen-chat')
@@ -213,13 +214,13 @@ def main():
                 expect(page.locator('#chat-prompt')).to_have_value('Keep my draft')
                 evidence['checks'].append('Late reads cannot replace the newest direct-edit source or attach to a different conversation; a removed source can be attached again')
                 evidence['checks'].append('Use in chat enables editing and preserves draft/thread; repeated and overlapping clicks attach once, task switching reuses pixels, and concurrent distinct uploads survive')
-                page.locator('#done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else '#chat-settings-toggle').click()
+                chat_action(page, 'done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else 'chat-settings-toggle')
                 options.locator('[name="enhance_prompt"]').check()
                 options.locator('[name="enhance_prompt"]').locator('..').get_by_role('button',name='About Enhance image prompt').click()
                 expect(page.locator('#setting-help')).to_contain_text('enhanced edits require a vision model')
                 page.keyboard.press('Escape')
                 page.screenshot(path=str(out/('enhancement-controls-'+__version__+'.png')))
-                page.locator('#done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else '#chat-settings-toggle').click()
+                chat_action(page, 'done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else 'chat-settings-toggle')
                 before = len(calls)
                 send('Make this image blue.')
                 expect(page.locator('.message.assistant .message-images img')).to_have_count(2)
@@ -238,21 +239,21 @@ def main():
                 image_count = len([c for c in calls if c['action'] in {'image', 'image_edit'}])
                 page.reload(); expect(page.locator('#connection')).to_have_text('Server online')
                 page.locator('nav [data-view="chat"]').click()
-                page.locator('#done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else '#chat-settings-toggle').click()
+                chat_action(page, 'done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else 'chat-settings-toggle')
                 expect(options.locator('[name="enhance_prompt"]')).to_be_checked()
-                page.locator('#done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else '#chat-settings-toggle').click()
+                chat_action(page, 'done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else 'chat-settings-toggle')
                 assert len([c for c in calls if c['action'] in {'image', 'image_edit'}]) == image_count
                 send('Make the last image warmer.')
                 assert [c for c in calls if c['action'] in {'image', 'image_edit'}][-1]['action'] == 'image_edit'
                 evidence['checks'].append('Enhancement toggle/history survive reload with no resubmission; a follow-up can edit a saved result without reattaching it')
 
                 page.locator('#chat-new').click(); page.locator('#chat-task').select_option('image')
-                page.locator('#done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else '#chat-settings-toggle').click()
+                chat_action(page, 'done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else 'chat-settings-toggle')
                 options.locator('[name="enhance_prompt"]').check()
                 options.locator('[name="enhancement_model"]').select_option('text-chat')
                 options.locator('[name="size"]').select_option('custom')
                 options.locator('[name="width"]').fill('512'); options.locator('[name="height"]').fill('768')
-                page.locator('#done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else '#chat-settings-toggle').click()
+                chat_action(page, 'done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else 'chat-settings-toggle')
                 send('A small orange bicycle.')
                 image = [c for c in calls if c['action']=='image'][-1]
                 assert (image['width'], image['height']) == (512,768)
@@ -264,14 +265,14 @@ def main():
                 page.locator('#chat-new').click(); page.locator('#chat-task').select_option('edit')
                 page.locator('#chat-files').set_input_files({'name':'source.png', 'mimeType':'image/png',
                     'buffer':base64.b64decode(source_image().split(',')[1])})
-                page.locator('#done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else '#chat-settings-toggle').click(); options.locator('[name="enhance_prompt"]').check()
+                chat_action(page, 'done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else 'chat-settings-toggle'); options.locator('[name="enhance_prompt"]').check()
                 expect(options.locator('[name="enhancement_model"] option[value="text-chat"]')).to_have_count(0)
-                page.locator('#done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else '#chat-settings-toggle').click()
+                chat_action(page, 'done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else 'chat-settings-toggle')
                 send('Make the source blue.')
                 image = [c for c in calls if c['action']=='image_edit'][-1]
                 assert (image['width'],image['height']) == (256,512)
-                page.locator('#done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else '#chat-settings-toggle').click(); options.locator('[name="enhance_prompt"]').uncheck()
-                page.locator('#done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else '#chat-settings-toggle').click()
+                chat_action(page, 'done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else 'chat-settings-toggle'); options.locator('[name="enhance_prompt"]').uncheck()
+                chat_action(page, 'done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else 'chat-settings-toggle')
                 page.locator('#chat-files').set_input_files({'name':'source.png', 'mimeType':'image/png',
                     'buffer':base64.b64decode(source_image().split(',')[1])})
                 before = len(calls); send('Leave the edit prompt unchanged.')
@@ -283,13 +284,13 @@ def main():
                          'buffer': base64.b64decode(source_image(size, color).split(',')[1])}
                         for name, size, color in [('chair.png', (256, 512), 'red'), ('cloth.png', (512, 256), 'blue')]]
                 picker = page.locator('#chat-files')
-                page.locator('#chat-settings-toggle').click()
+                chat_action(page, 'chat-settings-toggle')
                 negative = options.locator('[name="negative_prompt"]')
                 negative.fill('Text to avoid with the previous model')
                 page.locator('#done-chat-settings').click()
                 page.locator('#chat-model').select_option('klein')
                 expect(page.locator('#chat-attach')).to_have_accessible_name('Choose one reference image')
-                page.locator('#chat-settings-toggle').click()
+                chat_action(page, 'chat-settings-toggle')
                 expect(negative).to_be_hidden()
                 expect(options.locator('[name="strength"]')).to_be_hidden()
                 page.locator('#done-chat-settings').click()
@@ -304,7 +305,7 @@ def main():
                 assert isinstance(body['image'], str) and 'negative_prompt' not in body and 'strength' not in body
                 assert len(calls[-1]['input_images']) == 1
                 page.locator('#chat-model').select_option('qwen-image')
-                page.locator('#chat-settings-toggle').click()
+                chat_action(page, 'chat-settings-toggle')
                 expect(negative).to_have_value('Text to avoid with the previous model')
                 negative.fill('')
                 page.locator('#done-chat-settings').click()
@@ -317,7 +318,7 @@ def main():
                 expect(labels).to_have_text(['Picture 1', 'Picture 2'])
                 page.get_by_role('button', name='Move Picture 2 earlier').click()
                 expect(page.locator('#chat-attachments img').first).to_have_attribute('alt', 'cloth.png')
-                page.locator('#chat-settings-toggle').click()
+                chat_action(page, 'chat-settings-toggle')
                 options.locator('[name="enhance_prompt"]').check()
                 page.locator('#done-chat-settings').click()
                 before = len(calls)
@@ -332,7 +333,7 @@ def main():
 
                 page.locator('#chat-new').click()
                 page.locator('#chat-task').select_option('chat')
-                page.locator('#chat-settings-toggle').click()
+                chat_action(page, 'chat-settings-toggle')
                 options.locator('[name="image_model"]').select_option('klein')
                 options.locator('[name="enhance_prompt"]').uncheck()
                 page.locator('#done-chat-settings').click()
@@ -352,7 +353,7 @@ def main():
 
                 page.locator('#chat-new').click()
                 page.locator('#chat-task').select_option('chat')
-                page.locator('#chat-settings-toggle').click()
+                chat_action(page, 'chat-settings-toggle')
                 options.locator('[name="image_model"]').select_option('qwen-image')
                 options.locator('[name="enhance_prompt"]').uncheck()
                 page.locator('#done-chat-settings').click()
@@ -381,7 +382,7 @@ def main():
                 # Reproduce a runtime-blocked Chat edit in a fresh conversation.
                 page.locator('#chat-new').click()
                 page.locator('#chat-task').select_option('chat')
-                page.locator('#chat-settings-toggle').click()
+                chat_action(page, 'chat-settings-toggle')
                 options.locator('[name="image_model"]').select_option('qwen-image')
                 options.locator('[name="enhance_prompt"]').uncheck()
                 page.locator('#done-chat-settings').click()
@@ -464,25 +465,25 @@ def main():
 
                 for prompt, expected in [('Repair tool name: draw a train.', ['text','text','image','text']), ('Two images: a train and a bridge.', ['text','image','image','text'])]:
                     page.locator('#chat-new').click(); page.locator('#chat-task').select_option('chat')
-                    page.locator('#done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else '#chat-settings-toggle').click()
+                    chat_action(page, 'done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else 'chat-settings-toggle')
                     options.locator('[name="image_model"]').select_option('qwen-image')
                     options.locator('[name="enhance_prompt"]').uncheck()
-                    page.locator('#done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else '#chat-settings-toggle').click()
+                    chat_action(page, 'done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else 'chat-settings-toggle')
                     before = len(calls); send(prompt)
                     assert [c['action'] for c in calls[before:]] == expected
                     expect(page.locator('.message-images img')).to_have_count(expected.count('image'))
                 evidence['checks'].append('An undeclared raw JSON function gets one client repair, never an alias; multiple declared calls execute once each before one continuation')
 
                 page.locator('#chat-new').click(); page.locator('#chat-task').select_option('image')
-                page.locator('#done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else '#chat-settings-toggle').click(); options.locator('[name="enhance_prompt"]').check()
-                page.locator('#done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else '#chat-settings-toggle').click()
+                chat_action(page, 'done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else 'chat-settings-toggle'); options.locator('[name="enhance_prompt"]').check()
+                chat_action(page, 'done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else 'chat-settings-toggle')
                 image_count = len([c for c in calls if c['action'] in {'image','image_edit'}])
                 page.locator('#chat-prompt').fill('Cancel enhancement'); page.locator('#chat-send').click()
                 expect(page.locator('.job-progress')).to_contain_text('Enhancing', timeout=10000)
                 page.locator('#chat-stop').click(); expect(page.locator('#chat-stop')).not_to_be_visible(timeout=10000)
                 assert len([c for c in calls if c['action'] in {'image','image_edit'}]) == image_count
                 page.set_viewport_size({'width':390,'height':844})
-                page.locator('#done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else '#chat-settings-toggle').click()
+                chat_action(page, 'done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else 'chat-settings-toggle')
                 assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
                 page.screenshot(path=str(out/('image-tools-mobile-'+__version__+'.png')))
                 assert not errors, errors

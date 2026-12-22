@@ -16,7 +16,7 @@ from .request_options import template_model
 from .reasoning import split_reasoning, assistant_message, tool_stream_parts
 from .response_format import is_json
 from .vision import check_content, text_content
-from .mtp import request_options as mtp_request, supports_sampled_mtp
+from .mtp import request_options as mtp_request
 from .sampling import FIELDS as SAMPLING_FIELDS, validate as validate_sampling
 from .image_edit import EDIT_FIELDS
 from .idempotency import image_identity, request_identity
@@ -111,8 +111,7 @@ def validate_chat(service, body, preflight=True, origin=''):
     generation = {**model.get("generation", {}), **{k: v for k, v in body.items() if k in SAMPLING_FIELDS}}
     validate_sampling(generation)
     if applied_mtp["enabled"]:
-        if not supports_sampled_mtp(model):
-            generation["temperature"] = 0
+        generation.setdefault("temperature", 0)
         generation["num_assistant_tokens"] = applied_mtp["num_assistant_tokens"]
     budget = output_token_budget(model, body)
     if not 1 <= budget <= model["context_limit"]:

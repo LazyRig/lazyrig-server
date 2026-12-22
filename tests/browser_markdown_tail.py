@@ -89,49 +89,33 @@ CHECKS = r"""async cases => {
 }"""
 
 
-# Drive the actual presentation code without relying on OS frame timing.
-BURSTS = r"""() => {
-  const {stageReply, renderReply} = window.renderFixture;
-  const row=document.createElement('article');
-  row.innerHTML='<div class="message-card"><div class="message-body"></div></div>';
-  document.body.append(row);
-  const body=row.querySelector('.message-body');
-  const frame=window.requestAnimationFrame, clock=performance.now.bind(performance);
+# Keep the latest available text on the next frame, even when several
+# callbacks arrive within that frame. No interpolation or delayed residue.
+FRAMES = r"""() => {
+  const {active,scheduleRender,renderMessages} = window.renderFixture;
+  const t=active(), original=t.messages, frame=window.requestAnimationFrame;
   const queue=[];
-  let now=100;
   window.requestAnimationFrame=cb=>queue.push(cb);
-  performance.now=()=>now;
-  const check=text=>{if(body.renderedText!==text)throw Error('Expected '+text+' got '+body.renderedText);};
-  const tick=ms=>{now+=ms;queue.splice(0).forEach(fn=>fn(now));};
-  const message={role:'assistant',status:'running'};
-  function batch(...values){
-    values.forEach((text,i)=>{message.content=text;stageReply(message,i>0);});
-    renderReply(row,message,message.content);
-  }
+  const message={id:'timing-fixture',role:'assistant',task:'chat',status:'running',content:''};
   try{
-    batch('🌙','🌙 α','🌙 αβ');
-    check('🌙');
-    if(message.content!=='🌙 αβ')throw Error('Delayed canonical response');
-    tick(34);check('🌙 α');tick(33);check('🌙 αβ');
-    batch('🌙 αβ first','🌙 αβ first second');
-    batch('corrected');tick(90);check('corrected');
-    batch('corrected A','corrected AB','corrected ABC');
-    tick(150);check('corrected ABC');
-    batch('corrected ABC a','corrected ABC ab');
+    t.messages=[message];renderMessages();
+    const body=document.querySelector('article[data-message="timing-fixture"] .message-body');
+    const run=values=>{
+      for(const text of values){message.content=text;scheduleRender(t);}
+      if(queue.length!==1)throw Error('Expected a single pending frame');
+      queue.splice(0).forEach(fn=>fn(performance.now()));
+      if(body.textContent!==values.at(-1))throw Error('Stale visible text: '+body.textContent);
+      if(queue.length)throw Error('Delayed presentation work');
+    };
+    run(['🌙','🌙 α','🌙 αβ']);
+    run(['🌙 αβ first','🌙 αβ first second','corrected']);
+    run(['corrected 1','corrected 12']);
     message.stopRequested=true;
-    tick(1);check('corrected ABC ab');
-    message.stopRequested=false;
-    batch('1','12','123','1234','12345');
-    check('12345');
-    batch('123456','1234567');
-    stageReply();message.content='final';renderReply(row,message,message.content);
-    tick(180);check('final');
-    if(queue.length)throw Error('Stale presentation work');
+    run(['123456','1234567','final']);
     return true;
   }finally{
     window.requestAnimationFrame=frame;
-    performance.now=clock;
-    row.remove();
+    t.messages=original;renderMessages();
   }
 }"""
 
@@ -162,7 +146,7 @@ def main(args):
         marker = '  const initialized=initialize();'
         assert source.count(marker)==1
         # Expose only the caller's private functions in this disposable page.
-        exposure = 'window.renderFixture={stageReply,renderReply,renderMessageBody,bindCodeCopy,reference:'+reference+'};'
+        exposure = 'window.renderFixture={active,scheduleRender,renderMessages,renderMessageBody,bindCodeCopy,reference:'+reference+'};'
         source = source.replace(marker, extra + exposure + marker)
         api = stack.enter_context(sync_playwright())
         browser = api.chromium.launch(headless=True,executable_path=os.environ.get('CHROMIUM_EXECUTABLE'),
@@ -184,7 +168,7 @@ def main(args):
         expect(page.locator('#connection')).to_have_text('Server online')
         page.locator('nav [data-view="chat"]').click()
         observed=page.evaluate(CHECKS,list(corpus()))
-        observed["committed_bursts"]=page.evaluate(BURSTS)
+        observed["next_frame"]=page.evaluate(FRAMES)
         assert not errors,errors
         observed.update(browser=browser.version,seed=417237,reference=reference,page_errors=errors)
         if args.output:

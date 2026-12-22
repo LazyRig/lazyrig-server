@@ -10,7 +10,9 @@ import threading
 from http.server import ThreadingHTTPServer
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from chat_controls import chat_choice
 from playwright.sync_api import expect, sync_playwright
+from model_controls import model_section
 from lazyrig.server import handler
 from support import DEFAULT, Service
 from test_server_contract import fixture_export
@@ -82,7 +84,7 @@ def main():
                     expect(editor.locator('[name="memory_gib"]')).to_have_value('3.5')
                     expect(editor.locator('[name="gen_max_tokens"]')).to_have_value('')
                     expect(editor.locator('[name="gen_max_tokens"]')).to_have_attribute('placeholder', '1024')
-                    page.locator('#model-tab-devices').click()
+                    model_section(page, 'devices')
                     pick = editor.locator('[data-device-picker]')
                     pick.locator('summary').click()
                     pick.locator('[data-placement-mode]').select_option('single')
@@ -113,7 +115,7 @@ def main():
                     page.locator('#close-editor').click()
 
                     page.locator('nav [data-view="chat"]').click()
-                    page.locator('#chat-model').select_option(alias)
+                    chat_choice(page, 'model', alias)
                     expect(page.locator('#chat-options [name="max_tokens"]')).to_have_attribute('placeholder', '1024')
                     page.locator('nav [data-view="downloads"]').click()
                     imports = page.locator('#download-form')
@@ -144,10 +146,10 @@ def main():
                     # Render other forms touched by the shared spacing rules.
                     page.locator('nav [data-view="models"]').click()
                     page.locator('[data-edit="qwen-image"]').last.click()
-                    page.locator('#model-tab-generation').click()
+                    model_section(page, 'generation')
                     page.locator('#image-size-preset').scroll_into_view_if_needed()
                     shot('image-generation-options')
-                    page.locator('#model-tab-advanced').click()
+                    model_section(page, 'advanced')
                     shot('model-advanced-options')
                     page.locator('#close-editor').click()
                     page.locator('nav [data-view="server"]').click()

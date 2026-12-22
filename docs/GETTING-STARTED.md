@@ -2,10 +2,11 @@
 
 **From a fresh download to your first local conversation.**
 
-Complete steps **1–3** to start chatting. Then try vision, image editing or an external tool. The instructions below follow the v0.43.1 dashboard.
+Complete steps **1–3** to start chatting. Then try vision, image editing or an external tool. The instructions below follow the v0.44 dashboard.
 
-The examples use **Qwen3.8-27B-int4-ov** for chat and vision and **Qwen-Image-2.1**
-for image generation. Choose compatible exports that fit your device. Install the device driver and download the model weights separately.
+Choose compatible OpenVINO exports that fit your device. Install the device
+driver and obtain model weights separately. Some walkthrough pictures show
+earlier versions of the dashboard.
 
 [Install](#1-install-and-start) · [Add a model](#2-add-your-first-model) ·
 [Chat](#3-send-your-first-message) · [Vision](#4-ask-about-an-image) ·
@@ -17,7 +18,7 @@ for image generation. Choose compatible exports that fit your device. Install th
 
 ### Windows
 
-1. Use the supplied **`LazyRig_Server_v0.43.1.zip`** package. Published builds are
+1. Use the supplied **`LazyRig_Server_v0.44.zip`** package. Published builds are
    available in [release assets](https://github.com/lazyrig/lazyrig-server/releases).
    Choose this named application download.
 2. Use **Extract All**, then open the extracted **`lazyrig-server`** folder.
@@ -56,6 +57,8 @@ headless server. Press **Ctrl+C** to stop it.
 **Ready:** the top right of the dashboard says **Server online**.
 
 ## 2. Add your first model
+
+![Models page in an earlier dashboard with a vision model and an image model](images/tutorial/01-models.png)
 
 Start with a compatible language model, or a **vision-language model (VLM)** if
 you also want to ask questions about images. A smaller compatible model can be
@@ -154,6 +157,39 @@ If your model streams reasoning, expand **Reasoning** to follow it live. Scroll
 up inside the panel to read an earlier line, then return to its bottom to follow again.
 
 You can keep several setups for a model. Open **Models → Settings → General** and use **Save preset…**. Select a preset to review its values, then **Save model settings** to use them. See [Model presets](MODEL-SETTINGS.md#model-presets).
+
+### Manage conversations
+
+Open the metrics beneath a reply for its prompt and decode rates and context
+usage when available. On a narrow screen, tap the rate to see the details.
+Earlier replies keep the model that produced them.
+
+Opening history leaves the current worker running. For a new turn, check
+the model above the message box. Chat prefers a compatible loaded model,
+and you can choose a different one. Earlier turns retain their original
+attribution. A previous image can still require a vision model.
+
+To select a range, click the first row, scroll and Shift-click the last.
+You can also open a row’s **…** menu and choose **Select conversations**
+or **Select folders**, then click or tap individual rows. Conversation ranges
+skip hidden rows. Folder ranges select folders only. Check the count before
+confirming. Removing folders keeps the chats in Unfiled unless you explicitly
+choose to delete their contents, including chats in collapsed folders.
+
+### Chat persistence
+
+Chat saves the submission, job ID, conversation changes and final result. The
+first text is committed immediately. While the dashboard is the only reader,
+the server can send the latest text as a preview without advancing the durable
+cursor. It normally saves again within one second, or earlier at 128 fragments
+or 256 KiB of encoded event data. Tool and stage transitions, Stop and completion
+flush pending text. The public stream continues to publish committed events.
+
+Reloading the page reconnects to the saved job and its current tail. A server
+crash can lose visible text after the last commit. The interval is a target
+during normal storage operation. A disk stall or failure can delay saving. A
+failed commit blocks further previews until recovery. The browser does not
+rewrite the full conversation or its attachments for every fragment.
 
 ## 4. Ask about an image
 
@@ -275,7 +311,7 @@ For an ordered multi-reference edit, give each image a role. This example uses a
 
 Ask the model to place the sofa against the back wall, center the table in front of it and put the lamp beside the sofa. Check that the windows and floor still match the original room.
 
-![The furnished room returns in Chat. This run used Qwen Image 2.1 Turbo on an Arc Pro B60.](images/tutorial/v042-07-qwen-photoreal-edit-result.png)
+![The furnished room returns in Chat after an edit with ordered references.](images/tutorial/v042-07-qwen-photoreal-edit-result.png)
 
 ### Edit with ordered references
 

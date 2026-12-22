@@ -135,7 +135,7 @@ bundle's dependencies according to its project configuration. The bundle import
 itself does not run uv. This behavior is distinct from importing a self-contained
 Node, Python or binary bundle.
 
-| Supported bundle feature | v0.43 behavior |
+| Supported bundle feature | LazyRig behavior |
 | --- | --- |
 | Manifest versions | `0.1`, `0.2`, `0.3` and `0.4`. |
 | Server types | `node`, `python`, `binary`, and `uv` with a `0.4` manifest. |

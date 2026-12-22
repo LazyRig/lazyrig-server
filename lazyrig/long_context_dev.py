@@ -148,7 +148,7 @@ MTP_TESTED_DRAFT_MAX = 3
 PAGE_TOKENS = 16
 RESERVE_PAGES = 64
 QSA_HOST_BYTES_PER_PAGE = 51200
-PACKED_PAIR_BYTES_PER_PAGE = {"u4": 10496, "u8": 18944, "f16": 32768}
+PACKED_PAIR_BYTES_PER_PAGE = {"u4": 10496, "u8": 18944, "f16": 32768, "bf16": 32768}
 # Stable identity for the 28 files and packed-layer inventory, not an updater generation.
 MODEL_CONTRACT = "eeb3337bbb0e2c6478aa1f3c7a1f42a8000d7b036d703eeb4501b9a6e7e2f565"
 
@@ -170,10 +170,9 @@ def _proof(path):
 # v0.43 stores this string in model settings. It identifies a native route,
 # not a particular checkpoint, publisher, weight precision or test result.
 TILED_INDEXED = "trusted_indexed"
-COLD_ONLY = "This K/V allocator provides a single live state here. Turn off prompt reuse and MTP or use stock mode."
+COLD_ONLY = "K/V offload has no paired checkpoints for these inputs. Turn off prompt reuse or use stock mode."
 NO_VISION = "This export does not have a supported image input path with K/V offload. Choose a compatible vision export or turn off K/V offload."
-DENSE_LAYOUT_LOCKS = {"enable_prefix_caching": COLD_ONLY}
-DENSE_DEFAULT_CONTEXT = 65536
+GENERIC_DEFAULT_CONTEXT = 65536
 PRIVATE_KV_PLACEMENT = "LR_PRIVATE_KV_PLACEMENT_V1"
 
 
@@ -310,7 +309,7 @@ def _target_support(model, config):
     row = next((r for r in config["devices"] if r["id"] == target),None)
     if not row or row.get("detected") is not True:
         return None, "The selected GPU is not detected. Refresh Devices."
-    if not row.get("kv_remote_memory"):
+    if row.get("kv_remote_memory") is False:
         return None, "The selected GPU does not advertise OpenVINO remote USM support."
     if experts.enabled(model) and not experts.eligible(model, row, config):
         return None, "Expert streaming needs a packed MoE decoder, one identified discrete GPU and detected CPU RAM."
@@ -387,23 +386,47 @@ def _settings(model):
 
 def _defaults(family=TILED_INDEXED):
     from .sampling import QWEN4_THINKING
-    dense = family != TILED_INDEXED
-    sampled = {} if dense else QWEN4_THINKING
-    return dict(pipeline="vlm", **({} if dense else {"memory_gib":INDEXED_RESERVATION_GIB}),
+    generic = family != TILED_INDEXED
+    sampled = {} if generic else QWEN4_THINKING
+    return dict(pipeline="vlm", **({} if generic else {"memory_gib":INDEXED_RESERVATION_GIB}),
                 generation={"max_tokens": 1024, **sampled, "frequency_penalty": 0},
                 mtp={"enabled": False, "num_assistant_tokens": 1},
-                context_limit=DENSE_DEFAULT_CONTEXT if dense else DEFAULT_PROFILE_CONTEXT, template_context={"enable_thinking": True}, idle_timeout_seconds=0,
+                context_limit=GENERIC_DEFAULT_CONTEXT if generic else DEFAULT_PROFILE_CONTEXT, template_context={"enable_thinking": True}, idle_timeout_seconds=0,
                 plugin_config={"KV_CACHE_PRECISION": "u4"},
                 scheduler_config={"max_num_seqs": 1, "cache_size": 0,
                                   "max_num_batched_tokens": 256, "cache_interval_multiplier": 2048,
-                                  "enable_prefix_caching": not dense, "dynamic_split_fuse": True})
+                                  "enable_prefix_caching": not generic, "dynamic_split_fuse": True})
 
 
 def _allowed_precisions(family):
-    return ("u4",) if family == "dense" else ("u4", "u8", "f16")
+    return ("u4", "u8", "f16", "bf16") if family in ("dense", "indexed", TILED_INDEXED) else ()
 
 
-def _runtime_tuning(value, family=TILED_INDEXED):
+def _dense_page_reuse(family, hint):
+    """Only stock text K/V pages, without a second state or an embedding callback."""
+    return (family == "dense" and hint is not None and not hint.recurrent_count
+            and hint.language_ir == "openvino_model.xml" and not hint.ngram_input)
+
+
+def _reuse_limitation(family, hint):
+    """Describe the state the native allocator actually retains."""
+    if family == TILED_INDEXED:
+        if hint is not None and not hint.recurrent_count:
+            return ("Indexed prompt reuse needs recurrent checkpoints. "
+                    "Disable prompt reuse or K/V offload.")
+        return ""
+    if _dense_page_reuse(family, hint):
+        return ""
+    if hint is not None and hint.recurrent_count:
+        return ("K/V offload keeps only one recurrent state on this route. "
+                "Turn off prompt reuse or use stock mode.")
+    if family == "dense" and hint is not None and hint.language_ir != "openvino_model.xml":
+        return ("This K/V route cannot restore vision or embedding state. "
+                "Turn off prompt reuse or use stock mode.")
+    return COLD_ONLY
+
+
+def _runtime_tuning(value, family=TILED_INDEXED, hint=None):
     """Apply profile defaults, keeping every supported operator override."""
     plugin = value.get("plugin_config", {})
     scheduler = value.get("scheduler_config", {})
@@ -416,7 +439,7 @@ def _runtime_tuning(value, family=TILED_INDEXED):
             p[key] = val
         elif key == "KV_CACHE_PRECISION":
             if val not in _allowed_precisions(family):
-                raise ValueError("Choose U4 for dense K/V, or U4, U8, or FP16 for indexed K/V.")
+                raise ValueError("Choose U4, U8, FP16 or BF16 for K/V offload.")
             p[key] = val
         else:
             raise ValueError(f"{key}: {VALUE_LOCKS.get(key, 'Not an exposed OpenVINO setting.')}")
@@ -447,9 +470,14 @@ def _runtime_tuning(value, family=TILED_INDEXED):
     # Both the adaptive allocator and paired prefix manager require one owner.
     # Scope this to K/V offload. The stock configuration is never modified here.
     sc["max_num_seqs"] = 1
-    if family != TILED_INDEXED and sc["enable_prefix_caching"]:
-        raise ValueError(COLD_ONLY)
     if sc["enable_prefix_caching"]:
+        if hint is not None:
+            limitation = _reuse_limitation(family, hint)
+            if limitation:
+                raise ValueError(limitation)
+        elif family != TILED_INDEXED and not (family == "dense" and value.get("pipeline") == "llm"):
+            raise ValueError(COLD_ONLY)
+    if family == TILED_INDEXED and sc["enable_prefix_caching"]:
         if sc["dynamic_split_fuse"] is not True:
             raise ValueError("Experimental prompt reuse needs chunked prefill to preserve the same checkpoint grid.")
         if type(batch) is not int or batch < 1 or multip < 1 or (multip * PAGE_TOKENS) % batch:
@@ -468,18 +496,25 @@ def _recurrent_rows(context, scheduler, draft):
 
 def _cache_bytes(context, precision, banks, family=TILED_INDEXED, hint=None):
     pages = (context + PAGE_TOKENS - 1) // PAGE_TOKENS + RESERVE_PAGES
-    if family == "dense" and precision != "u4":
-        raise ValueError("This dense cache layout supports U4 only.")
+    if precision not in _allowed_precisions(family):
+        raise ValueError("Unsupported K/V cache layout or precision.")
     if family == "dense":
         if hint is None:
             raise ValueError("Missing compiled-layout discovery hint.")
-        # Dense PA uses per-token parameter columns, not sparse PA parameter rows.
-        width = ((hint.head_dim // 2 + 15) // 16) * 16
-        per_pair = hint.kv_heads * (12 * hint.head_dim + 16 * (width + 4))
+        # Mirror the plugin's verified BY_CHANNEL key and BY_TOKEN value
+        # layouts. Each quantized vector includes a 4-byte scale/zero pair.
+        dim = hint.head_dim
+        if precision in ("f16", "bf16"):
+            per_pair = hint.kv_heads * 2 * PAGE_TOKENS * dim * 2
+        else:
+            divisor = 2 if precision == "u4" else 1
+            key = (PAGE_TOKENS // divisor + 4) * dim
+            value = PAGE_TOKENS * (dim // divisor + 4)
+            per_pair = hint.kv_heads * (key + value)
     elif family == "indexed" or hint is not None:
         if hint is None:
             raise ValueError("Missing compiled-layout discovery hint.")
-        bits = {"u4":4,"u8":8,"f16":16}[precision]
+        bits = {"u4": 4, "u8": 8, "f16": 16, "bf16": 16}[precision]
         width = hint.head_dim * bits // 8
         k_rows = 16 + ((hint.head_dim * 4 + width - 1) // width if bits < 16 else 0)
         v_rows = 16 + ((64 + width - 1) // width if bits < 16 else 0)
@@ -580,7 +615,7 @@ def _validate_tuning(value, native_context_limit, banks=None, family=TILED_INDEX
     validate_sampling(generation)
     template_overrides({"chat_template_kwargs": value["template_context"]})
     from .runtime_settings import validate_runtime
-    p, scheduler = _runtime_tuning(value, family)
+    p, scheduler = _runtime_tuning(value, family, hint)
     validate_runtime({**value, "plugin_config": p, "scheduler_config": scheduler})
     gib = value.get("memory_gib")
     if type(gib) not in (int, float) or not math.isfinite(gib) or not 0 < gib < 10000:
@@ -603,16 +638,15 @@ def _validate_tuning(value, native_context_limit, banks=None, family=TILED_INDEX
         raise ValueError(f"Select 1 to {MAX_DRAFT_TOKENS} draft tokens per step.")
     draft = count if mtp.get("enabled") else 0
     if family != TILED_INDEXED and draft:
-        raise ValueError(COLD_ONLY)
+        raise ValueError("MTP is unavailable on this K/V layout. Turn off MTP or use stock mode.")
     if draft and hint is not None and not hint.has_mtp:
         raise ValueError("The selected export has no complete MTP draft. Select a model with its draft XML and BIN or turn off MTP.")
-    if scheduler["enable_prefix_caching"] and hint is not None and not hint.recurrent_count:
-        raise ValueError("Prompt reuse on this K/V route needs recurrent checkpoints. Disable reuse or K/V offload.")
     if scheduler["enable_prefix_caching"] and draft:
         raise ValueError("Experimental prompt reuse currently requires MTP off. Turn either setting off.")
     if draft and scheduler["max_num_batched_tokens"] < draft + 1:
         raise ValueError("Tokens per scheduler step must be at least the draft count plus one.")
-    _recurrent_rows(limit, scheduler, draft)
+    if family == TILED_INDEXED:
+        _recurrent_rows(limit, scheduler, draft)
     draft_device = mtp.get("device", "")
     if not isinstance(draft_device, str) or (draft_device and not re.fullmatch(r"CPU|GPU(?:\.\d+)*", draft_device)):
         raise ValueError("Choose Same as model, CPU, or an available Intel GPU for MTP.")
@@ -691,8 +725,9 @@ def profile_ui(model, config):
                 "kv_heads": observed.kv_heads, "head_dim": observed.head_dim,
                 "context_limit": observed.max_context, "verified": False,
                 "note": inactive_reason or str(exc)}}
-    dense = family != TILED_INDEXED
-    default_banks = 0 if dense else min(hint.bank_count, DEFAULT_PACKED_BANKS)
+    generic = family != TILED_INDEXED
+    reuse_limitation = _reuse_limitation(family, hint)
+    default_banks = 0 if generic else min(hint.bank_count, DEFAULT_PACKED_BANKS)
     bank_value = pref.get("banks", default_banks) if pref.get("layout_identity") in (None, [family, hint.ir_sha256]) else default_banks
     shown = _tuned(model, family, hint, target_device=device["id"])
     shown["pipeline"] = model["pipeline"].removesuffix("-text")
@@ -721,20 +756,21 @@ def profile_ui(model, config):
     return {"long_context": {"enabled": on, "verified": verified, "kv_family": family,
             "planning": planning, "targets": _gpu_choices(model, config),
             "d11": d11_status(), "expert_available": eligible, "expert_percent": rate,
-            "bank_kind": hint.family, "cold_only": family != TILED_INDEXED,
+            "bank_kind": hint.family, "cold_only": bool(reuse_limitation),
+            "recurrent_count": hint.recurrent_count, "tiled_indexed": family == TILED_INDEXED,
             "vision_input": dense_vision(path, hint),
             "device": device["id"], "shares_system_memory": device.get("device_type") == "integrated",
             "banks": bank_value, "bank_total": hint.bank_count, "context_limit": hint.max_context,
             "adaptive": live_kv.active(model) if on else pref.get("adaptive", True),
             "budget": device.get("budget_gib", 0), "context_presets": [
-                item for item in CONTEXT_PRESETS if not dense and hint.max_context >= item["context"]
+                item for item in CONTEXT_PRESETS if not generic and hint.max_context >= item["context"]
                 and (item["adaptive"] or hint.bank_count >= item["banks"])
                 and (not item["reuse"] or hint.recurrent_count)],
             "max_expanded_prompt": hint.max_context,
-            "runtime_locks": {**VALUE_LOCKS, **(DENSE_LAYOUT_LOCKS if dense else {})},
+            "runtime_locks": {**VALUE_LOCKS, **({"enable_prefix_caching": reuse_limitation} if reuse_limitation else {})},
             "runtime_defaults": defaults, "mtp_draft_max": MAX_DRAFT_TOKENS,
             "kv_cache_precisions": _allowed_precisions(family),
-            "mtp_draft_tested_max": 0 if dense else MTP_TESTED_DRAFT_MAX,
+            "mtp_draft_tested_max": 0 if generic else MTP_TESTED_DRAFT_MAX,
             "stock": pref["stock"] if on else _settings(model),
             "experimental": shown}}
 
@@ -782,7 +818,7 @@ def save_dev_settings(model, body, config, *, preview=False):
         _validate_tuning(restored, hint.max_context, banks, family, hint)
         adaptive = body.get(ADAPTIVE, model.get(ADAPTIVE, pref.get("adaptive", True)))
         live_kv.validate({**restored, SWITCH: True, ADAPTIVE: adaptive}, device)
-        plugin, scheduler = _runtime_tuning(restored, family)
+        plugin, scheduler = _runtime_tuning(restored, family, hint)
         # Store explicit edits, including intentionally blank/default choices.
         # The handshake and runtime still resolve and validate allocator defaults.
         chosen = restored.get("scheduler_config", {})
@@ -834,7 +870,7 @@ def handshake(model):
     mtp = model.get("mtp", {})
     draft = mtp.get("num_assistant_tokens", 1) if mtp.get("enabled") else 0
     pages = (configured + PAGE_TOKENS - 1) // PAGE_TOKENS + RESERVE_PAGES
-    plugin, scheduler = _runtime_tuning(model, family)
+    plugin, scheduler = _runtime_tuning(model, family, hint)
     precision = plugin["KV_CACHE_PRECISION"]
     auto = live_kv.active(model)
     if auto:
@@ -992,9 +1028,9 @@ def pipeline_setup(profile, genai, ov, model):
     if core.get_versions(target)["GPU"].build_number != release["custom_versions"]["gpu"]:
         raise RuntimeError("The loaded Intel GPU plugin differs from the bundled build.")
     if live_kv.active(model):
-        if not expected.get("kv_budget_bytes") or _device_type(core, target, "") != "discrete":
+        if not expected.get("kv_budget_bytes") or _device_type(core, target, "") == "integrated":
             raise ValueError("Adaptive K/V requires a dedicated GPU and its planning budget. Use manual placement on shared memory.")
-    if not _remote_kv_candidate(core,target):
+    if _remote_kv_candidate(core, target) is False:
         raise ValueError("The selected GPU does not advertise OpenVINO remote USM K/V support.")
     if _loaded_path("openvino_intel_gpu_plugin.dll") != native / "openvino_intel_gpu_plugin.dll":
         raise RuntimeError("The verified Intel GPU plugin did not load.")
@@ -1024,6 +1060,9 @@ def pipeline_setup(profile, genai, ov, model):
         language["LR_PRIVATE_QSA_TRANSPORT_V1"] = True
     gpu = _isolated_gpu_options(plugin, expected["pair_sha256"])
     cpu = {k: v for k, v in plugin.items() if k in CPU_TUNING}
+    if gpu.get("CACHE_DIR"):
+        # The selected storage precision is independent of inference precision.
+        gpu["CACHE_DIR"] = str(Path(gpu["CACHE_DIR"]) / ("kv-" + expected["kv_precision"]))
     if experts.enabled(model):
         if not expected.get("expert_plan_sha256") or expected["expert_plan_sha256"] != model.get("_d11_expert_plan"):
             raise ValueError("The combined Expert and K/V plan changed before compilation.")

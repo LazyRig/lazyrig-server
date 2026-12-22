@@ -9,6 +9,7 @@ import threading
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from chat_controls import chat_action
 from playwright.sync_api import sync_playwright, expect
 from PIL import Image
 from support import DEFAULT, Service, FixtureWorker
@@ -111,10 +112,10 @@ def main():
                 assert not [c for c in calls if c['action']=='text'][-1]['tools_enabled']
                 page.locator('#chat-prompt').fill('What did I say?');page.locator('#chat-send').click();expect(page.locator('#chat-stop')).to_be_visible();expect(page.locator('#chat-stop')).not_to_be_visible(timeout=15000)
                 assert len([c for c in calls if c['action']=='text'][-1]['prepared']['messages'])==3, [c['prepared']['messages'] for c in calls if c['action']=='text']
-                page.locator('#done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else '#chat-settings-toggle').click();page.locator('#chat-options [name="temperature"]').fill('0.7');page.locator('#chat-options [name="system_prompt"]').fill('Be concise');page.locator('#chat-options [name="system_prompt"]').press('Tab')
+                chat_action(page, 'done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else 'chat-settings-toggle');page.locator('#chat-options [name="temperature"]').fill('0.7');page.locator('#chat-options [name="system_prompt"]').fill('Be concise');page.locator('#chat-options [name="system_prompt"]').press('Tab')
                 page.reload();expect(page.locator('#connection')).to_have_text('Server online');page.locator('nav [data-view="chat"]').click()
                 expect(page.locator('.message')).to_have_count(4)
-                page.locator('#done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else '#chat-settings-toggle').click();expect(page.locator('#chat-options [name="system_prompt"]')).to_have_value('Be concise');page.locator('#done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else '#chat-settings-toggle').click()
+                chat_action(page, 'done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else 'chat-settings-toggle');expect(page.locator('#chat-options [name="system_prompt"]')).to_have_value('Be concise');chat_action(page, 'done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else 'chat-settings-toggle')
                 screenshot(page,'chat')
                 evidence['checks'].append('Multi-turn messages, metrics, persisted history and conversation settings across reload')
                 resident=service.scheduler.resident['qwen-chat'][1];before_switch=list(lifecycle)
@@ -151,10 +152,12 @@ def main():
                         assert image['y']-(body['y']+body['height'])>=16, (width, height, body, image)
                         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
                         scroll=page.locator('#chat-messages')
-                        assert scroll.evaluate("e => getComputedStyle(e).scrollbarGutter") == "stable"
+                        edge=page.locator('#chat-edge')
+                        assert edge.evaluate("e => getComputedStyle(e).scrollbarGutter") == "stable"
+                        assert scroll.evaluate("e => getComputedStyle(e).scrollbarWidth") == "none"
                         assert scroll.evaluate("e => parseFloat(getComputedStyle(e).paddingRight)") > 0
-                        assert scroll.evaluate("e => getComputedStyle(e,'::-webkit-scrollbar-track').backgroundColor")=='rgba(0, 0, 0, 0)'
-                        assert scroll.evaluate("e => getComputedStyle(e,'::-webkit-scrollbar-button').display")=='none'
+                        assert edge.evaluate("e => getComputedStyle(e,'::-webkit-scrollbar-track').backgroundColor")=='rgba(0, 0, 0, 0)'
+                        assert edge.evaluate("e => getComputedStyle(e,'::-webkit-scrollbar-button').display")=='none'
                         if image_format=='PNG':
                             scroll.evaluate('e => e.scrollTop = 0')
                             screenshot(page,'vision-upload-'+str(width))
@@ -176,7 +179,7 @@ def main():
                 # or deletion of visible history is needed.
                 page.reload();expect(page.locator('#connection')).to_have_text('Server online');page.locator('nav [data-view="chat"]').click()
                 expect(page.locator('.message')).to_have_count(4)
-                page.locator('#done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else '#chat-settings-toggle').click();page.locator('#chat-options [name="image_model"]').select_option('qwen-image');page.locator('#done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else '#chat-settings-toggle').click()
+                chat_action(page, 'done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else 'chat-settings-toggle');page.locator('#chat-options [name="image_model"]').select_option('qwen-image');chat_action(page, 'done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else 'chat-settings-toggle')
                 page.locator('#chat-files').set_input_files({'name':'replacement.jpg','mimeType':'image/jpeg','buffer':upload.getvalue()})
                 expect(page.locator('#chat-attachments img')).to_have_count(1)
                 page.locator('#chat-prompt').fill('Describe the replacement.');page.locator('#chat-send').click()
@@ -214,9 +217,9 @@ def main():
                 expect(page.locator('.message.assistant .message-images img')).to_have_count(2)
                 evidence['checks'].append('Image job reconnect after reload without duplicate generation; generated image reused for editing')
                 page.locator('#chat-new').click();page.locator('#chat-task').select_option('chat')
-                page.locator('#chat-model').select_option('qwen-chat');page.locator('#done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else '#chat-settings-toggle').click()
+                page.locator('#chat-model').select_option('qwen-chat');chat_action(page, 'done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else 'chat-settings-toggle')
                 page.locator('#chat-options [name="image_model"]').select_option('qwen-image')
-                page.locator('#done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else '#chat-settings-toggle').click()
+                chat_action(page, 'done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else 'chat-settings-toggle')
                 before=len(calls)
                 page.locator('#chat-prompt').fill('Generate an image of an orange bicycle.');page.locator('#chat-send').click()
                 expect(page.locator('#chat-stop')).to_be_visible();expect(page.locator('#chat-stop')).not_to_be_visible(timeout=20000)
@@ -231,7 +234,7 @@ def main():
                 page.locator('[data-edit="vision-chat"]').last.click();expect(page.locator('#sampling-preset')).to_have_count(0)
                 page.locator('#close-editor').click()
                 page.locator('nav [data-view="chat"]').click();page.locator('#chat-new').click();page.locator('#chat-task').select_option('image');page.locator('#chat-model').select_option('diffusion-model')
-                page.locator('#done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else '#chat-settings-toggle').click();page.locator('#chat-options [name="size"]').select_option('custom');page.locator('#chat-options [name="width"]').fill('512');page.locator('#chat-options [name="height"]').fill('768');page.locator('#done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else '#chat-settings-toggle').click()
+                chat_action(page, 'done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else 'chat-settings-toggle');page.locator('#chat-options [name="size"]').select_option('custom');page.locator('#chat-options [name="width"]').fill('512');page.locator('#chat-options [name="height"]').fill('768');chat_action(page, 'done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else 'chat-settings-toggle')
                 page.locator('#chat-prompt').fill('A classic diffusion landscape.');page.locator('#chat-send').click();expect(page.locator('#chat-stop')).to_be_visible();expect(page.locator('#chat-stop')).not_to_be_visible(timeout=15000)
                 last=[c for c in calls if c['action']=='image'][-1];assert (last['width'],last['height'],last['steps'])==(512,768,2)
                 evidence['checks'].append('Non-Qwen LLM/image settings omit Qwen presets; classic image requests keep their own defaults and custom dimensions')
@@ -239,7 +242,7 @@ def main():
                 assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
                 send=page.locator('#chat-send').bounding_box()
                 assert send['y']+send['height']<=844
-                page.locator('#done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else '#chat-settings-toggle').click()
+                chat_action(page, 'done-chat-settings' if page.locator('#chat-settings-dialog').is_visible() else 'chat-settings-toggle')
                 page.locator('#chat-options [name="steps"]').locator('..').get_by_role('button',name='About Steps').click()
                 help_box=page.locator('#setting-help').bounding_box()
                 assert help_box['x']>=0 and help_box['x']+help_box['width']<=390

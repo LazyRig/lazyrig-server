@@ -14,6 +14,7 @@ from http.server import ThreadingHTTPServer
 from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from chat_controls import chat_action
 from playwright.sync_api import expect, sync_playwright
 from browser_device_placement import fixture_config
 from browser_mcp import BrowserService
@@ -153,7 +154,7 @@ def scenario(browser, width, height, output):
                 service.mcp._live[server_id]['config']['timeout'] = saved
             page.locator('#mcp-done').click()
             page.locator('nav [data-view="chat"]').click()
-            page.locator('#chat-mcp-open').click()
+            chat_action(page, 'chat-mcp-open')
             page.locator('[data-mcp-select]').check()
             page.locator('#mcp-chat-apply').click()
             expect(page.locator('#mcp-chat-dialog')).not_to_be_visible()

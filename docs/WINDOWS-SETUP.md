@@ -12,7 +12,7 @@ Choose a short writable installation path, such as `C:\AI\lazyrig-server`, if
 you plan to convert models. With Windows long paths disabled, installing the
 converter in a deeply nested folder can fail while pip writes PyTorch headers.
 
-1. Use the supplied `LazyRig_Server_v0.43.1.zip`.
+1. Use the supplied `LazyRig_Server_v0.44.zip`.
 2. Right-click the ZIP and choose **Extract All**. Use a writable location such
    as `C:\LazyRig`; open the extracted `lazyrig-server` folder. Keep the package
    together rather than moving a launcher out of it.

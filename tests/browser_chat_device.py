@@ -2,6 +2,7 @@
 import copy
 import json
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -79,9 +80,13 @@ def main():
                 page.locator('#chat-history-toggle').click()
                 for width in (1100, 820, 390):
                     page.set_viewport_size({'width': width, 'height': 844})
-                    expect(dot).to_be_visible()
-                    expect(model).to_have_accessible_description('loaded · GPU.1 · Intel(R) Arc(TM) A770 Graphics')
-                    box, indicator = model.bounding_box(), dot.bounding_box()
+                    control = model if model.is_visible() else page.locator('#chat-setup')
+                    status_dot = dot if model.is_visible() else control.locator('.model-state-dot')
+                    expect(status_dot).to_be_visible()
+                    expect(control).to_have_accessible_description(re.compile(r'loaded · GPU\.1 · Intel\(R\) Arc\(TM\) A770 Graphics'))
+                    # In compact mode the dot sits beside the model, with the title underneath.
+                    line = model if model.is_visible() else control.locator('.setup-model')
+                    box, indicator = line.bounding_box(), status_dot.bounding_box()
                     assert box['x'] >= 0 and box['x'] + box['width'] <= width, box
                     assert abs(indicator['y'] + indicator['height']/2 - box['y'] - box['height']/2) < 1, (width, indicator, box)
                     assert page.locator('.chat-toolbar').evaluate('e => e.scrollWidth <= e.clientWidth'), width

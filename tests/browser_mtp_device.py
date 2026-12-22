@@ -8,6 +8,7 @@ from http.server import ThreadingHTTPServer
 from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
+from model_controls import model_section
 from browser_device_placement import fixture_config
 from lazyrig.server import handler
 from support import Service
@@ -35,7 +36,7 @@ def scenario(browser, width, output):
                 page.locator('.model-name[data-edit="qwen-chat"]').click()
                 form = page.locator('#model-form')
                 expect(form).to_be_visible()
-                page.locator('[data-settings-tab="generation"]').click()
+                model_section(page, 'generation')
                 choice = form.locator('[name="mtp_device"]')
                 options = choice.locator('option').evaluate_all('(items)=>items.map(item=>item.value)')
                 assert set(options) == {'', 'GPU.0', 'GPU.1', 'GPU.2', 'CPU'}

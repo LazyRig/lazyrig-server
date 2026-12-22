@@ -1,6 +1,6 @@
 # LazyRig API
 
-v0.43.1 includes an **MCP client for external tools in Chat**. Configure external tool
+v0.44 includes an **MCP client for external tools in Chat**. Configure external tool
 servers and select them for a conversation using [MCP connections](MCP.md).
 MCP administration and tool execution require the owner credential when
 authentication is enabled; the inference-only key cannot use `/api/mcp/*`.
@@ -214,7 +214,7 @@ This is one message within the complete `messages` array. The server preserves i
 
 ### MTP request settings
 
-When model settings enable a bundled MTP head, `num_assistant_tokens` optionally overrides its saved draft-token count (integer 1–64). The default is 2 unless changed in model settings. Temperature must be 0; omitting it uses the model's saved greedy default. LazyRig enables prefix reuse by default on paged-attention workers. GenAI builds with synchronized MTP caches apply the model’s saved preference during greedy MTP decoding. Older builds pause reuse while MTP is active. Requests cannot activate MTP on a worker loaded without it. `max_tokens` still controls the generated output budget; the draft count is not extra output allowance. See [MODEL-SETTINGS.md](MODEL-SETTINGS.md) for setup and export requirements.
+When model settings enable a bundled MTP head, `num_assistant_tokens` optionally overrides its saved draft-token count (integer 1–64). The default is 2 unless changed in model settings. Explicit sampling settings go to the installed runtime. If no temperature is set, MTP defaults to greedy decoding. Older runtimes can require temperature 0. LazyRig enables prefix reuse by default on paged-attention workers. GenAI builds with synchronized MTP caches apply the model’s saved preference during greedy MTP decoding. Older builds pause reuse while MTP is active. Requests cannot activate MTP on a worker loaded without it. `max_tokens` still controls the generated output budget; the draft count is not extra output allowance. See [MODEL-SETTINGS.md](MODEL-SETTINGS.md) for setup and export requirements.
 
 The bundled head's device is configured through `POST /api/settings`, for example `"mtp": {"enabled": true, "num_assistant_tokens": 2, "device": "CPU"}`. Use a configured physical CPU/GPU ID; omit `device` or use an empty string to follow the main model's resolved target. This is a load-time setting: changing it reloads the worker. A request-level draft-token override does not change device placement or require reloading. Active worker state includes `mtp_device` alongside the main `device`.
 
@@ -707,6 +707,17 @@ In the console, **View result / View progress** opens a saved job. The chat work
 
 ## Native job protocol
 
+The bundled dashboard previews live text from the server in memory. Only
+committed events have replay IDs. The latest cumulative text replaces earlier
+provisional text until the next checkpoint. The target interval is one second,
+with earlier flushes at 128 fragments, 256 KiB of encoded delta, or a stage
+boundary. The server flushes before tool actions, Stop and final state.
+A process crash may lose text shown since the last successful commit.
+The interval is a target for healthy storage, not a guarantee under I/O stalls.
+A failed write freezes the pending checkpoint and stops further previews.
+Reloading the browser reconnects to the original job while the server is running.
+Public event subscriptions receive only committed data.
+
 Stream persistence stores compact text updates internally. The stored-event
 reader accepts untouched legacy snapshots and partially upgraded metadata.
 Startup does not rewrite historical event bodies or build new secondary event
@@ -943,6 +954,20 @@ validates the selection and supplies the restart command. Once installation is
 accepted, new POST work receives HTTP 503 until shutdown; the server is offline
 during installation. Poll the status route after restart to read `last_update`.
 See [Runtime updates](RUNTIME-UPDATES.md).
+
+## Dashboard application updates
+
+These owner actions update the application in a standard Server installation.
+They are independent of OpenVINO runtime updates. The dashboard reads
+`GET /api/app/update` for local status. Only `POST /api/app/check` with
+`{}` asks the server to check the official stable release. The response
+contains a short-lived `check_id`. Pass just this field to
+`POST /api/app/stage` for download and verification. Check the status again
+for `staged` and `target_build` before using `POST /api/app/update` with
+that same ID. The server rejects supplied URLs and paths, expired IDs,
+active work, loaded workers and concurrent maintenance. After restart the
+initiating tab checks the installation receipt and exact build against
+`GET /api/health`. See [Upgrading](UPGRADING.md).
 
 ### Klein multi-reference preview
 

@@ -25,6 +25,17 @@ window.MCP = (() => {
     catch { return false; }
   }
   function allowForChat(threadId, serverId) { localStorage.setItem(grantKey(threadId, serverId), '1'); }
+  function clearChatGrants(threadIds) {
+    // Include any grants left behind by servers no longer in the picker.
+    const prefix = 'lazyrig.mcp-auto.';
+    // Storage can reorder its keys on each removal. Snapshot the names first.
+    for(const key of Object.keys(localStorage)) {
+      if(key.startsWith(prefix) && threadIds.has(key.slice(prefix.length, key.lastIndexOf('.')))) {
+        localStorage.removeItem(key);
+      }
+    }
+  }
+
   function revokeForChat(threadId, serverId) { localStorage.removeItem(grantKey(threadId, serverId)); }
   function statusText(server, chatGrant = false) {
     if (isConnected(server)) return (server.tool_count || 0) + ' tools · ' + (server.approval === 'auto' ? 'Automatic' : chatGrant ? 'Automatic in this chat' : 'Ask each time');
@@ -458,5 +469,5 @@ window.MCP = (() => {
   el('mcp-chat-manage').onclick=async()=>{UI.close(picker);await openManager();};
   manager.addEventListener('close',()=>{form.reset();resetImport();clearTimeout(timer);poll();});
   picker.addEventListener('close',()=>{clearTimeout(timer);poll();});
-  return {openManager,openChat,updateChat,catalog,refreshSummary,chatAllows,allowForChat,revokeForChat};
+  return {openManager,openChat,updateChat,catalog,refreshSummary,chatAllows,allowForChat,revokeForChat,clearChatGrants};
 })();

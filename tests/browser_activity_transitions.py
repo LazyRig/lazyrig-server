@@ -51,6 +51,36 @@ def centered(page):
         page.locator('#close-editor').click()
         expect(form).to_be_hidden()
 
+def layout(page):
+    for width in (1920, 1100, 761, 720, 621, 390, 320):
+        page.set_viewport_size({'width':width,'height':824})
+        page.locator('#model-activity').scroll_into_view_if_needed()
+        sizes=page.locator('#model-activity').evaluate("""panel=>{
+          const box=s=>panel.querySelector(s).getBoundingClientRect();
+          const map=box('.lram-figure'), left=box('.lram-context'), ring=box('#lram-tiles');
+          const legend=box('#lram-legend'), badge=box('#lram-state');
+          return {fit:panel.scrollWidth<=panel.clientWidth+1 && document.documentElement.scrollHeight<=innerHeight+1,
+            sides:left.right<=ring.left+1 && ring.right<=legend.left+1 && legend.top<ring.bottom,
+            middle:Math.abs((map.left+map.right-ring.left-ring.right)/2)<1,
+            stacked:legend.top>=ring.bottom-1, status:badge.bottom<=ring.top+1};
+        }""")
+        assert sizes['fit'], (width,sizes)
+        if width>760:
+            assert sizes['sides'] and sizes['middle'], (width,sizes)
+            expect(page.locator('#lram-kicker')).to_be_visible()
+        else:
+            assert sizes['status'], (width,sizes)
+            if width<=620:
+                assert sizes['stacked'] and sizes['middle'], (width,sizes)
+        expect(page.locator('#lram-counts')).to_be_visible()
+        expect(page.locator('#lram-device')).to_be_visible()
+        expect(page.locator('.lram-footer')).to_have_count(0)
+        expect(page.locator('#lram-state')).to_be_visible()
+        expect(page.locator('#lram-legend')).to_be_visible()
+    page.set_viewport_size({'width':1440,'height':1080})
+    page.locator('#model-activity').scroll_into_view_if_needed()
+
+
 def activity(page,s):
     page.set_viewport_size({'width':1440,'height':1080})
     panel=page.locator('#model-activity')
@@ -79,18 +109,26 @@ def activity(page,s):
         new MutationObserver(()=>window.footerEvents.push(n.textContent)).observe(n,{childList:true,subtree:true,characterData:true});
         }""")
     show(mid)
-    expect(counts).to_have_text('68 blocks · 40 expert banks · 3 component stages')
+    expect(counts).to_have_text('68 blocks · 40 expert banks')
+    expect(page.locator('#lram-map-desc')).to_have_text('68 blocks · 40 expert banks · 3 component stages')
     silent('Unloaded')
     expect(core).to_have_text('Off')
+    expect(page.locator('#lram-kicker')).to_have_text('Model layout')
+    expect(page.locator('#lram-state')).to_have_text('Unloaded')
+    expect(page.locator('#lram-legend [data-kind=bank]')).to_have_text('Expert banks')
+    expect(page.locator('#lram-legend [data-kind=vision]')).to_have_text('Vision')
+    layout(page)
     panel.screenshot(path=logs/f'preset-off.png',animations='disabled')
     watch()
     state('loading');silent('Loading')
+    expect(page.locator('#lram-state')).to_have_text('Loading')
     state('unloading');silent('Unloading')
     state('unloaded');silent('Unloaded')
     with s.lock:
         cfg=next(m for m in s.config['models'] if m['id']==mid)
         cfg['enabled']=False
     silent('Disabled')
+    expect(page.locator('#lram-state')).to_have_text('Disabled')
     with s.lock:cfg['enabled']=True
     silent('Unloaded')
     v=live.ActivityView(ctx,s.model(mid))
@@ -98,6 +136,7 @@ def activity(page,s):
     with loaded(s,mid,v,'ready') as worker:
         silent('No recent activity')
         expect(core).to_have_text('Loaded')
+        expect(page.locator('#lram-state')).to_have_text('Loaded')
         worker.activity_status='unavailable'
         page.wait_for_timeout(650)
         silent('No recent activity')
@@ -106,18 +145,20 @@ def activity(page,s):
         silent('Before first token')
         assert not any(page.evaluate("window.footerEvents")),page.evaluate("window.footerEvents")
         v.words[2]=9;v.words[8]=1;v.words[134]=1
-        expect(note).to_have_text('Named runtime work in this request.')
+        expect(note).to_have_text('Each lit cell shows a component active in this request.')
         expect(core).to_have_text('9')
+        expect(page.locator('#lram-state')).to_have_text('Generating')
         expect(panel.locator('[data-held]')).to_have_count(2)
         state('unloading')
         silent('Unloading')
         assert not note.get_attribute('title')
         state('loaded')
-        expect(note).to_have_text('Named runtime work in this request.')
+        expect(note).to_have_text('Each lit cell shows a component active in this request.')
         state('unloading')
         silent('Unloading')
     silent('Unloaded')
-    expect(counts).to_have_text('68 blocks · 40 expert banks · 3 component stages')
+    expect(counts).to_have_text('68 blocks · 40 expert banks')
+    expect(page.locator('#lram-map-desc')).to_have_text('68 blocks · 40 expert banks · 3 component stages')
     # Request-only on a live worker, then replace it by a worker with named slots.
     r=live.ActivityView(ctx,s.model(mid),observe=False)
     with loaded(s,mid,r,'request') as worker:
@@ -130,7 +171,7 @@ def activity(page,s):
         v=live.ActivityView(ctx,s.model(mid));worker.activity_view=v
         silent('No recent activity')
         v.words[0]=1;v.words[1]=2;v.words[8]=1;v.words[2]=16
-        expect(note).to_contain_text('Named runtime work')
+        expect(note).to_have_text('Each lit cell shows a component active in this request.')
         expect(core).to_have_text('16')
         # Hold the next real HTTP snapshot, switch models and then
         # let the old response return. It must never paint over the new model.
@@ -155,7 +196,8 @@ def activity(page,s):
             assert not note.get_attribute('title')
     show(mid)
     silent('Unloaded')
-    expect(counts).to_have_text('68 blocks · 40 expert banks · 3 component stages')
+    expect(counts).to_have_text('68 blocks · 40 expert banks')
+    expect(page.locator('#lram-map-desc')).to_have_text('68 blocks · 40 expert banks · 3 component stages')
     assert not any('not reported by this runtime' in x for x in page.evaluate('window.footerEvents'))
     page.locator('#lram-close').click()
     print('Activity: unloaded Qwen4, starting, unloading, disabled, missing native status, idle, named, request-only, stale model-switch response, counts retained.',flush=True)

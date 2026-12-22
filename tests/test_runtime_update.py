@@ -151,6 +151,30 @@ class SelectionTests(unittest.TestCase):
                     self.assertIn(update.QWEN_MULTI_MINIMUM, profile['message'])
                     self.assertIn('Allow nightly builds', profile['message'])
 
+    def test_image_api_unknown_is_distinct_from_an_older_or_missing_runtime(self):
+        from lazyrig.service import Service
+        versions = {k: '2027.0.0' for k in update.PACKAGES}
+        versions['openvino-genai'] = '2027.0.0.0+local.1'
+        self.assertTrue(update.qwen_profile_status(versions)['ready'])
+        model = {'runtime_profile':'qwen-image-21'}
+        svc = Service.__new__(Service)
+        for label, status, blocked in (
+                ('local', update.qwen_profile_status(dict.fromkeys(update.PACKAGES, 'unversioned-dev')), False),
+                ('old', update.qwen_profile_status(dict.fromkeys(update.PACKAGES, '2026.4.0')), True),
+                ('absent', update.qwen_profile_status({}), True)):
+            svc.runtime_updater = SimpleNamespace(qwen_status=lambda: status)
+            for count in (0, 1, 2):
+                with self.subTest(label=label, count=count):
+                    if blocked:
+                        with self.assertRaises(update.QwenRuntimeRequired):
+                            svc._check_image_runtime(model, count)
+                    else:
+                        self.assertEqual(status['state'],'unverified')
+                        self.assertFalse(status['ready'])
+                        svc._check_image_runtime(model, count)
+        with patch.object(update, '_packaging_api', side_effect=RuntimeError('absent')):
+            self.assertEqual(update.qwen_profile_status(versions)['state'], 'unverified')
+
     def test_nightly_needs_three_matching_non_yanked_windows_wheels_within_range(self):
         compatible = '2026.5.1.0.dev20261116'
         def index(name):
@@ -506,7 +530,9 @@ class UpdateHTTPTests(unittest.TestCase):
 
     def test_runtime_routes_require_api_key_and_admin_origin(self):
         self.service.config['api_key'] = 'test-key'
-        for path, body in [('/api/runtime/update', None), ('/api/runtime/check', {}), ('/api/runtime/qwen/prepare', {}),
+        for path, body in [('/api/app/update', None), ('/api/app/check', {}), ('/api/app/stage', {}),
+                           ('/api/app/update', {'check_id': 'x'}),
+                           ('/api/runtime/update', None), ('/api/runtime/check', {}), ('/api/runtime/qwen/prepare', {}),
                            ('/api/runtime/update', {'check_id': 'x'})]:
             with self.assertRaises(urllib.error.HTTPError) as error:
                 self.request(path, body)

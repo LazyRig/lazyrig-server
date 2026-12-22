@@ -6,7 +6,7 @@ your own application. Client setup uses the same API whether LazyRig is hosted
 on Windows or Linux.
 
 To connect **Blender or another MCP tool server to LazyRig Chat**, follow the
-[MCP guide](MCP.md). v0.43.1 supports local stdio commands, Streamable HTTP and
+[MCP guide](MCP.md). LazyRig supports local stdio commands, Streamable HTTP and
 legacy SSE, with per-conversation selection and approval before tool execution.
 Those connections are managed in **MCP connections**; the API settings below are
 for applications that use LazyRig as their inference provider.
@@ -137,7 +137,7 @@ For image analysis, choose **Models → Settings → VLM · text + images**, sav
 
 Send images as user-message or tool-result `image_url` content parts, using a base64 data URL or a public HTTP(S) image URL. A local path or private URL cannot be fetched as an image; use upload/base64. The included **Chat → Image attachment** exercises the same API path. Vision input is independent of the server's image-generation tool switch. Requests with images work in both streaming and ordinary responses, and input images survive an image-generation model swap. Full payload examples and size limits are in [API.md](API.md).
 
-If you enable MTP in model settings, set frontend temperature to **0** or omit it to use the model default. Nonzero temperature is rejected with an explicit MTP message. The server disables prefix caching for MTP and exposes the applied draft count in `x_mtp`.
+If you enable MTP, the server reports the applied draft count in `x_mtp`. Use temperature 0 for greedy decoding. Sampled MTP and prompt reuse depend on your runtime and model. See [model settings](MODEL-SETTINGS.md).
 
 ## Hermes vision tool results
 
@@ -239,7 +239,7 @@ Obtain the job ID from `X-Job-Id` (or the SSE error's `x_job_id`) and read saved
 
 Native chat results report `x_sampling`; the saved job exposes the same information as `sampling`. It includes effective temperature, top-p/top-k/min-p, penalties and whether sampling was enabled. Compare the saved job's `text` with what Hermes received to distinguish an inference-side repetition from a delivery/assembly problem. A client's repetition warning does not identify the cause by itself.
 
-Choose a Qwen3.8 preset under Models → Settings if appropriate for your model and thinking mode. Hermes's explicit request settings take precedence. MTP stays under user control and currently requires temperature 0 in OpenVINO; disable it explicitly to test Qwen's recommended sampled presets. Preserve the failing job and compare one configuration at a time when diagnosing a reproducible loop.
+Choose a Qwen3.8 preset under Models → Settings if appropriate for your model and thinking mode. Hermes's explicit request settings take precedence. MTP stays under user control. Older OpenVINO builds can require temperature 0 with MTP. Preserve the failing job and compare one configuration at a time when diagnosing a reproducible loop.
 
 ## Provider-discovery 404 messages
 

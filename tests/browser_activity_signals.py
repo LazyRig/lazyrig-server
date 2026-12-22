@@ -99,7 +99,9 @@ def signal_check(page,service,root):
     view=live.ActivityView(ctx,service.model(mid))
     with loaded(service,mid,view,'ready') as worker:
         show(mid)
-        expect(page.locator('#lram-counts')).to_have_text('92 blocks · 2 component stages')
+        expect(page.locator('#lram-counts')).to_have_text('92 blocks')
+        expect(page.locator('#lram-map-desc')).to_have_text('92 blocks · 2 component stages')
+        expect(page.locator('#lram-legend [data-kind=bank]')).to_have_count(0)
         expect(panel).to_have_attribute('data-resident','true')
         view.words[0]=1;view.words[1]=2
         expect(panel).to_have_attribute('data-active','true')
@@ -107,7 +109,7 @@ def signal_check(page,service,root):
         expect(page.locator('#lram-number')).to_have_text('9')
         expect(page.locator('[data-envelope]')).to_have_count(0)
         view.words[11]=1;view.words[67]=1;view.words[137]=1;view.words[268]=1
-        expect(page.locator('#lram-note')).to_contain_text('Named runtime work')
+        expect(page.locator('#lram-note')).to_have_text('Each lit cell shows a component active in this request.')
         row=service.model_map(mid,activity=True)
         assert row['marks']==[['text:7',1],['text:63',1],['vision:8',1]],row
         assert (row['named_slots'],row['ir_matched_slots'],row['published_slots'])==(4,3,3),row
@@ -214,6 +216,10 @@ def signal_check(page,service,root):
         view.begin('image')
         view.update({'kind':'progress','step':2,'steps':13,'simulated':False})
         expect(page.locator('#lram-number')).to_have_text('2/13')
+        expect(page.locator('#lram-kicker')).to_have_text('Image pipeline')
+        expect(page.locator('#lram-state')).to_have_text('Generating')
+        expect(page.locator('#lram-legend [data-kind=bank]')).to_have_count(0)
+        expect(page.locator('#lram-legend [data-kind=token_embedding]')).to_have_count(0)
         expect(page.locator('#lram-note')).to_contain_text('Denoising progress')
         assert service.model_map(image,activity=True)['marks']==[['denoiser',2]]
         expect(page.locator('[data-envelope]')).to_have_count(0)

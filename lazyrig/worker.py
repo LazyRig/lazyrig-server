@@ -296,7 +296,9 @@ def _text_streamer_type(genai):
                 self.timer.observe(self.count)
             self.decoder.write(tokens)
             now = time.monotonic()
-            if now - self.last_emit >= 0.02:
+            # Flush decoded text immediately. Still bound progress-only IPC
+            # for incomplete Unicode sequences and withheld token fragments.
+            if len(self.pieces) > self.sent_pieces or now - self.last_emit >= 0.02:
                 # TextStreamer can emit zero or several pieces per token callback.
                 # Keep the complete decode for the one authoritative final result.
                 delta = "".join(self.pieces[self.sent_pieces:])

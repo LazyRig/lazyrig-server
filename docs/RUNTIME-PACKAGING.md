@@ -1,11 +1,11 @@
 # Experimental runtime pack contract for maintainers
 
-This release uses the December 17 Windows components. A new module
+This release uses the December 21 Windows components. A new module
 requires new source records, checksums and independent testing.
 
-The app includes one hash-pinned seed for the Dec 17 runtime. See [native distribution notes](DISTRIBUTION.md). Ordinary users select only the official runtime. This optional maintenance workflow can supply a separately approved overlay when installing its matching release online. A missing overlay never holds back a stock installation. No publisher account, production key or network feed is preconfigured. The package utility neither compiles nor signs a runtime. Sign only an independently qualified release in your own CI environment.
+The app includes one hash-pinned seed for the Dec 21 runtime. See [native distribution notes](DISTRIBUTION.md). Ordinary users select only the official runtime. This optional maintenance workflow can supply a separately approved overlay when installing its matching release online. A missing overlay never holds back a stock installation. No publisher account, production key or network feed is preconfigured. The package utility neither compiles nor signs a runtime. Sign only an independently qualified release in your own CI environment.
 
-For this release, obtain `LazyRig_Native_Source_v0.43.1.zip` from the same
+For this release, obtain `LazyRig_Native_Source_v0.44.zip` from the same
 trusted release channel. Verify its hash against [Distribution and source
 notes](DISTRIBUTION.md) and follow the kit README to reconstruct the pinned
 source. A seed is valid only for its recorded binary files.

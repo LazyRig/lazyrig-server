@@ -20,6 +20,7 @@ from .device_memory import DeviceMemory, Worker as MemoryWorker
 from .storage import Store, new_id, STREAM_JOB_EVENTS, EVENT_PAGE
 from .worker import Cancelled, NativeWorkerError
 from .runtime_update import QwenRuntimeRequired, RuntimeUpdater
+from .app_update import AppUpdater
 from .worker_status import WorkerProcessError
 from .terminal import Reporter
 from .catalog import export_problem, inspect_export, is_qwen4_export, is_qwen38_export
@@ -122,6 +123,7 @@ class Service:
             self.detected = self.discover()
             self.downloads = DownloadManager(self)
             self.runtime_updater = RuntimeUpdater(self)
+            self.app_updater = AppUpdater(self)
             self.maintenance = threading.Thread(target=self._idle_loop, daemon=True)
             self.maintenance.start()
         except BaseException:
@@ -163,6 +165,35 @@ class Service:
             if pending is not None:
                 return pending['status'], pending.get('phase'), len(pending.get('artifacts', ()))
             return self.store.job_status(jid)
+
+    def dashboard_updates(self, jid, after):
+        """Resume from a durable cursor, then show the current worker's live suffix."""
+        with self.store.subscribe(jid, dashboard=True) as reader:
+            while True:
+                # Lock ordering matches terminal writes. Never wait on HTTP under
+                # these locks. A timer forces a fresh poll even on a lost wake.
+                with self.lock, self.store.lock:
+                    reader.wake.clear()
+                    page = []
+                    if reader.refresh:
+                        state = self.job_status(jid)
+                        page = self.store.events(jid, after)
+                        reader.refresh = len(page) == EVENT_PAGE
+                        if page:
+                            after = page[-1]['seq']
+                            reader.shown = 0
+                    done = state[0] in TERMINAL
+                    if not done and not reader.refresh:
+                        preview = self.store.preview(jid, reader, after)
+                        if preview is not None:
+                            page.append(preview)
+                yield state, page
+                if reader.refresh:
+                    continue
+                if done:
+                    return
+                if not reader.wake.wait(.25):
+                    reader.refresh = True
 
     def job_updates(self, jid, *, after=None, check_disconnect=None):
         """Yield committed (status, phase, artifact count) and optional ordered event pages."""
@@ -382,6 +413,8 @@ class Service:
     def _check_image_runtime(self, model, reference_count=0):
         if model.get('runtime_profile') == 'qwen-image-21':
             status = self.runtime_updater.qwen_status()
+            if status.get('state') == 'unverified':
+                return
             if reference_count > 1 and not status['ready']:
                 raise QwenRuntimeRequired(status['message'])
             if not status['single_image_ready']:

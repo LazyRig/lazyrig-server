@@ -10,7 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from playwright.sync_api import expect, sync_playwright
 from lazyrig.server import handler
-from support import DEFAULT, Service
+from support import DEFAULT, Service, expert_files
 from test_image_edits import klein_export_fixture
 
 
@@ -149,7 +149,6 @@ def run(browser, width):
 
 def unavailable_export(browser):
     """A missing model is visible, recoverable, and cannot affect other rows."""
-    from test_model_availability import expert_files
     from test_service_placement import hardware_config
 
     with tempfile.TemporaryDirectory() as data:

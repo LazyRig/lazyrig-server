@@ -22,7 +22,7 @@ def supports_prefix_caching(genai):
     version = str(getattr(genai, "__version__", ""))
     match = re.fullmatch(r"(\d{4})\.(\d+)\.\d+\.\d+(.*)", version)
     if not match:
-        return False
+        return None
     family = (int(match[1]), int(match[2]))
     if family != (2026, 5):
         return family > (2026, 5)
@@ -33,7 +33,9 @@ def supports_prefix_caching(genai):
     if native:
         return int(native[1]) >= 3526
     nightly = re.fullmatch(r"\.dev(\d{8})(?:\+.*)?", suffix)
-    return int(nightly[1]) > 20261012 if nightly else suffix == ""
+    if nightly:
+        return int(nightly[1]) > 20261012
+    return True if not suffix else None
 
 
 def device(model):
@@ -82,11 +84,6 @@ def ensure_export(model):
         raise ValueError("MTP requires openvino_mtp_model.xml and openvino_mtp_model.bin in this export. A model's original MTP layer alone is insufficient; download/export its OpenVINO MTP head.")
 
 
-def supports_sampled_mtp(model):
-    """The pinned experimental worker has tested sampling with prefix reuse off."""
-    return model.get("experimental_long_context") is True
-
-
 def validate_settings(model, config=None):
     options = model.get("mtp", {})
     if not isinstance(options, dict) or set(options) - {"enabled", "num_assistant_tokens", "device", "pause_prefix_caching"}:
@@ -110,17 +107,12 @@ def validate_settings(model, config=None):
     if enabled(model):
         if model["pipeline"] == "image":
             raise ValueError("MTP is for LLM/VLM text generation")
-        if not supports_sampled_mtp(model) and model.get("generation", {}).get("temperature", 0) != 0:
-            raise ValueError("MTP requires greedy decoding: set the model temperature to 0")
         if model.get("plugin_config", {}).get("prompt_lookup"):
             raise ValueError("MTP and prompt_lookup are mutually exclusive")
 
 
 def request_options(model, body):
     active = enabled(model)
-    temperature = body.get("temperature", model.get("generation", {}).get("temperature", 0 if active else .7))
-    if active and not supports_sampled_mtp(model) and float(temperature) != 0:
-        raise ValueError("MTP requires temperature=0 (greedy decoding); change the frontend temperature or disable MTP for this model")
     count = body.get("num_assistant_tokens", model.get("mtp", {}).get("num_assistant_tokens", 2))
     if "num_assistant_tokens" in body and not active:
         raise ValueError("Enable MTP in Model Settings before using num_assistant_tokens")
@@ -137,8 +129,6 @@ def configure_generation(config, model, request):
     if settings["enabled"]:
         config.num_assistant_tokens = settings["num_assistant_tokens"]
         config.assistant_confidence_threshold = 0.0
-        if not supports_sampled_mtp(model):
-            config.do_sample = False
     elif model.get("experimental_long_context"):
         # Export defaults can advertise draft tokens even without a loaded
         # draft. Respect the experimental scheduler's non-speculative plan.

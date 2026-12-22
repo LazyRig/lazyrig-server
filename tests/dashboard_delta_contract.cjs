@@ -87,6 +87,21 @@ async function scenario(broken) {
   assert.equal(read(packet(frame(4,'corrected',''))).content, 'corrected');
   assert.equal(read(packet(frame(4,'ignored',''))), null);
   assert.equal(read(packet(frame(9,'!','',{append_to:4}))).content, 'corrected!');
+  // Previews never advance the durable cursor. A new connection starts
+  // with a complete checkpoint before receiving any relative text.
+  const provisional=client.eventReader(9), data=e=>'data: '+JSON.stringify(e);
+  const show=(n,text,extra={})=>data(frame(9,text,'',{preview:n,...extra}));
+  assert.equal(provisional(show(1,'draft')).content,'draft');
+  assert.equal(provisional(show(1,'duplicate')),null);
+  assert.equal(provisional(show(3,'🎮',{append_to:9})).content,'draft🎮');
+  assert.throws(()=>provisional(show(4,'bad',{seq:10})), /provisional/);
+  assert.throws(()=>provisional(show(4,'bad',{final:true})), /provisional/);
+  assert.throws(()=>provisional(show(4,'bad',{kind:'artifact'})), /provisional/);
+  assert.equal(provisional(packet(frame(13,'','',{append_to:9}))).content,'draft🎮');
+  assert.equal(provisional(data(frame(13,'corrected','',{preview:1}))).content,'corrected');
+  assert.equal(provisional(packet(frame(14,'done','',{final:true}))).content,'done');
+  const rejoin=client.eventReader(13);
+  assert.equal(rejoin(data(frame(13,'corrected','',{preview:1}))).content,'corrected');
   await scenario(false);
   await scenario(true);
   console.log('Dashboard delta, corrections, tool masking and cursor recovery passed.');

@@ -1,6 +1,6 @@
 # Distribution and source notes
 
-The v0.43.1 application includes the December 17 Windows components.
+The v0.44 application includes the December 21 Windows components.
 The embedded native build ID identifies their original compilation and
 stays unchanged in the pinned manifest and source kit.
 
@@ -19,17 +19,17 @@ the Server ZIP. It does not contain a complete native development checkout,
 a build of the official runtime, or the local changes as C++ patch files.
 Repacking the application does not recompile the native libraries.
 
-The separate `LazyRig_Native_Source_v0.43.1.zip` provides the changes to the
+The separate `LazyRig_Native_Source_v0.44.zip` provides the changes to the
 two replacement libraries, source and dependency checksums, build instructions,
-notices and offline reconstruction checks. Its README lists the exact upstream
+notices and hash checks. Initial source acquisition requires network access. Its README lists the exact upstream
 inputs to supply. It contains neither the complete upstream trees nor the
 compiler, SDK, official wheels or credentials. A reconstructed tree matches the
 recorded inputs. A new binary still needs its own validation.
 
 The native input record is part of the runtime identity. The companion kit
-contains all 61 modified files, the full input digests and offline replay
+contains all 67 modified files, the full input digests and source verification
 tools. For this distribution its SHA-256 is
-`90a385660eabe0ca6465e66e7715e12fbe52c847766a9955992fc5d9a613b5e1`.
+`6480df033e9beeaa58ae2bb26db8bcd70ac6bca089bdf6683f9ccd70d76908bd`.
 
 The [native input record](../licenses/NATIVE-SOURCES.json) identifies the
 upstream revisions, changed upstream paths, build inputs, compiler and
@@ -59,8 +59,9 @@ binaries and their reference hashes through a trusted release channel.
   in those notices does not demonstrate inclusion of that library in this
   Windows build. New inputs or a different platform need their own review.
 - Keep third-party terms for any extra material you choose to redistribute.
-  The guides in this distribution are text only. No tutorial captures or
-  third-party example artwork are included.
+  The Server ZIP contains text guides. The application Source ZIP retains
+  the three new dashboard captures with example data. Older tutorial
+  illustrations remain in the repository.
 - None of the three archives includes model weights, installed Python packages,
   a Python interpreter, Intel drivers or standalone Microsoft runtime libraries.
   Setup and optional features obtain dependencies separately. If you ship a
@@ -69,10 +70,10 @@ binaries and their reference hashes through a trusted release channel.
 
 ## Operating limits
 
-The earlier 128K and 512K checks used greedy decoding. They do not establish
-repeatable answers with the sampled Qwen4 Thinking default. They concern one Arc Pro B60, one driver, one
-supported Qwen4 4-bit export and the matching Windows runtime. The stock path
-continues to use the installed official packages. The 512K choice in
+Stock inference uses the installed official packages. The amount of memory
+required depends on the model, cache precision, runtime and driver.
+
+Each 512K preset in
 [K/V offload (Experimental)](KV-OFFLOAD.md) is a text configuration. Short
 image tests do not establish long multimodal capacity. The indexed worker can
 restore completed checkpoints when the ordered images and decoder inputs

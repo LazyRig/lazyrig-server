@@ -736,13 +736,21 @@ def qwen_profile_status(installed=None):
     if all(versions.get(name) for name in PACKAGES):
         try:
             version = _packaging_api().Version
-            matched = {version(versions[name]) for name in PACKAGES}
+            # A local build suffix does not change the public API release.
+            # Package installation still enforces the managed wheel triplet.
+            matched = {version(version(versions[name]).public) for name in PACKAGES}
             if len(matched) == 1:
                 current = matched.pop()
                 multi = current >= version(QWEN_MULTI_MINIMUM)
                 single = current >= version(QWEN_SINGLE_MINIMUM)
         except (ValueError, RuntimeError):
-            pass
+            # Installed, but these labels do not establish whether the image
+            # interface exists. Keep both controls and let the runtime decide.
+            note = ('Runtime version information is unavailable. '
+                    'The installed runtime will check this image request.')
+            return {'state': 'unverified', 'ready': False, 'single_image_ready': False,
+                    'installed': dict(versions), 'required': {'openvino-genai': QWEN_MULTI_MINIMUM},
+                    'message': note, 'single_image_message': note}
     settings = 'Open Update runtime. You may need to enable Allow nightly builds to see a compatible update.'
     return {'state': 'ready' if multi else 'update_required', 'ready': multi, 'single_image_ready': single,
             'installed': dict(versions), 'required': {'openvino-genai': QWEN_MULTI_MINIMUM},
@@ -799,7 +807,7 @@ class RuntimeUpdater:
                 raise ValueError('offline must be a boolean')
             if allow_nightly is not None and type(allow_nightly) is not bool:
                 raise ValueError('allow_nightly must be a boolean')
-            if self.result['status'] == 'updating':
+            if getattr(self.service, 'runtime_maintenance', False) or self.result['status'] == 'updating':
                 return self.snapshot()
             if allow_nightly is not None and allow_nightly != self.allow_nightly:
                 write_json(self.root / '.runtime/update-preferences.json', {'allow_nightly': allow_nightly})
@@ -825,6 +833,8 @@ class RuntimeUpdater:
 
     def apply(self, check_id, target=None, *, revert=False, restore_verified=False):
         with self.service.lock, self.lock:
+            if getattr(self.service, "runtime_maintenance", False):
+                raise ValueError("Another maintenance operation is already running.")
             result = self.result
             if (not self.shutdown or not self.restart or not self.cwd or not managed_environment(self.root)
                     or result['status'] != 'ready'

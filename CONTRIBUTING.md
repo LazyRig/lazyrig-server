@@ -44,7 +44,7 @@ be kept in `test-results/`.
 
 ## Review documentation assets
 
-The v0.43.1 distribution uses text guides. Review provenance and redistribution
+The Server ZIP uses text guides. Review provenance and redistribution
 permissions before adding any artwork. Keep private examples, local paths,
 tokens and conversations out of the distribution.
 
@@ -80,8 +80,8 @@ and full-model quality observations.
 python tools/build_release.py
 ```
 
-The default build creates `dist/LazyRig_Server_v0.43.1.zip` for end users: the
-runnable application, setup files, user guides and licenses. It
+The default build creates `dist/LazyRig_Server_v0.44.zip` for end users.
+It includes the runnable application, setup files, user guides and licenses. It
 excludes tests, development tools, CI configuration and maintainer documents.
 
 To also build an archive of the public source and development files:
@@ -92,11 +92,12 @@ python tools/build_release.py --include-source
 
 The source builder requires each file in its allowlist. Add reviewed test
 filenames to `tools/release-tests.txt` in sorted order. Unlisted local tests,
-private workflows and tutorial artwork stay out of the archives.
+private workflows and older tutorial artwork stay out of the archives.
+Only the application Source ZIP retains the three new README captures.
 
 The source archive includes the reviewed prebuilt DLLs, their notices, the
 activity observer source and its ITT reference. The replacement OpenVINO
-libraries are prebuilt inputs. The separate `LazyRig_Native_Source_v0.43.1.zip`
+libraries are prebuilt inputs. The separate `LazyRig_Native_Source_v0.44.zip`
 contains the changes and reconstruction instructions for those inputs. Rebuilding the application does not regenerate
 or sign them. Keep them unchanged and follow [the pack process](docs/RUNTIME-PACKAGING.md)
 when a native revision is required. Build in a clean checkout with the

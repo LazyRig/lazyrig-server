@@ -17,7 +17,7 @@ Compatible Qwen4 exports have a **128K context (default)** recipe. **512K Manual
 
 A newly recognized Qwen3.8 export defaults to a 65,536-token context and a 32,768-token output budget with or without K/V offload. Smaller declared windows constrain these defaults. A blank output field inherits up to half the effective context. The default ceiling is 32,768 for Qwen3.8 and 8,192 for other families without a specific model override. A per-request limit takes precedence over the model value. Input and output share the same window, so reduce the requested output when sending a long prompt. Qwen3.8 has no built-in K/V preset.
 
-On a detected 24 GiB Arc Pro B60, fresh Qwen3.8 27B INT4 vision-language registrations with the measured decoder layout start at **256 tokens per scheduler step**. This bounds temporary memory during long prompt processing. The context and output limits stay the same. Explicit runtime or placement settings take priority. For an existing registration, set **Tokens per scheduler step** to **256** in Runtime before trying a long prompt. Keep enough room for the requested answer. Other runtimes, exports and devices can have different memory requirements.
+Some device and layout combinations start at a smaller **Tokens per scheduler step** value to limit temporary memory use. When trying a long prompt on an existing registration, consider lowering this value if memory is tight. Keep enough room for the answer. Explicit device and runtime settings take priority.
 
 In **Models → Model activity**, a diagram shows topology. Individual blocks light only when the worker can report attributable native work. Otherwise the panel can show the active request. Unloaded models keep their layout. Hiding the panel stops the dashboard refresh. This display does not measure GPU utilization.
 
@@ -130,9 +130,7 @@ alone do not prove incompatibility, and selecting multiple devices does not
 force an even split or establish measured VRAM usage. Native model, runtime and
 driver limitations still apply. This control does not implement tensor parallelism.
 
-**Known Windows split failure.** One Arc Pro B60 and Iris Xe HETERO configuration
-on OpenVINO/GenAI 2026.4.0 and driver `32.0.101.9150` compiled, then exited
-with `0xC0000005` in `igdrcl64.dll` during its first generation probe.
+**Check the first request after a split.** A Windows HETERO placement can compile successfully and still fail during its first generation probe.
 
 Use **Single device** for the basic setup. For a failed split, expand
 **Recent activity → Load plan & attempts → Copy load details** to retain the
@@ -353,7 +351,7 @@ Select a **Qwen3.8 sampling preset**, then save. These values come from the [off
 
 The preset also sets `template_context.enable_thinking` to the matching mode and resets frequency penalty to its neutral value of 0. Presets are explicit saved defaults; changing thinking mode in a client does not automatically change the sampling settings. A client that selects another mode should send the matching sampling values. Existing settings are not migrated or overwritten during an upgrade, and the presets are not automatically applied to other models.
 
-**MTP remains under your control.** The installed OpenVINO GenAI 2026.4 Qwen MTP implementation supports greedy decoding only. Selecting a preset leaves MTP as it was and explains the conflict if enabled. To use Qwen's recommended sampled temperatures, explicitly disable MTP before saving. To retain MTP, keep temperature 0; that is a different decoding configuration from these recommendations. This is a backend restriction, not an inherent property of an MTP layer.
+**MTP remains under your control.** Selecting a sampling preset preserves MTP. Temperature 0 selects greedy decoding. Recent runtimes can support sampled MTP. Older builds can require greedy decoding. Some runtime paths reject sampling with both prompt reuse and recurrent attention. If the runtime reports that conflict, disable one of those options explicitly. Experimental K/V placement has [additional requirements](KV-OFFLOAD.md#memory-and-feature-limits).
 
 Native responses include **`x_sampling`**, containing the effective values after model defaults and request overrides, plus `source: "openvino"` and `do_sample`. Greedy decoding reports effective temperature 0; unlimited top-k is normalized to 0. The same data is saved as `sampling` in the job and is available through its result endpoint. Jobs that have not run native inference have no native snapshot. These diagnostics help investigate repetition, but matching a preset does not establish or guarantee a quality fix.
 
@@ -417,11 +415,10 @@ also release it. A zero idle timeout disables timed unloading. Changing retentio
 alone does not recompile a healthy worker; the new choice applies to subsequent
 requests.
 
-For example, with the chat model on an Arc B60 and Qwen-Image-2.1 on Iris Xe,
-**Automatic** and an idle timeout of **0** let both models stay loaded between
-turns. Generating a picture and then editing it switches Qwen to its editing
-pipeline on the Iris Xe. Chat reports that switch. Consecutive edits can reuse
-the editing pipeline, and selecting **Load** on the Models page preserves it.
+For example, with chat and image models on separate devices, **Automatic**
+and an idle timeout of **0** let both stay loaded between turns. An image
+edit can switch to an editing pipeline. Chat reports that switch. Later
+edits can reuse the pipeline, and selecting **Load** preserves it.
 
 Idle workers release the previous request's input/output tensors and random
 generator references. A retained native runtime may cache compiled models and
@@ -450,7 +447,7 @@ Choose **VLM · text + images** for a complete vision-language OpenVINO export. 
 
 The settings panel detects a bundled OpenVINO MTP head: both `openvino_mtp_model.xml` and `openvino_mtp_model.bin` must exist in the model directory. Detection makes the enable option available; the native runtime validates architecture/device compatibility during Load. A source architecture's MTP layer does not establish that an existing export contains it. Download a compatible export containing the head or export it using that model's supported OpenVINO procedure. The importer preserves an existing export's XML/BIN files; this setting does not convert missing MTP weights.
 
-Enable **MTP decoding**, choose **MTP device**, then set **Draft tokens per step** (integer 1–64, default 2). **Same as model** is the default and follows the main model's resolved device, including automatic fallback. Choose a configured CPU or GPU to run the bundled head there explicitly. This does not change the main model's device or select another model. The console sets temperature to **0**. On GenAI builds with synchronized main and draft caches, **Reuse cached prompt prefixes** stays editable with MTP on. Older builds pause reuse until MTP is switched off. The dashboard preserves the saved choice. Frontend requests must also use temperature 0; conflicting requests fail with an explanatory error. MTP and `prompt_lookup` cannot be combined. Enabling/disabling MTP or changing its device unloads the worker; **Load** or the next request applies the new configuration. Changing only the draft-token count reuses a healthy worker.
+Enable **MTP decoding**, choose **MTP device**, then set **Draft tokens per step** (integer 1–64, default 2). **Same as model** is the default and follows the main model's resolved device, including automatic fallback. Choose a configured CPU or GPU to run the bundled head there explicitly. This does not change the main model's device or select another model. Without an explicit temperature, MTP defaults to greedy decoding. On GenAI builds with synchronized main and draft caches, **Reuse cached prompt prefixes** stays editable with MTP on. Older builds pause reuse until MTP is switched off. The dashboard preserves the saved choice. MTP and `prompt_lookup` cannot be combined. Enabling/disabling MTP or changing its device unloads the worker; **Load** or the next request applies the new configuration. Changing only the draft-token count reuses a healthy worker.
 
 The GenAI 2026.4.1 MTP graph omits the `xattention_block_size` input required by XAttention. Choose **Off** or **Tri-shape** under **Sparse prefill** to enable MTP. The dashboard and API enforce this for new settings. An older model saved with both options can be repaired by switching either one off. [OpenVINO GenAI MTP graph construction](https://github.com/openvinotoolkit/openvino.genai/blob/ab01d1771e4/src/cpp/src/speculative_decoding/continuous_batching/mtp_strategy.cpp#L65-L72)
 
@@ -469,7 +466,7 @@ to try automatic model splitting. Runtime, cache and head memory still need
 headroom beyond the main weights; increasing the configured budget does not
 increase physical memory.
 
-LazyRig supplies `genai.draft_model(model_path, device)` to the LLM/VLM constructor and uses greedy decoding with `num_assistant_tokens`. GenAI applies the main scheduler’s cache preference to the bundled MTP head. [OpenVINO GenAI speculative decoding](https://openvinotoolkit.github.io/openvino.genai/docs/concepts/optimization-techniques/speculative-decoding/) The [native draft-model API](https://docs.openvino.ai/2026/api/genai_api/_autosummary/openvino_genai.draft_model.html) accepts the head's selected device. Native architecture/device compatibility is still checked during loading and generation; CPU/GPU routing tests do not establish support or speed gains for every hardware pair. Managed multi-device SDPA splitting still requires MTP disabled.
+LazyRig supplies `genai.draft_model(model_path, device)` to the LLM/VLM constructor and passes `num_assistant_tokens` to the runtime. GenAI applies the main scheduler’s cache preference to the bundled MTP head. [OpenVINO GenAI speculative decoding](https://openvinotoolkit.github.io/openvino.genai/docs/concepts/optimization-techniques/speculative-decoding/) The [native draft-model API](https://docs.openvino.ai/2026/api/genai_api/_autosummary/openvino_genai.draft_model.html) accepts the head's selected device. Native architecture/device compatibility is still checked during loading and generation; CPU/GPU routing tests do not establish support or speed gains for every hardware pair. Managed multi-device SDPA splitting still requires MTP disabled.
 
 LazyRig reserves both participating devices for the request. A separate head device reserves its full configured budget while resident, because the head also needs output-layer weights and runtime cache; its BIN file alone is not a peak-memory estimate. This is scheduler accounting, not an allocation of all that memory. On the same device, include head/cache overhead in the main model's reservation. A CPU head uses the Devices CPU inference-thread default unless explicitly overridden in the model's properties. A different-device head uses its own latency preference instead of inheriting GPU-only main-model properties. Loading logs and worker state report the selected MTP device.
 
@@ -486,6 +483,8 @@ For API configuration, send to `POST /api/settings`:
 These objects replace previous values, so include other settings you want to keep. Omit `mtp.device` or set it to `""` for **Same as model**. Per-request `num_assistant_tokens` overrides the saved count only when MTP is enabled; it survives retries and image-generation handoffs without changing model defaults. Responses report applied generation settings in `x_mtp`. The head's device is a saved load-time setting, not a request parameter. The worker checks the installed GenAI build when applying `scheduler_config.enable_prefix_caching`. Older registrations with `mtp.pause_prefix_caching` are accepted. Temperature can be adjusted separately.
 
 ## KV cache
+
+For [K/V offload (Experimental)](KV-OFFLOAD.md), choose the same U4, U8, FP16 or BF16 precision for keys and values. The shared precision does not select a model weight or activation format. Stock controls and the runtime determine which combinations a standard worker accepts.
 
 | Control | OpenVINO property | Values / meaning |
 |---|---|---|

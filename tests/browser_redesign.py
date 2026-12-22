@@ -12,7 +12,9 @@ from http.server import ThreadingHTTPServer
 from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from chat_controls import chat_action
 from playwright.sync_api import expect, sync_playwright
+from model_controls import model_section
 from browser_device_placement import fixture_config
 from lazyrig.server import handler
 from support import Service
@@ -40,7 +42,7 @@ def scenario(browser, width, height, output):
         def edit(mid='qwen-chat', tab='general'):
             page.locator(f'.model-name[data-edit="{mid}"]').click()
             expect(page.locator('#model-editor')).to_be_visible()
-            page.locator(f'[data-settings-tab="{tab}"]').click()
+            model_section(page, tab)
             return page.locator('#model-form')
 
         def save(selector, endpoint='/api/settings'):
@@ -69,7 +71,7 @@ def scenario(browser, width, height, output):
 
             form = edit()
             assert page.locator('#model-editor').evaluate("el=>el.matches(':modal')")
-            assert page.locator('#model-editor').evaluate("el=>getComputedStyle(el,'::backdrop').backdropFilter") == 'blur(9px)'
+            assert page.locator('#model-editor').evaluate("el=>getComputedStyle(el,'::backdrop').backdropFilter") == 'blur(3px)'
             form.locator('[name="name"]').fill('Unsaved name')
             count = len(posts)
             page.locator('#close-editor').click()
@@ -78,39 +80,39 @@ def scenario(browser, width, height, output):
             form = edit()
             shot('model-settings')
             # Native validation must reveal a field on a non-selected tab.
-            page.locator('[data-settings-tab="devices"]').click()
+            model_section(page, 'devices')
             # Clearing the field restores the device default. A value below
             # the minimum must still reveal and focus the hidden invalid field.
             reservation = form.locator('[name="memory_gib"]')
             reservation.fill('0')
             assert reservation.evaluate('el=>el.validity.rangeUnderflow')
-            page.locator('[data-settings-tab="general"]').click()
+            model_section(page, 'general')
             form.locator('button[type="submit"]').click()
             expect(form.locator('[name="memory_gib"]')).to_be_visible()
             expect(form.locator('[name="memory_gib"]')).to_be_focused()
             assert len(posts) == count
             form.locator('[name="memory_gib"]').fill('20')
             # JSON validation likewise exposes the relevant field without closing.
-            page.locator('[data-settings-tab="advanced"]').click()
+            model_section(page, 'advanced')
             form.locator('[name="plugin_config"]').fill('{bad json')
-            page.locator('[data-settings-tab="general"]').click()
+            model_section(page, 'general')
             form.locator('button[type="submit"]').click()
             assert form.locator('[name="plugin_config"]').evaluate('el=>!!el.validationMessage')
             expect(form.locator('[name="plugin_config"]')).to_be_focused()
             assert len(posts) == count
             form.locator('[name="plugin_config"]').fill('{"PERFORMANCE_HINT":"LATENCY"}')
             form.locator('[name="template_context"]').fill('{bad json')
-            page.locator('[data-settings-tab="general"]').click()
+            model_section(page, 'general')
             form.locator('button[type="submit"]').click()
             expect(page.locator('#model-editor #toast')).to_contain_text('Invalid JSON')
             expect(form.locator('[name="template_context"]')).to_be_focused()
             form.locator('[name="template_context"]').fill('{}')
             page.evaluate('hideToast()')
-            page.locator('[data-settings-tab="generation"]').click()
+            model_section(page, 'generation')
             form.locator('[name="gen_max_tokens"]').fill('4096')
-            page.locator('[data-settings-tab="runtime"]').click()
+            model_section(page, 'runtime')
             form.locator('[name="runtime_EXECUTION_MODE_HINT"]').select_option('ACCURACY')
-            page.locator('[data-settings-tab="general"]').click()
+            model_section(page, 'general')
             form.locator('[name="name"]').fill('Saved model name')
             # Nested folder picker must keep this dialog and its draft intact.
             form.locator('[data-browse="edit-path"]').click()
@@ -154,12 +156,12 @@ def scenario(browser, width, height, output):
             checks.append('Server settings dialog saves and closes')
 
             page.locator('nav [data-view="chat"]').click()
-            page.locator('#chat-settings-toggle').click()
+            chat_action(page, 'chat-settings-toggle')
             expect(page.locator('#chat-settings-dialog')).to_be_visible()
             page.locator('#chat-options [name="temperature"]').fill('0.7')
             page.locator('#chat-options [name="system_prompt"]').fill('Be concise')
             page.locator('#done-chat-settings').click()
-            page.locator('#chat-settings-toggle').click()
+            chat_action(page, 'chat-settings-toggle')
             expect(page.locator('#chat-options [name="system_prompt"]')).to_have_value('Be concise')
             shot('conversation-settings')
             page.keyboard.press('Escape')
@@ -182,7 +184,7 @@ def scenario(browser, width, height, output):
             page.reload()
             expect(page.locator('#chat-view')).to_be_visible()
             expect(page.locator('.message.assistant .message-body')).to_contain_text('Test worker response')
-            page.locator('#chat-settings-toggle').click()
+            chat_action(page, 'chat-settings-toggle')
             expect(page.locator('#chat-options [name="system_prompt"]')).to_have_value('Be concise')
             checks.append('Conversation settings autosave, image tool toggle, actual fixture generation and refresh recovery')
             assert not errors, errors

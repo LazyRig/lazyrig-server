@@ -256,7 +256,7 @@ class ExportCompatibilityTests(unittest.TestCase):
             fingerprints.add(model[kv.PREFS]['layout_identity'][1])
             self.assertEqual(kv.verify_export(model),directory)
             self.assertTrue(kv.profile_ui(model,self.devices)['long_context']['verified'])
-            for precision in ('u4','u8','f16'):
+            for precision in ('u4','u8','f16','bf16'):
                 kv.save_dev_settings(model, {**body, 'context_limit':1048576,
                     'scheduler_config': {'enable_prefix_caching':False, 'cache_interval_multiplier':70000},
                     'plugin_config':{'KV_CACHE_PRECISION':precision}},self.devices)
@@ -417,13 +417,14 @@ class ExportCompatibilityTests(unittest.TestCase):
         self.assertEqual(ui['context_presets'],[])
         self.assertEqual(ui['context_limit'],131072)
         self.assertEqual(ui['bank_total'],5)
-        self.assertEqual(ui['kv_cache_precisions'],('u4','u8','f16'))
+        self.assertEqual(ui['kv_cache_precisions'],('u4','u8','f16','bf16'))
 
 
 class OptionalCapabilities(unittest.TestCase):
     def test_unavailable_property_does_not_break_discovery(self):
-        for value, expected in ((None, False), (1, False), (True, False), (b'GPU_USM_MEMORY', False),
-                                ({'GPU_USM_MEMORY': True}, False), (['NOT_GPU_USM_MEMORY'], False),
+        for value, expected in ((None, None), (1, None), (True, None), (b'GPU_USM_MEMORY', None),
+                                ({'GPU_USM_MEMORY': True}, None), (['NOT_GPU_USM_MEMORY'], False),
+                                ([], False), (['FP16', None], None),
                                 ('GPU_USM_MEMORY', True), (['GPU_USM_MEMORY'], True), ((None, 'gpu_usm_memory'), True)):
             with self.subTest(value=value):
                 core = SimpleNamespace(get_property=lambda d, k: value)
@@ -557,7 +558,11 @@ class DenseVisionTests(unittest.TestCase):
         self.assertTrue(kv.supports_images({**m, kv.SWITCH: False}))
 
     def test_admission_constraints_are_independent(self):
-        for change, msg in ((dict(plugin_config={'KV_CACHE_PRECISION': 'u8'}), 'Choose U4'),
+        for precision in ('u4', 'u8', 'f16', 'bf16'):
+            candidate = {**self.model, 'plugin_config': {'KV_CACHE_PRECISION': precision}}
+            kv._validate_tuning(candidate, 65536, 1, 'dense', self.hint)
+            self.assertTrue(kv.supports_images(candidate))
+        for change, msg in ((dict(plugin_config={'KV_CACHE_PRECISION': 'f32'}), 'Choose U4'),
                             (dict(scheduler_config={'enable_prefix_caching': True}), 'prompt reuse'),
                             (dict(mtp={'enabled': True, 'num_assistant_tokens': 1}), 'MTP'),
                             (dict(device='CPU'), 'resolved GPU')):

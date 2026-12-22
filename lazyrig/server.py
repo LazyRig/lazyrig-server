@@ -37,7 +37,8 @@ from .mcp_bundle import MAX_UPLOAD_BYTES
 
 WEB = Path(__file__).parent / "web"
 DASHBOARD_ASSETS = {"/", "/app.js", "/model-presets.js", "/imports.js", "/style.css", "/ui.js", "/redesign.css", "/favicon.svg",
-                    "/help.js", "/chat.js", "/client.js", "/image-preview.js", "/mcp.js", "/model-activity.js", "/model-activity.css"}
+                    "/help.js", "/chat.js", "/client.js", "/image-preview.js", "/mcp.js", "/model-activity.js", "/model-activity.css",
+                    "/chat-workspace.js", "/workspace.css", "/app-update.js"}
 DEVTOOLS_DISCOVERY_PATH = "/.well-known/appspecific/com.chrome.devtools.json"
 
 def inference_path(path):
@@ -355,6 +356,8 @@ def handler(service):
                     self.reply(service.mcp.tools(ids))
                 elif match := re.fullmatch(r"/api/mcp/calls/([a-f0-9]{32})", path):
                     self.reply(service.mcp.call(match[1]))
+                elif path == "/api/app/update":
+                    self.reply(service.app_updater.snapshot())
                 elif path == "/api/runtime/update":
                     self.reply(service.runtime_updater.snapshot())
                 elif path == "/api/health":
@@ -413,7 +416,8 @@ def handler(service):
                     self.end_headers()
                     self.close_connection = True
                     heartbeat = time.monotonic()
-                    with closing(service.job_updates(jid, after=after)) as updates:
+                    feed = service.dashboard_updates(jid, after) if dashboard else service.job_updates(jid, after=after)
+                    with closing(feed) as updates:
                         for _, events in updates:
                             if getattr(self.server, 'closing', None) is not None and self.server.closing.is_set():
                                 return
@@ -421,7 +425,8 @@ def handler(service):
                                 frame = public_job(event)
                                 if dashboard:
                                     frame, previous = _dashboard_event(frame, previous)
-                                self.wfile.write(f"id: {event['seq']}\ndata: {json.dumps(frame)}\n\n".encode())
+                                cursor = "" if dashboard and frame.get('preview') else f"id: {event['seq']}\n"
+                                self.wfile.write(f"{cursor}data: {json.dumps(frame)}\n\n".encode())
                             if events:
                                 self.wfile.flush()
                             if time.monotonic() - heartbeat >= 10:
@@ -509,7 +514,8 @@ def handler(service):
                         raise AdmissionError("Server is shutting down; retry when it is ready", "server_unavailable")
                 # Count requests before parsing their body: updates must not race
                 # with context preparation, model loads, settings or imports.
-                if path not in {"/api/runtime/check", "/api/runtime/update"}:
+                if path not in {"/api/runtime/check", "/api/runtime/update",
+                                "/api/app/check", "/api/app/stage", "/api/app/update"}:
                     with service.lock:
                         if service.runtime_maintenance:
                             self.close_connection = True
@@ -568,6 +574,16 @@ def handler(service):
                     self.reply(receipt, 200 if receipt["status"] in TERMINAL else 202)
                 elif match := re.fullmatch(r"/api/mcp/calls/([a-f0-9]{32})/cancel", path):
                     self.reply(service.mcp.cancel_call(match[1]))
+                elif path in {"/api/app/check", "/api/app/stage", "/api/app/update"}:
+                    if self.client_address[0] not in {"127.0.0.1", "::1"} and not service.config.get("api_key"):
+                        raise ValueError("App maintenance requires a local dashboard or owner API key.")
+                    action = path.rsplit("/", 1)[1]
+                    receipt = service.app_updater.request(action, body)
+                    try:
+                        self.reply(receipt, 202)
+                    finally:
+                        if action == "update":
+                            threading.Thread(target=service.app_updater.shutdown, daemon=True).start()
                 elif path == "/api/runtime/check":
                     if 'allow_nightly' in body and body['allow_nightly'] is None:
                         raise ValueError('allow_nightly must be a boolean')
@@ -576,7 +592,7 @@ def handler(service):
                     # Early v0.42 dashboards used this endpoint to install a second runtime.
                     # Return the required main-server update to those clients without installing.
                     status = service.runtime_updater.qwen_status()
-                    if not status['ready']:
+                    if not status['ready'] and status.get('state') != 'unverified':
                         raise QwenRuntimeRequired(status['message'])
                     self.reply(service.runtime_updater.snapshot())
                 elif path == "/api/runtime/update":
@@ -776,6 +792,7 @@ def run_server():
         parser.exit(1, f"Cannot open port {port}: {exc}\n")
     try:
         service = Service(config, restore=False)
+        service.app_updater.shutdown = server.shutdown
         service.runtime_updater.shutdown = server.shutdown
         service.runtime_updater.restart = [sys.executable, '-m', 'lazyrig', *sys.argv[1:]]
         if args.open_browser:
@@ -783,6 +800,8 @@ def run_server():
             service.runtime_updater.restart.append('--no-browser')
         service.runtime_updater.cwd = os.getcwd()
         server.RequestHandlerClass = handler(service)
+        from .app_install import confirm
+        confirm()
     except DataDirectoryInUse:
         server.server_close()
         parser.exit(73, "Another LazyRig instance is already using this data folder.\n"

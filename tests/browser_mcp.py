@@ -13,6 +13,7 @@ from http.server import ThreadingHTTPServer
 from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from chat_controls import chat_action, chat_choice
 from playwright.sync_api import expect, sync_playwright
 from browser_device_placement import fixture_config
 from lazyrig.server import handler
@@ -191,7 +192,7 @@ def scenario(browser, width, height, output):
                 else:
                     route.continue_()
             page.route('**/api/mcp/servers/*/connect', fail_first_connect)
-            page.locator('#chat-mcp-open').click()
+            chat_action(page, 'chat-mcp-open')
             expect(page.locator('#mcp-chat-manage')).to_be_hidden()
             expect(page.locator('#mcp-chat-list')).to_contain_text('Disconnected')
             assert not connect_attempts, 'Opening the picker must not connect any server'
@@ -298,13 +299,13 @@ def scenario(browser, width, height, output):
             assert effects() == 5
             assert page.evaluate("fetch('/api/mcp').then(r=>r.json()).then(s=>s.servers[0].approval)") == 'ask'
             checks.append('Chat approval persists on reload and leaves the saved connection in ask mode')
-            page.locator('#chat-mcp-open').click()
+            chat_action(page, 'chat-mcp-open')
             compact_action('[data-mcp-revoke]')
             checks.append('Ask each time fits inside the same rounded connected connection card')
             page.locator('#mcp-chat-apply').click()
 
-            page.locator('#chat-new').click()
-            page.locator('#chat-mcp-open').click()
+            chat_action(page, 'chat-new')
+            chat_action(page, 'chat-mcp-open')
             expect(page.locator('[data-mcp-revoke]')).to_have_count(0)
             page.locator('[data-mcp-select]').check()
             page.locator('#mcp-chat-apply').click()
@@ -317,7 +318,7 @@ def scenario(browser, width, height, output):
             if width < 600:
                 page.locator('#chat-history-toggle').click()
             page.locator(f'[data-thread="{thread_id}"]').click()
-            page.locator('#chat-mcp-open').click()
+            chat_action(page, 'chat-mcp-open')
             reset = page.get_by_role('button', name='Ask each time for Scene tools in this chat')
             expect(reset).to_be_visible()
             # Change consent from a second tab while the first tab's picker is open.
@@ -325,7 +326,7 @@ def scenario(browser, width, height, output):
             other.goto(page.url)
             expect(other.locator('#connection')).to_have_text('Server online')
             other.locator('nav [data-view="chat"]').click()
-            other.locator('#chat-mcp-open').click()
+            chat_action(other, 'chat-mcp-open')
             other.get_by_role('button', name='Ask each time for Scene tools in this chat').click()
             expect(reset).to_have_count(0)
             other.close()
@@ -340,10 +341,10 @@ def scenario(browser, width, height, output):
             allow_chat.click()
             finished()
             assert effects() == 6
-            page.locator('#chat-mcp-open').click()
+            chat_action(page, 'chat-mcp-open')
             page.locator('[data-mcp-select]').uncheck()
             page.locator('#mcp-chat-apply').click()
-            page.locator('#chat-mcp-open').click()
+            chat_action(page, 'chat-mcp-open')
             expect(reset).to_have_count(0)
             page.locator('[data-mcp-select]').check()
             page.locator('#mcp-chat-apply').click()
@@ -352,8 +353,8 @@ def scenario(browser, width, height, output):
             finished()
             assert effects() == 6
             checks.append('Removing and reselecting a connection clears its chat approval')
-            page.locator('#chat-new').click()
-            page.locator('#chat-mcp-open').click()
+            chat_action(page, 'chat-new')
+            chat_action(page, 'chat-mcp-open')
             page.locator('[data-mcp-select]').check()
             page.locator('#mcp-chat-apply').click()
             calls = []
@@ -363,7 +364,7 @@ def scenario(browser, width, height, output):
             page.on('request', record_dispatch)
             prior = json.loads(scene.read_text())
             previous_jobs = {job['id'] for job in service.store.jobs()}
-            page.locator('#chat-model').select_option('vision-chat')
+            chat_choice(page, 'model', 'vision-chat')
             send(REPAIR_PROMPT)
             turn = page.locator('.message.assistant').last
             approve = turn.locator('[data-mcp-decision="approve"]')
@@ -385,9 +386,9 @@ def scenario(browser, width, height, output):
             assert after['effect_count'] == prior['effect_count'] + 1
             assert after['events'][len(prior['events']):] == ['create_object', 'screenshot']
             checks.append('Rejected screenshot alias is corrected without repeating creation; nested PNG renders and the VLM receives pixels plus small camera metadata')
-            page.locator('#chat-new').click()
-            page.locator('#chat-model').select_option('qwen-chat')
-            page.locator('#chat-mcp-open').click()
+            chat_action(page, 'chat-new')
+            chat_choice(page, 'model', 'qwen-chat')
+            chat_action(page, 'chat-mcp-open')
             page.locator('[data-mcp-select]').check()
             page.locator('#mcp-chat-apply').click()
             # Start the turn before another browser changes the server settings.
@@ -482,11 +483,11 @@ def scenario(browser, width, height, output):
             assert json.loads(scene.read_text())['objects'][-1]['name'] == 'Chimney'
             checks.append('Round three is blocked and the next turn receives the two completed tool calls and results')
 
-            page.locator('#chat-new').click()
-            page.locator('#chat-settings-toggle').click()
+            chat_action(page, 'chat-new')
+            chat_action(page, 'chat-settings-toggle')
             expect(page.locator('#chat-options [name="max_tool_rounds"]')).to_have_count(0)
             page.locator('#done-chat-settings').click()
-            page.locator('#chat-mcp-open').click()
+            chat_action(page, 'chat-mcp-open')
             page.locator('[data-mcp-select]').check()
             page.locator('#mcp-chat-apply').click()
             starting_effects = effects()

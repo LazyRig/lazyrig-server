@@ -60,6 +60,7 @@ def main():
         outcomes = []
         stable = {'openvino':'2026.4.1', 'openvino-genai':'2026.4.1.0', 'openvino-tokenizers':'2026.4.1.0'}
         profile = update.qwen_profile_status(stable)
+        unknown = update.qwen_profile_status(dict.fromkeys(update.PACKAGES, 'unversioned-dev'))
         try:
             with patch.object(update, 'check_update', return_value=ready()) as check, \
                  patch.object(update, 'qwen_profile_status', side_effect=lambda root: dict(profile)), \
@@ -78,7 +79,7 @@ def main():
                 requested = []
                 page.on('request', lambda req: requested.append(req.url) if req.method == 'POST' else None)
                 page.locator('nav [data-view="chat"]').click()
-                expect(page.locator('#backend-label')).to_have_text('OpenVINO™')
+                expect(page.locator('#backend-label')).to_have_text('OpenVINO™ + GenAI')
                 expect(page.locator('.runtime-version-row p')).to_have_count(1)
                 page.locator('#chat-task').select_option('edit')
                 expect(page.locator('#chat-qwen-runtime')).to_be_hidden()
@@ -184,6 +185,19 @@ def main():
                 assert box['x'] >= 0 and box['x'] + box['width'] <= 390
                 page.screenshot(path=str(args.output_dir / 'mobile.png'))
                 outcomes.append('mobile dialog fits viewport')
+                # A nonstandard build label is not evidence that the image API is absent.
+                # Reuse the same two attachments with a disposable worker.
+                profile = unknown
+                service.runtime_maintenance = False
+                page.reload()
+                expect(page.locator('#connection')).to_have_text('Server online')
+                expect(page.locator('#chat-attachments img')).to_have_count(2)
+                expect(page.locator('#chat-qwen-runtime')).to_contain_text('will check this image request')
+                expect(page.locator('#chat-send')).to_be_enabled()
+                with page.expect_request('**/v1/images/edits'):
+                    page.locator('#chat-send').click()
+                expect(page.locator('.message.assistant')).to_have_count(1)
+                outcomes.append('unknown version warning allows submission')
                 assert not errors, errors
                 browser.close()
         finally:

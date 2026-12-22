@@ -144,15 +144,27 @@ class SplitArchiveTests(unittest.TestCase):
             'requirements-mcp.txt', 'requirements-dashboard.txt', 'lazyrig/export_activity.py',
         }
         self.assertFalse(needed - files.keys())
+        captures = {'docs/images/tutorial/v044-models.png', 'docs/images/tutorial/v044-app-badge.png',
+                    'docs/images/tutorial/v044-app-update.png'}
         for role, archive in self.archives.items():
-            self.assertFalse(any(n.startswith('docs/images/') for n in archive), role)
+            pictures = {n for n in archive if n.startswith('docs/images/')}
+            expected = captures if role == 'creator' else set()
+            self.assertEqual(pictures, expected, role)
+            for picture in pictures:
+                self.assertTrue(archive[picture].startswith(b'\x89PNG\r\n\x1a\n'))
             for name, payload in archive.items():
-                if name.endswith('.md') and (name.startswith('docs/') or '/' not in name):
-                    self.assertNotIn('images/tutorial/', payload.decode(), name)
-                    self.assertNotRegex(payload.decode(), r'!\[[^\]]*\]\([^)]+\)|(?i:<img)\b', name)
+                if not (name.endswith('.md') and (name.startswith('docs/') or '/' not in name)):
+                    continue
+                text = payload.decode()
+                if name == 'README.md':
+                    refs = re.findall(r'(?m)^!\[[^\]\n]+\]\(([^)]+)\)$', text)
+                    self.assertCountEqual(refs, expected)
+                    text = re.sub(r'(?m)^!\[[^\]\n]+\]\([^)]+\)\n\n', '', text)
+                self.assertNotIn('images/tutorial/', text, name)
+                self.assertNotRegex(text, r'!\[[^\]]*\]\([^)]+\)|(?i:<img)\b', name)
             for guide in ('README.md', 'docs/DISTRIBUTION.md', 'THIRD_PARTY_NOTICES.md'):
-                self.assertIn(b'LazyRig_Native_Source_v0.43.1.zip', archive[guide], guide)
-            self.assertIn(b'90a385660eabe0ca6465e66e7715e12fbe52c847766a9955992fc5d9a613b5e1', archive['docs/DISTRIBUTION.md'])
+                self.assertIn(b'LazyRig_Native_Source_v0.44.zip', archive[guide], guide)
+            self.assertIn(b'6480df033e9beeaa58ae2bb26db8bcd70ac6bca089bdf6683f9ccd70d76908bd', archive['docs/DISTRIBUTION.md'])
         self.assertFalse(any(name.startswith(('maintainer/', 'tests/', '.github/')) for name in files))
         for name in ('CONTRIBUTING.md', 'CREATOR-START-HERE.md', 'requirements-dev.txt',
                      'tools/build_release.py', 'docs/VALIDATION.md', 'docs/PUBLISHING.md'):
@@ -174,10 +186,15 @@ class SplitArchiveTests(unittest.TestCase):
         self.assertFalse(any(name.startswith(('server-data/', '.venv/', '.runtime/', 'test-results/'))
                              for name in files))
 
-    def test_shared_application_and_user_documentation_are_identical(self):
+    def test_shared_bytes_match_except_manifest_and_readme_captures(self):
         for name, data in self.archives['user'].items():
             if name != 'MANIFEST.sha256.json':
-                self.assertEqual(self.archives['creator'].get(name), data, name)
+                source = self.archives['creator'].get(name)
+                if name == 'README.md':
+                    source, count = re.subn(rb'(?m)^!\[[^\]\n]+\]\(docs/images/tutorial/v044-[a-z-]+\.png\)\n\n',
+                                            b'', source)
+                    self.assertEqual(count, 3)
+                self.assertEqual(source, data, name)
 
     def test_version_is_not_truncated_in_either_archive_name(self):
         self.assertRegex(__version__, r'^\d+\.\d+(?:[A-Za-z0-9.-]+)?$')
@@ -252,10 +269,10 @@ class SplitArchiveTests(unittest.TestCase):
             source = json.loads(files['licenses/NATIVE-SOURCES.json'])
             self.assertEqual(groups['build'], __build__)
             # The dashboard can change without rebuilding the tested native worker.
-            self.assertEqual(groups['native_build'], '20261219.3-dev')
+            self.assertEqual(groups['native_build'], '20261222.6-dev')
             for name, digest in {
-                'openvino_genai.dll': '6253fadf0acdbad081939be8a79978de8c6bb4b4731866d46c696a7210f03ef6',
-                'openvino_intel_gpu_plugin.dll': '91d66cf435829c8b5d56943882428970878f0c077e5d07c82109889299319034',
+                'openvino_genai.dll': 'ea4c491c29837708fc8becd56ee5ceffb7dddb1bccc040df4661021e03253847',
+                'openvino_intel_gpu_plugin.dll': '0ebf758f4a326fb0ad1e95427871ed3a497c3083a3770736270e2d327eb6518a',
             }.items():
                 self.assertEqual(hashlib.sha256(files['runtime-packs/seed/' + name]).hexdigest(), digest)
             catalog = json.loads(files['runtime-packs/seed/manifest.json'])
@@ -269,17 +286,18 @@ class SplitArchiveTests(unittest.TestCase):
             self.assertIs(catalog['features']['mtp_prefix'], False)
             self.assertEqual(catalog['bundle']['adaptive_native_overlay_sha256'],
                              catalog['native_provenance_sha256'])
-            self.assertEqual(catalog['wheel_set']['openvino']['build'], '24423')
-            self.assertEqual(catalog['wheel_set']['openvino-genai']['build'], '3053')
-            for name, count in [('openvino_genai.dll', 29), ('openvino_intel_gpu_plugin.dll', 32)]:
+            self.assertEqual(catalog['wheel_set']['openvino']['build'], '24466')
+            self.assertEqual(catalog['wheel_set']['openvino-genai']['build'], '3067')
+            for name, count in [('openvino_genai.dll', 29), ('openvino_intel_gpu_plugin.dll', 38)]:
                 row = source['modules']['runtime-packs/seed/' + name]
                 self.assertEqual(len(row['upstream_changes']), count)
                 self.assertIn(row['sha256'], catalog['bundle']['profiles']['512k']['native'].values())
             self.assertEqual(source['prior_native_source_kit'],
-                '7fff09191d55354cb1daaed6c2fa14fce4b5aab70ed1c8c27e0a794394dcfd3c')
+                '90a385660eabe0ca6465e66e7715e12fbe52c847766a9955992fc5d9a613b5e1')
             for native in ('openvino_genai.dll', 'openvino_intel_gpu_plugin.dll'):
                 component = source['modules']['runtime-packs/seed/' + native]
-                self.assertTrue(component['private_delta'])
+                self.assertTrue(component['upstream_changes'])
+                self.assertRegex(component['source_inputs_sha256'],r'^[0-9a-f]{64}$')
                 self.assertNotEqual(component['sha256'], component['private_base_module_sha256'])
             self.assertEqual(hashlib.sha256(files['licenses/NATIVE-SOURCES.json']).hexdigest(),
                              json.loads(files['runtime-packs/seed/manifest.json'])['native_provenance_sha256'])

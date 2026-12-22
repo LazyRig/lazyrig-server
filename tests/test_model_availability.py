@@ -9,21 +9,11 @@ from unittest.mock import patch
 from lazyrig import long_context_dev as kv, model_presets
 from lazyrig.catalog import inspect_export
 from lazyrig.config import load, restore_settings, validate
-from support import Service, packed_expert_graph, ngram_expert_fixture
+from support import Service, expert_files
 from test_core import wait_job
 from test_image_edits import full_qwen_fixture
 from test_server_contract import fixture_export
 from test_service_placement import hardware_config
-
-
-def expert_files(root):
-    root.mkdir()
-    (root / 'config.json').write_text('{"text_config":{"num_experts":8}}')
-    packed_expert_graph(root, 'openvino_language_model', ngram=True)
-    ngram_expert_fixture(root)
-    for name in ('openvino_tokenizer', 'openvino_detokenizer'):
-        (root / (name + '.xml')).write_text('<net/>')
-        (root / (name + '.bin')).write_bytes(b'fixture')
 
 
 class RestoredExports(unittest.TestCase):

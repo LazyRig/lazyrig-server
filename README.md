@@ -1,4 +1,4 @@
-# LazyRig Server v0.43.1
+# LazyRig Server v0.44
 
 **Local chat, vision and image generation in one browser workspace.**
 
@@ -11,31 +11,36 @@ choose their devices from the same interface.
 
 [Download LazyRig Server](https://github.com/LazyRig/lazyrig-server/releases) · [Getting started](docs/GETTING-STARTED.md) · [Connect a client](docs/CONNECTING.md)
 
-**Already have LazyRig?** [Back up your settings and upgrade](docs/UPGRADING.md) before starting the new version.
+**Upgrading from v0.43.1?** [Back up your installation](docs/UPGRADING.md) and install `LazyRig_Server_v0.44.zip` once. The older dashboard updates OpenVINO only. From v0.44 you can use the dashboard for compatible LazyRig app updates.
 
-**Qwen4:** [Runtime, compatible exports, and recommended B60 settings](docs/QWEN4.md).
+![LazyRig v0.44 Models dashboard with sample models, device controls and illustrative Model activity](docs/images/tutorial/v044-models.png)
+
+## New in v0.44
+
+- **More room for Chat.** The redesigned dashboard works on desktop and mobile. Maximize the conversation, open history in a drawer and find token counts alongside each reply.
+- **Read replies as they arrive.** Chat can show new text between database saves, reducing writes during long answers. Reload to reconnect to a running job. [How Chat saves replies](docs/GETTING-STARTED.md#chat-persistence)
+- **Organize history in batches.** Select a range of conversations or folders with Shift-click, or select rows by touch. Review the count before deleting. You can keep a folder’s chats in Unfiled. [Manage conversations](docs/GETTING-STARTED.md#manage-conversations)
+- **Switch conversations without reloading a model.** Opening history keeps the current model in memory. Chat prefers a compatible loaded model for the next turn. You can still choose another model.
+- **Choose where the attention cache lives.** On compatible Windows systems, [K/V offload (Experimental)](docs/KV-OFFLOAD.md) supports U4, U8, FP16 and BF16 storage on more cache layouts. Leave placement on Automatic or choose how many banks to keep in RAM. Stock OpenVINO remains the default.
+
+## Update LazyRig from the dashboard
+
+Click the **version badge** next to **Server online**, then choose **Check for updates**. On smaller screens, open **Runtime and client** to find the badge. The amber arrow appears when a check finds a newer release.
+
+![Server online and the amber update arrow on the v0.44 version badge](docs/images/tutorial/v044-app-badge.png)
+
+**Example only.** v0.45 is a hypothetical newer release.
+
+![LazyRig Server update dialog comparing installed v0.44 with an example v0.45 and offering Download update](docs/images/tutorial/v044-app-update.png)
+
+Select **Download update** to verify the Server ZIP. When your jobs have finished and models are unloaded, choose **Install and restart**. The tab that started the update refreshes after the new build is healthy. [OpenVINO updates](docs/RUNTIME-UPDATES.md) stay separate. To return to an older LazyRig version, [install it manually with compatible data](docs/UPGRADING.md#rollback).
 
 ## What you can do
 
-- **Chat and use vision.** Choose a local language model, ask a question or attach a picture for a vision model to inspect.
-- **Generate and edit images.** Choose an image model directly, or let a compatible chat model call it and continue the conversation with the result.
-- **Manage models.** Import a supported checkpoint from Hugging Face or register a local OpenVINO export. Choose the device, set the context limit and control how long each model stays loaded.
-- **Serve other applications.** Connect clients to the chat and image endpoints using the registered model alias. [Supported endpoints](docs/API.md)
-
-### New in v0.43.1
-
-- **Stream long replies with less overhead.** Chat sends new text as it arrives and reuses completed paragraphs and code blocks.
-- **Attach local files.** Use the Chat picker or drop in text PDFs, plain text or short MP4 clips. Video requires a compatible vision model. It uses ordered frames and ignores audio. Scanned documents need a separate OCR tool. [Formats and limits](docs/API.md#local-files-and-ordered-video)
-- **Continue a stopped reply.** The next request includes the visible part of the answer, even after reopening the chat. Streaming also writes less data to browser and server storage.
-- **Choose how the cache moves.** On compatible Windows systems, [K/V offload (Experimental)](docs/KV-OFFLOAD.md) can automatically move complete cache banks between GPU and system memory. Turn off Automatic for a fixed count. Stock OpenVINO remains the default.
-
-### In v0.43
-
-- **Send a picture on its own.** Choose a vision model, attach a supported image and click **Send** or press **Enter**. A question is optional.
-- **[Save model presets](docs/MODEL-SETTINGS.md#model-presets).** Keep named settings for each registered model and recall them in another browser. Check the hardware choice before applying one.
-- **Model activity.** Follow the active request in Models. With compatible runtime reporting you can also see which blocks recently received work.
-- **[K/V offload (Experimental)](docs/KV-OFFLOAD.md).** Move selected groups of attention keys and values to system RAM on eligible Intel GPUs. The default uses standard OpenVINO. Choose it per model. The checkbox keeps your current context and sampling choices. On supported indexed models, prompt reuse checks earlier images in order and includes the extracted text of attached documents.
-- **[Update the runtime](docs/RUNTIME-UPDATES.md)** independently. On the next experimental load, LazyRig checks the installed build and reports whether it supports the requested combination.
+- **Chat and use vision.** Ask a question or attach a picture. Chat also accepts [text documents, PDFs with selectable text and short MP4 clips](docs/API.md#local-files-and-ordered-video) with compatible models.
+- **Generate and edit images.** Use an image model directly or let a chat model call it and continue the conversation with the result.
+- **Manage models.** Import from Hugging Face or register a local OpenVINO export. [Save model presets](docs/MODEL-SETTINGS.md#model-presets) and inspect model activity. For Qwen4, see [runtime and sampling settings](docs/QWEN4.md).
+- **Connect a client.** Use the [OpenAI-compatible API subset](docs/API.md) from a local tool or script.
 
 ### Other features
 
@@ -44,13 +49,9 @@ choose their devices from the same interface.
 - **Klein edits and LoRA presets.** Edit a single image with FLUX.2 [klein], or enable the multi-reference preview for a compatible distilled 4B or 9B export. Select **Automatic** to follow its original proportions. Save a compatible LoRA adapter and its strength under a separate alias for generation or editing. [Klein settings](docs/IMAGE-SETTINGS.md#named-klein-lora-presets)
 - **Image annotations.** Mark an area with a pen, circle or arrow and send the marked copy back to Chat for a follow-up edit. [Annotate a picture](docs/IMAGE-SETTINGS.md#mark-a-picture-for-a-follow-up-edit)
 
-![LazyRig Models dashboard with a chat and vision model and an image model registered](docs/images/tutorial/01-models.png)
-
-*Models dashboard in v0.41 beta.*
-
 ## Start on Windows
 
-1. Use the **LazyRig_Server_v0.43.1.zip** application package. Compare its SHA-256 with the digest on the GitHub release.
+1. Use the **LazyRig_Server_v0.44.zip** application package. Compare its SHA-256 with the digest on the GitHub release.
 2. **Extract the whole ZIP** into a writable folder, then open `lazyrig-server`.
 3. Double-click **`start-server.bat`**. The first run prepares Python and installs
    dependencies; leave the console open.
@@ -94,7 +95,7 @@ In LazyRig Chat, attach a portrait first and a picture of the clothing second. A
 
 Attach pictures of the room, sofa, coffee table and floor lamp in that order. Tell the model where to place each item. For a longer example, see [Furnish a room with Qwen](docs/GETTING-STARTED.md#furnish-a-room-with-qwen).
 
-![LazyRig dashboard showing the completed four-image Qwen Image 2.1 Turbo room edit on Arc Pro B60](docs/images/tutorial/v042-qwen-b60-room-dashboard.png)
+![LazyRig Chat showing a finished room edit made with four reference images](docs/images/tutorial/v042-qwen-b60-room-dashboard.png)
 
 For adapters, see [Create a named Klein LoRA preset](docs/IMAGE-SETTINGS.md#named-klein-lora-presets).
 
@@ -148,7 +149,7 @@ model/export, runtime and driver versions, and the steps that reproduce it.
 
 ## Data and upgrades
 
-Keep your working installation and its matching data together until the new version is validated. See [application rollback](docs/UPGRADING.md#rollback) and [runtime recovery](docs/RUNTIME-UPDATES.md#offline-recovery).
+Keep your working installation and its matching data together until the new version is validated. See [restoring an older application manually](docs/UPGRADING.md#rollback) and [runtime recovery](docs/RUNTIME-UPDATES.md#offline-recovery).
 
 ## License and acknowledgements
 
@@ -159,7 +160,7 @@ Models are not bundled and retain their own licenses; see
 [distribution and source notes](docs/DISTRIBUTION.md) for the included
 Windows components and their exact license texts. Maintainers can reconstruct
 both modified native libraries from the pinned upstream inputs and the
-separate `LazyRig_Native_Source_v0.43.1.zip` kit.
+separate `LazyRig_Native_Source_v0.44.zip` kit.
 
 LazyRig is an independent project and is not affiliated with or endorsed by Intel.
 OpenVINO is a trademark of Intel Corporation or its subsidiaries.

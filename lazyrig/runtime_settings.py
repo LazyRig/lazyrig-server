@@ -476,7 +476,14 @@ def pipeline_properties(genai, model):
         # creates internally. Preserve explicit opt-outs and legacy zero intervals.
         if hasattr(scheduler, "enable_prefix_caching"):
             reuse = options.get("enable_prefix_caching", options.get("cache_interval_multiplier") != 0)
-            scheduler.enable_prefix_caching = reuse and (not mtp_enabled(model) or mtp_supports_prefix_caching(genai))
+            if mtp_enabled(model):
+                support = mtp_supports_prefix_caching(genai)
+                # Before synchronized restore, the two caches could disagree.
+                # Unknown build strings keep the prior conservative default,
+                # while an explicit preference still reaches the runtime.
+                if support is False or (support is None and "enable_prefix_caching" not in options):
+                    reuse = False
+            scheduler.enable_prefix_caching = reuse
         if sparse_enabled:
             if not (hasattr(scheduler, "use_sparse_attention") and hasattr(scheduler, "sparse_attention_config")
                     and hasattr(genai, "SparseAttentionConfig") and hasattr(genai, "SparseAttentionMode")):

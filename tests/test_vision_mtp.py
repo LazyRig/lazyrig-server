@@ -226,13 +226,14 @@ class MTPHTTPTests(unittest.TestCase):
         for c in factory.calls:
             if c['action']=='text':self.assertEqual((c['temperature'],c['generation']['num_assistant_tokens']),(0,3))
         self.assertEqual(self.service.model('qwen-chat')['mtp']['num_assistant_tokens'],2)
-        with self.assertRaises(urllib.error.HTTPError) as error:
-            self.request('/api/chat/jobs',{'model':'qwen-chat','messages':[{'role':'user','content':'Hi'}],'temperature':.7})
-        self.assertEqual(error.exception.code,400)
+        sampled=FixtureWorkers([('Hi.', 2)])
+        self.service.scheduler.factory=sampled
+        self.service.scheduler.unload('qwen-chat', lambda *a, **kw: None)
+        self.json('/v1/chat/completions',{'model':'qwen-chat','messages':[{'role':'user','content':'Hi'}],'temperature':.7})
+        self.assertEqual(next(c['temperature'] for c in sampled.calls if c['action']=='text'), .7)
 
     def test_mtp_conflicts_and_missing_head_fail_explicitly(self):
-        for extra in [{'generation':{'temperature':.7}},
-                      {'mtp':{'enabled':True,'num_assistant_tokens':0}},{'mtp':{'enabled':'true'}},
+        for extra in [{'mtp':{'enabled':True,'num_assistant_tokens':0}},{'mtp':{'enabled':'true'}},
                       {'mtp':{'enabled':True,'pause_prefix_caching':'true'}}]:
             with self.subTest(extra=extra),self.assertRaises(urllib.error.HTTPError):
                 self.request('/api/settings',{'model':'qwen-chat','mtp':{'enabled':True},**extra})

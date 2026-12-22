@@ -160,7 +160,8 @@ def run(service, job, image_model, llm, prompt, params, editing, fixed_size, can
         generation['stop_strings'] = []
         mtp = mtp_request(llm, {})
         if mtp['enabled']:
-            generation.update(temperature=0, num_assistant_tokens=mtp['num_assistant_tokens'])
+            generation.update(temperature=llm.get('generation', {}).get('temperature', 0),
+                              num_assistant_tokens=mtp['num_assistant_tokens'])
         reporter.start_text(llm['id'], 'prompt_enhancement', prepared['context'])
         final, last_notice = None, 0
         for item in worker.run({'action': 'text', 'prepared': prepared, 'tools_enabled': False,
