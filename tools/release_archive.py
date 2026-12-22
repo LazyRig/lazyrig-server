@@ -49,7 +49,7 @@ PINNED_ASSETS = {
     'NOTICE':
         '92ee7e68518011fdd775195bf77c91bfe80b2b219622e915a5a38eea84c64e32',
     'licenses/COMPONENTS.json':
-        'bcb0891ae7e77e5801bb697051a3aee7d21d3df79e271df248d6fa59f1ea58f1',
+        '6f1b7e4a4cebe0c8ef13cea4f5c0adb1be0a5a8dbd70f7fd0f721de6a0ed7568',
     'licenses/NATIVE-SOURCES.json':
         'a8cded0d0777873df301bb294a4539cf956ea7cb78226874237b7296e2399c32',
     'licenses/native/OpenCL/cl_headers/LICENSE':

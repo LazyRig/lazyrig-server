@@ -317,6 +317,8 @@ Ask the model to place the sofa against the back wall, center the table in front
 
 In **Chat & vision**, choose a compatible Qwen-Image-2.1 or Turbo export under **Conversation settings → Image tool** to let your chat model request the edit. You can also use the **Edit image** task directly. Attach one to ten pictures, check their numbers, and use **Picture 1**, **Picture 2** and so on in the prompt. Give each reference a role. For example, with a jacket photo and a fabric swatch, ask “Keep the cut, pose and background from Picture 1. Change the jacket to the fabric pattern in Picture 2.” A different prompt can use another picture to guide the background, pose or color palette. API clients can send the same inputs, in order, to `POST /v1/images/edits`. [Image API](API.md)
 
+![LazyRig v0.42 showing the furnished room and the four reference images in the Edit image task](images/tutorial/v042-qwen-b60-room-dashboard.png)
+
 Multi-picture edits require OpenVINO GenAI `2026.5.1.0.dev20261116` or a compatible newer build. If Chat shows **Open Update runtime**, use it to install a compatible version and return to the same conversation. In direct **Edit image**, submit the restored draft. For a blocked call made by the chat model, use **Retry edit**. The [runtime guide](RUNTIME-UPDATES.md#qwen-image-21-multi-image-editing) explains version selection and restart.
 
 The following example uses all ten slots to demonstrate placement and reference order.

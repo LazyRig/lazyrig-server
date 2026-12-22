@@ -1,8 +1,8 @@
 {
-  "build": "20261222.10",
+  "build": "20261222.13",
   "components": {
     "app": {
-      "origin": "LazyRig contributors, v0.44 build 20261222.10",
+      "origin": "LazyRig contributors, v0.44 build 20261222.13",
       "retain": [
         "LICENSE",
         "NOTICE",
