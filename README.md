@@ -13,27 +13,24 @@ choose their devices from the same interface.
 
 **Upgrading from v0.43.1?** [Back up your installation](docs/UPGRADING.md) and install `LazyRig_Server_v0.44.zip` once. The older dashboard updates OpenVINO only. From v0.44 you can use the dashboard for compatible LazyRig app updates.
 
-![LazyRig v0.44 Models dashboard with sample models, device controls and illustrative Model activity](docs/images/tutorial/v044-models.png)
+![LazyRig v0.44 Models dashboard with device controls and live model activity during generation](docs/images/tutorial/v044-models.png)
 
 ## New in v0.44
 
 - **More room for Chat.** The redesigned dashboard works on desktop and mobile. Maximize the conversation, open history in a drawer and find token counts alongside each reply.
 - **Read replies as they arrive.** Chat can show new text between database saves, reducing writes during long answers. Reload to reconnect to a running job. [How Chat saves replies](docs/GETTING-STARTED.md#chat-persistence)
 - **Organize history in batches.** Select a range of conversations or folders with Shift-click, or select rows by touch. Review the count before deleting. You can keep a folder’s chats in Unfiled. [Manage conversations](docs/GETTING-STARTED.md#manage-conversations)
-- **Switch conversations without reloading a model.** Opening history keeps the current model in memory. Chat prefers a compatible loaded model for the next turn. You can still choose another model.
 - **Choose where the attention cache lives.** On compatible Windows systems, [K/V offload (Experimental)](docs/KV-OFFLOAD.md) supports U4, U8, FP16 and BF16 storage on more cache layouts. Leave placement on Automatic or choose how many banks to keep in RAM. Stock OpenVINO remains the default.
 
 ## Update LazyRig from the dashboard
 
 Click the **version badge** next to **Server online**, then choose **Check for updates**. On smaller screens, open **Runtime and client** to find the badge. The amber arrow appears when a check finds a newer release.
 
-![Server online and the amber update arrow on the v0.44 version badge](docs/images/tutorial/v044-app-badge.png)
+![Version badge with an amber arrow indicating an available update](docs/images/tutorial/v044-app-badge.png)
 
-**Example only.** v0.45 is a hypothetical newer release.
+![LazyRig update dialog before publication showing v0.44 installed, v0.43.1 as the latest release and the app up to date](docs/images/tutorial/v044-app-update.png)
 
-![LazyRig Server update dialog comparing installed v0.44 with an example v0.45 and offering Download update](docs/images/tutorial/v044-app-update.png)
-
-Select **Download update** to verify the Server ZIP. When your jobs have finished and models are unloaded, choose **Install and restart**. The tab that started the update refreshes after the new build is healthy. [OpenVINO updates](docs/RUNTIME-UPDATES.md) stay separate. To return to an older LazyRig version, [install it manually with compatible data](docs/UPGRADING.md#rollback).
+When an update is available, select **Download update** to verify the Server ZIP. When your jobs have finished and models are unloaded, choose **Install and restart**. The tab that started the update refreshes after the new build is healthy. [OpenVINO updates](docs/RUNTIME-UPDATES.md) stay separate. To return to an older LazyRig version, [install it manually with compatible data](docs/UPGRADING.md#rollback).
 
 ## What you can do
 
@@ -87,15 +84,11 @@ or AMD GPU backend. See [device and memory settings](docs/MODEL-SETTINGS.md).
 
 In LazyRig Chat, attach a portrait first and a picture of the clothing second. Ask to change the outfit while keeping the face and background. For the optional multi-reference preview, choose a compatible distilled FLUX.2 [klein] export.
 
-![LazyRig Chat showing the hoodie edit request and both reference images](docs/images/tutorial/v042-04-klein-hoodie-edit-request.png)
-
 [See the full example in Getting started](docs/GETTING-STARTED.md#request-an-edit-in-chat).
 
 ### Furnish a room from four pictures
 
 Attach pictures of the room, sofa, coffee table and floor lamp in that order. Tell the model where to place each item. For a longer example, see [Furnish a room with Qwen](docs/GETTING-STARTED.md#furnish-a-room-with-qwen).
-
-![LazyRig Chat showing a finished room edit made with four reference images](docs/images/tutorial/v042-qwen-b60-room-dashboard.png)
 
 For adapters, see [Create a named Klein LoRA preset](docs/IMAGE-SETTINGS.md#named-klein-lora-presets).
 
@@ -107,8 +100,6 @@ import a JSON configuration or `.mcpb` bundle. Click **Connect**, then select
 the connection for the conversation.
 Tool calls ask for approval by default. The [MCP guide](docs/MCP.md) covers
 connection setup, bundle imports and permissions.
-
-![Blender MCP returning a cottage viewport screenshot inside LazyRig Chat](docs/images/tutorial/v042-03-blender-view-check-result.png)
 
 [Try a Blender request](docs/MCP.md#blender-example-request-and-result).
 
