@@ -1,4 +1,7 @@
-# Upgrading to LazyRig Server v0.44
+# Upgrading to LazyRig Server v0.44.1
+
+**From v0.44**, use the version badge to check for an app update. This fix
+ships with the app. Keep your current OpenVINO installation.
 
 **From v0.43.1, install the Server ZIP once.** Its dashboard can update
 OpenVINO only. [Back up first](#before-you-start), then use a
@@ -52,7 +55,7 @@ A saved temperature of 0 stays at 0 on upgrade. Earlier previews stored the same
 
 ## Switch safely
 
-1. Verify `LazyRig_Server_v0.44.zip` against the supplied SHA-256. Extract the full `lazyrig-server` folder to a separate short, writable path. Keep the old installation intact.
+1. Verify `LazyRig_Server_v0.44.1.zip` against the supplied SHA-256. Extract the full `lazyrig-server` folder to a separate short, writable path. Keep the old installation intact.
 2. Put a **copy** of the stopped data in the new installation. With external data or config, point the new launcher at a separate copy. Check any relative model paths. Model files can stay in place. Never run two versions against one live database.
 3. Start `start-server.bat` on Windows or `./start-server.sh` on Linux. The new folder needs its own environment. Initial setup may require the network. Leave the old `.venv`, `.runtime` and worker views in their original location. A new installation has its own runtime history.
 4. Confirm the dashboard version, aliases, devices, settings, output locations and model paths before using the server. Start with a short stock request. Registrations are preserved. Changing application versions does not opt existing models into [K/V offload (Experimental)](KV-OFFLOAD.md). Your existing device budgets remain as saved. Selecting a preset changes the form. The model changes only when you save the model settings. Back up server settings to keep your named model presets.
@@ -93,4 +96,4 @@ Install an older LazyRig version manually. The dashboard offers upgrades only.
 
 Stop the new server and keep any new outputs or exported conversations separately. Start the original installation at its original path with its **matching pre-upgrade data** and previous startup options. Restore both from the stopped backup if necessary. A newer settings file can contain experimental placement choices an older app cannot interpret. Do not point the old application at the upgraded data.
 
-To keep v0.44 and return a model to standard execution, turn off **K/V offload (Experimental)**, save and load it again. To keep the application and restore the previous official packages, use **Revert and restart**. This requires retained recovery files in the same installation. [Runtime recovery](RUNTIME-UPDATES.md#offline-recovery) leaves model settings alone.
+To keep v0.44.1 and return a model to standard execution, turn off **K/V offload (Experimental)**, save and load it again. To keep the application and restore the previous official packages, use **Revert and restart**. This requires retained recovery files in the same installation. [Runtime recovery](RUNTIME-UPDATES.md#offline-recovery) leaves model settings alone.

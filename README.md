@@ -1,4 +1,4 @@
-# LazyRig Server v0.44
+# LazyRig Server v0.44.1
 
 **Local chat, vision and image generation in one browser workspace.**
 
@@ -11,9 +11,17 @@ choose their devices from the same interface.
 
 [Download LazyRig Server](https://github.com/LazyRig/lazyrig-server/releases) · [Getting started](docs/GETTING-STARTED.md) · [Connect a client](docs/CONNECTING.md)
 
-**Upgrading from v0.43.1?** [Back up your installation](docs/UPGRADING.md) and install `LazyRig_Server_v0.44.zip` once. The older dashboard updates OpenVINO only. From v0.44 you can use the dashboard for compatible LazyRig app updates.
+**Using v0.44?** Click the version badge and choose **Check for updates** to get the long-context generation fix. It ships with the app, so you can keep your current OpenVINO installation.
+
+**Upgrading from v0.43.1?** [Back up your installation](docs/UPGRADING.md) and install `LazyRig_Server_v0.44.1.zip` once. The older dashboard updates OpenVINO only. From v0.44 you can use the dashboard for compatible LazyRig app updates.
 
 ![LazyRig v0.44 Models dashboard with device controls and live model activity during generation](docs/images/tutorial/v044-models.png)
+
+## New in v0.44.1
+
+[Organize conversations](docs/GETTING-STARTED.md#manage-conversations) by dragging a selection into a folder or beside another conversation. You can also drag several folders together to reorder them.
+
+Long replies can generate faster with [K/V offload (Experimental)](docs/KV-OFFLOAD.md). The bundled Windows worker avoids copying the full position history at every decoding step. Models, cache precision and placement settings stay the same.
 
 ## New in v0.44
 
@@ -48,7 +56,7 @@ When an update is available, select **Download update** to verify the Server ZIP
 
 ## Start on Windows
 
-1. Use the **LazyRig_Server_v0.44.zip** application package. Compare its SHA-256 with the digest on the GitHub release.
+1. Use the **LazyRig_Server_v0.44.1.zip** application package. Compare its SHA-256 with the digest on the GitHub release.
 2. **Extract the whole ZIP** into a writable folder, then open `lazyrig-server`.
 3. Double-click **`start-server.bat`**. The first run prepares Python and installs
    dependencies; leave the console open.
@@ -151,7 +159,7 @@ Models are not bundled and retain their own licenses; see
 [distribution and source notes](docs/DISTRIBUTION.md) for the included
 Windows components and their exact license texts. Maintainers can reconstruct
 both modified native libraries from the pinned upstream inputs and the
-separate `LazyRig_Native_Source_v0.44.zip` kit.
+separate `LazyRig_Native_Source_v0.44.1.zip` kit.
 
 LazyRig is an independent project and is not affiliated with or endorsed by Intel.
 OpenVINO is a trademark of Intel Corporation or its subsidiaries.

@@ -1,8 +1,9 @@
 # Distribution and source notes
 
-The v0.44 application includes the December 21 Windows components.
-The embedded native build ID identifies their original compilation and
-stays unchanged in the pinned manifest and source kit.
+LazyRig v0.44.1 keeps the December 21 Windows wheel set. The bundled
+experimental runtime uses a corrected GenAI library and the unchanged
+v0.44 Intel GPU plugin. The native build ID identifies this matched pair.
+The upstream revision and wheel versions are unchanged.
 
 Use the [component inventory](../licenses/COMPONENTS.json) to look up the
 origin and notices for each file in the Server and Source ZIPs. Both include
@@ -19,7 +20,7 @@ the Server ZIP. It does not contain a complete native development checkout,
 a build of the official runtime, or the local changes as C++ patch files.
 Repacking the application does not recompile the native libraries.
 
-The separate `LazyRig_Native_Source_v0.44.zip` provides the changes to the
+The separate `LazyRig_Native_Source_v0.44.1.zip` provides the changes to the
 two replacement libraries, source and dependency checksums, build instructions,
 notices and hash checks. Initial source acquisition requires network access. Its README lists the exact upstream
 inputs to supply. It contains neither the complete upstream trees nor the
@@ -29,7 +30,7 @@ recorded inputs. A new binary still needs its own validation.
 The native input record is part of the runtime identity. The companion kit
 contains all 67 modified files, the full input digests and source verification
 tools. For this distribution its SHA-256 is
-`6480df033e9beeaa58ae2bb26db8bcd70ac6bca089bdf6683f9ccd70d76908bd`.
+`199fb4590695106ef0af774baad58cf05c70c8e74f817466580c5232b1b79cd6`.
 
 The [native input record](../licenses/NATIVE-SOURCES.json) identifies the
 upstream revisions, changed upstream paths, build inputs, compiler and

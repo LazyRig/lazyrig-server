@@ -80,7 +80,7 @@ and full-model quality observations.
 python tools/build_release.py
 ```
 
-The default build creates `dist/LazyRig_Server_v0.44.zip` for end users.
+The default build creates `dist/LazyRig_Server_v0.44.1.zip` for end users.
 It includes the runnable application, setup files, user guides and licenses. It
 excludes tests, development tools, CI configuration and maintainer documents.
 
@@ -97,7 +97,7 @@ Only the application Source ZIP retains the three new README captures.
 
 The source archive includes the reviewed prebuilt DLLs, their notices, the
 activity observer source and its ITT reference. The replacement OpenVINO
-libraries are prebuilt inputs. The separate `LazyRig_Native_Source_v0.44.zip`
+libraries are prebuilt inputs. The separate `LazyRig_Native_Source_v0.44.1.zip`
 contains the changes and reconstruction instructions for those inputs. Rebuilding the application does not regenerate
 or sign them. Keep them unchanged and follow [the pack process](docs/RUNTIME-PACKAGING.md)
 when a native revision is required. Build in a clean checkout with the

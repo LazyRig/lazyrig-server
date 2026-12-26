@@ -977,13 +977,11 @@ def bootstrap_native(identity):
     os.environ["OPENVINO_TOKENIZERS_PATH_GENAI"] = str(site / "openvino_tokenizers/lib/openvino_tokenizers.dll")
     if identity["kv_family"] == TILED_INDEXED:
         os.environ.update({
-        "LR_R4B_POSITION_IDS_REF_512K": "1",
         "LR_OV_QSA_PREFILL_STAGE": "1",
         "LR_OV_QSA_HIER_TOPK": "1",
         "LR_R4B_TEXT_EMBED_TILE": "16384",
         "LR_R4B_NGRAM_TILE_4096": "1",
         "LR_R4B_NGRAM_DEDUP": "1",
-        "LR_R4B_POSITION_IDS_REF": "1",
         })
         if identity["prefix_caching"]:
             os.environ["LR_D11_LA_COMMIT_ONLY"] = "1"

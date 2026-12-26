@@ -47,11 +47,11 @@ RUNTIME_MODULES = {
 # collect arbitrary DLLs, caches or local pack revisions from a working tree.
 PINNED_ASSETS = {
     'NOTICE':
-        '92ee7e68518011fdd775195bf77c91bfe80b2b219622e915a5a38eea84c64e32',
+        '80086ba2a490d06827045161f8689f948079c3b21d59cc9de10e96d96fdbc96d',
     'licenses/COMPONENTS.json':
-        '6f1b7e4a4cebe0c8ef13cea4f5c0adb1be0a5a8dbd70f7fd0f721de6a0ed7568',
+        '2529a2587ef3371f977ce23a6c9aa0a81a8f8cc270f0ee81b09000059ed4f391',
     'licenses/NATIVE-SOURCES.json':
-        'a8cded0d0777873df301bb294a4539cf956ea7cb78226874237b7296e2399c32',
+        'b4beb823b0a163d0ba9002deb2f478c0f2adc596dfca5680e7294d8ae0dab75a',
     'licenses/native/OpenCL/cl_headers/LICENSE':
         '3ddf9be5c28fe27dad143a5dc76eea25222ad1dd68934a047064e56ed2fa40c5',
     'licenses/native/OpenVINO/cm-sort-MIT.txt':
@@ -111,9 +111,9 @@ PINNED_ASSETS = {
     'licenses/vendors/openvino_tokenizers-2027.0.0.0.dev20261221.dist-info/third-party-programs.txt':
         '2ff6b0591db27bd4fe22dc00312309f1eaae7fc79a8c3a84fbc2c1522cf9f8a4',
     'runtime-packs/seed/manifest.json':
-        'e3ead8f230fcc6a18a59c879a12caf0b04dc17977338c80f050231dce5de389d',
+        '7ce38300cf746a6743a6a011693f4c7a168ff93cf34aeec88e96978fdbb21652',
     'runtime-packs/seed/openvino_genai.dll':
-        'ea4c491c29837708fc8becd56ee5ceffb7dddb1bccc040df4661021e03253847',
+        '4314871547e6524bfcbc6ca976a20af3c7b2dcb37ba400cf104a3a34f592aae5',
     'runtime-packs/seed/openvino_intel_gpu_plugin.dll':
         '0ebf758f4a326fb0ad1e95427871ed3a497c3083a3770736270e2d327eb6518a',
 }

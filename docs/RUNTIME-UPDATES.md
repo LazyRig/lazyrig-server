@@ -49,7 +49,7 @@ After initial setup, an offline first switch can use `.runtime/pair-wheelhouse`.
 | openvino_genai-2027.0.0.0.dev20261221-3067-cp313-cp313-win_amd64.whl | 48093411305cfac8374a75c2ecf8c40c40f54336c43afb838604147da39ea477 |
 | openvino_tokenizers-2027.0.0.0.dev20261221-py3-none-win_amd64.whl | 1b6a59c3b07001ce96955a380de3bdc2b1f6b0b3866eff2f5a1bf44d9ffe3366 |
 
-The SHA-256 of `runtime-packs/seed/manifest.json` is `e3ead8f230fcc6a18a59c879a12caf0b04dc17977338c80f050231dce5de389d`. Check the ZIP digest on the GitHub release before first use. No test keys, online publisher or automatic background updates are enabled.
+The SHA-256 of `runtime-packs/seed/manifest.json` is `7ce38300cf746a6743a6a011693f4c7a168ff93cf34aeec88e96978fdbb21652`. Check the ZIP digest on the GitHub release before first use. No test keys, online publisher or automatic background updates are enabled.
 
 ## Console equivalents
 

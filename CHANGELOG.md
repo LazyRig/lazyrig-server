@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.44.1
+
+- Drag selected conversations together to reorder them or move them into a folder. Drag selected folders to reorder them with their contents. Items keep their order in the sidebar.
+- Fixed a slowdown when generating replies with long prompts using **K/V offload (Experimental)** on Windows. The worker reads the position shape directly instead of copying the full history at every decoding step.
+- Update LazyRig from the version badge in v0.44 or install the new Server ZIP. The official OpenVINO packages, Intel GPU plugin, model files and settings are unchanged.
+
 ## v0.44
 
 ### Dashboard and Chat

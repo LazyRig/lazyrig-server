@@ -1,4 +1,4 @@
-"""Build the v0.44 Server and Source ZIPs from this illustrated checkout.
+"""Build the v0.44.1 Server and Source ZIPs from this illustrated checkout.
 
 The standalone Source ZIP ships release_archive.py under the command name
 build_release.py. Both routes use the same documentation and asset rules.
@@ -61,8 +61,9 @@ def _project(destination, root, source):
                 prefix, header, earlier = path.read_bytes().partition(b'\n## v0.43\n')
                 current, marker, history = earlier.partition(b'## v0.42.1\n')
                 entry = notes.read_bytes()
-                if (not prefix.startswith(b'# Changelog\n\n## v0.44\n') or not header or not marker
-                        or b'\n## ' in current or prefix.count(b'\n## ') != 2 or b'\n## v0.43.1\n' not in prefix or not entry.startswith(b'## v0.43\n')
+                if (not prefix.startswith(b'# Changelog\n\n## v0.44.1\n') or not header or not marker
+                        or b'\n## ' in current or prefix.count(b'\n## ') != 3
+                        or b'\n## v0.44\n' not in prefix or b'\n## v0.43.1\n' not in prefix or not entry.startswith(b'## v0.43\n')
                         or b'\n## ' in entry):
                     raise ValueError('Review the changelog editions before building a new release')
                 body = prefix + b'\n' + entry.rstrip() + b'\n\n' + marker + history

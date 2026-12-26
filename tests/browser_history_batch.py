@@ -134,6 +134,150 @@ def confirm(page):
     expect(page.locator('#chat-selection-bar')).not_to_be_visible()
 
 
+def exercise_drags(page, passed):
+    def row(key):
+        return page.locator(f'#chat-threads :is([data-thread="{key}"],[data-folder-toggle="{key}"])')
+
+    def layout():
+        return page.locator('#chat-threads').evaluate("""el=>{
+          const ids=group=>[...group.querySelectorAll('[data-thread]')].map(b=>b.dataset.thread);
+          return [...el.querySelectorAll('[data-folder-drop]')].map(g=>[g.dataset.folderDrop,ids(g)]);
+        }""")
+
+    def drag(source, destination, edge=None):
+        target = row(destination)
+        point = None if not edge else {'x': 24, 'y': 3 if edge == 'before' else target.bounding_box()['height'] - 3}
+        row(source).drag_to(target, target_position=point)
+        expect(page.locator('#chat-threads .is-dragging,#chat-threads .is-drop-target,'
+                            '#chat-threads .is-drop-before,#chat-threads .is-drop-after')).to_have_count(0)
+
+    def moved():
+        expect(page.locator('#chat-selection-bar')).to_be_hidden()
+
+    def reload_and_check():
+        saved = layout()
+        page.reload()
+        show_chat(page)
+        assert layout() == saved
+        ordered = page.evaluate("JSON.parse(localStorage.getItem('lazyrig.history-order.v1'))")
+        keys = [key for folder, children in saved for key in children]
+        assert len(keys) == len(set(keys)) == 14
+        assert sorted(ordered['threadIds']) == sorted(keys)
+        assert ordered['folderIds'] == [group for group, _ in saved if group]
+        memberships = records(page, 'memberships')
+        threads = records(page)
+        for folder, children in saved:
+            for key in children:
+                assert threads[key]['folderId'] == memberships[key]['folderId'] == (folder or None)
+                assert threads[key]['messages'] == original[key]['messages']
+                assert threads[key]['updated'] == original[key]['updated']
+
+    original = records(page)
+    row('c03').click()
+    row('c01').click(modifiers=['Shift'])
+    prior = layout()
+    assert chosen(page) == ['c01', 'c02', 'c03']
+    drag('c02', 'c01', 'before')
+    drag('c00', 'c04', 'after')
+    row('c02').drag_to(page.locator('#chat-composer'))
+    assert layout() == prior and chosen(page) == ['c01', 'c02', 'c03']
+    drag('c02', 'c05', 'after')
+    moved()
+    assert layout()[-1][1] == ['c00', 'c04', 'c05', 'c01', 'c02', 'c03']
+    reload_and_check()
+    passed('A reverse Shift range moves as a block from its middle row. Self, unselected and outside drags do nothing.')
+
+    begin(page, 'f02', folder=True)
+    pick(page, 'f01').click()
+    prior = layout()
+    drag('f02', 'f01', 'before')
+    # Child buttons are inert in folder mode. Drop at the actual child's
+    # screen coordinates so the browser chooses the hit target.
+    start, end = row('f01').bounding_box(), row('f00b').bounding_box()
+    page.mouse.move(start['x'] + 24, start['y'] + 12)
+    page.mouse.down()
+    page.mouse.move(end['x'] + 24, end['y'] + 12, steps=10)
+    page.mouse.move(end['x'] + 24, end['y'] + 13)
+    page.mouse.up()
+    assert layout() == prior and chosen(page) == ['f01', 'f02']
+    drag('f02', 'f00', 'before')
+    moved()
+    assert layout() == [prior[1], prior[2], prior[0], prior[3], prior[4]]
+    assert records(page, 'folders')['f01']['collapsed']
+    reload_and_check()
+    passed('Selected folders keep their contents, order and collapsed state. Dropping on a child never nests folders.')
+
+    row('c04').click()
+    page.locator('#chat-prompt').fill('Unsaved text stays here')
+    begin(page, 'c04')
+    pick(page, 'f00b').click()
+    pick(page, 'f02a').click()
+    assert chosen(page) == ['f02a', 'f00b', 'c04']
+    drag('f00b', 'f03')
+    moved()
+    expect(row('f03')).to_have_attribute('aria-expanded', 'true')
+    assert dict(layout())['f03'] == ['f03a', 'f03b', 'f02a', 'f00b', 'c04']
+    expect(row('c04')).to_have_attribute('aria-current', 'true')
+    expect(row('f03')).to_have_attribute('aria-current', 'location')
+    expect(page.locator('#chat-prompt')).to_have_value('Unsaved text stays here')
+    reload_and_check()
+    expect(page.locator('#chat-prompt')).to_have_value('Unsaved text stays here')
+    passed('Conversations from different groups enter a collapsed folder in sidebar order. Active chat and draft survive reload.')
+
+    begin(page, 'c04')
+    pick(page, 'f03a').click()
+    pick(page, 'c05').click()
+    drag('c05', 'c00', 'before')
+    moved()
+    assert dict(layout())[''] == ['f03a', 'c04', 'c05', 'c00', 'c01', 'c02', 'c03']
+    assert dict(layout())['f03'] == ['f03b', 'f02a', 'f00b']
+    reload_and_check()
+    passed('A mixed selection returns to Unfiled at the drop edge with no duplicate or missing entries.')
+
+    page.locator('#chat-history-search').fill('Oak')
+    begin(page, 'c00')
+    pick(page, 'c02').click()
+    prior = layout()
+    drag('c00', 'c04', 'before')
+    assert layout() == prior and chosen(page) == ['c00', 'c02']
+    page.locator('#chat-history-search').fill('')
+    pick(page, 'c00').click()
+    pick(page, 'c01').click()
+    before = records(page, 'memberships')
+    page.evaluate("""() => {
+      const put=IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put=function(value,...rest){
+        if(this.name==='memberships' && value.id==='c01'){this.transaction.abort();return;}
+        return put.call(this,value,...rest);
+      };
+    }""")
+    drag('c00', 'f01')
+    expect(page.locator('#toast')).to_contain_text('Could not move conversations')
+    assert records(page, 'memberships') == before and layout() == prior
+    assert records(page, 'folders')['f01']['collapsed']
+    reload_and_check()
+    passed('Search blocks reordering. An aborted group move preserves all members, collapsed state and ranks.')
+
+    # A second tab moved a member after we selected the group.
+    begin(page, 'c00')
+    pick(page, 'c01').click()
+    peer = page.context.new_page()
+    peer.goto(page.url)
+    show_chat(peer)
+    peer.locator('[data-thread="c01"]').drag_to(peer.locator('[data-folder-toggle="f00"]'))
+    expect(peer.locator('[data-folder="f00"] [data-thread="c01"]')).to_be_visible()
+    peer.close()
+    drag('c00', 'f01')
+    expect(page.locator('#toast')).to_contain_text('History changed')
+    saved = records(page, 'memberships')
+    assert saved['c00']['folderId'] is None and saved['c01']['folderId'] == 'f00'
+    assert records(page, 'folders')['f01']['collapsed']
+    page.reload()
+    show_chat(page)
+    assert 'c01' in dict(layout())['f00'] and 'c00' in dict(layout())['']
+    passed('A real move in a second tab invalidates the whole stale selection without overwriting the other tab.')
+
+
 def main():
     output = Path(os.environ.get('HISTORY_BATCH_QA_OUTPUT', 'test-results/history-batch'))
     output.mkdir(parents=True, exist_ok=True)
@@ -172,6 +316,10 @@ def main():
             checks.append(text)
 
         try:
+            page = seed(count=4, current='c04')
+            exercise_drags(page, passed)
+            page.context.close()
+
             page = seed(current='f00a')
             original = row_style(page, 'f00a')
             folder = row_style(page, 'f00')

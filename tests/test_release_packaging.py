@@ -163,8 +163,8 @@ class SplitArchiveTests(unittest.TestCase):
                 self.assertNotIn('images/tutorial/', text, name)
                 self.assertNotRegex(text, r'!\[[^\]]*\]\([^)]+\)|(?i:<img)\b', name)
             for guide in ('README.md', 'docs/DISTRIBUTION.md', 'THIRD_PARTY_NOTICES.md'):
-                self.assertIn(b'LazyRig_Native_Source_v0.44.zip', archive[guide], guide)
-            self.assertIn(b'6480df033e9beeaa58ae2bb26db8bcd70ac6bca089bdf6683f9ccd70d76908bd', archive['docs/DISTRIBUTION.md'])
+                self.assertIn(b'LazyRig_Native_Source_v0.44.1.zip', archive[guide], guide)
+            self.assertIn(b'199fb4590695106ef0af774baad58cf05c70c8e74f817466580c5232b1b79cd6', archive['docs/DISTRIBUTION.md'])
         self.assertFalse(any(name.startswith(('maintainer/', 'tests/', '.github/')) for name in files))
         for name in ('CONTRIBUTING.md', 'CREATOR-START-HERE.md', 'requirements-dev.txt',
                      'tools/build_release.py', 'docs/VALIDATION.md', 'docs/PUBLISHING.md'):
@@ -269,9 +269,9 @@ class SplitArchiveTests(unittest.TestCase):
             source = json.loads(files['licenses/NATIVE-SOURCES.json'])
             self.assertEqual(groups['build'], __build__)
             # The dashboard can change without rebuilding the tested native worker.
-            self.assertEqual(groups['native_build'], '20261222.6-dev')
+            self.assertEqual(groups['native_build'], '20261225.1')
             for name, digest in {
-                'openvino_genai.dll': 'ea4c491c29837708fc8becd56ee5ceffb7dddb1bccc040df4661021e03253847',
+                'openvino_genai.dll': '4314871547e6524bfcbc6ca976a20af3c7b2dcb37ba400cf104a3a34f592aae5',
                 'openvino_intel_gpu_plugin.dll': '0ebf758f4a326fb0ad1e95427871ed3a497c3083a3770736270e2d327eb6518a',
             }.items():
                 self.assertEqual(hashlib.sha256(files['runtime-packs/seed/' + name]).hexdigest(), digest)
@@ -281,6 +281,13 @@ class SplitArchiveTests(unittest.TestCase):
             guide = files['docs/RUNTIME-UPDATES.md'].decode('utf-8')
             self.assertIn(f'The SHA-256 of `runtime-packs/seed/manifest.json` is `{seed}`', guide)
             self.assertIs(catalog['preview'], True)
+            self.assertEqual(catalog['revision'], 9)
+            self.assertEqual(source['source_kit_sha256'],
+                             '199fb4590695106ef0af774baad58cf05c70c8e74f817466580c5232b1b79cd6')
+            self.assertNotIn(b'LR_R4B_POSITION_IDS_REF', files['lazyrig/long_context_dev.py'])
+            genai = source['modules']['runtime-packs/seed/openvino_genai.dll']
+            self.assertEqual(genai['upstream_changes']['src/cpp/src/continuous_batching/model_runner.hpp']['after'],
+                             '959e36d7f8515e639fc837dca387428dbd61e55ff0c028d5a42a0abc58c68fdf')
             self.assertEqual(catalog['features']['live_placement'], 1)
             self.assertEqual(catalog['features']['indexed_image_prefix'], 1)
             self.assertIs(catalog['features']['mtp_prefix'], False)
@@ -293,11 +300,12 @@ class SplitArchiveTests(unittest.TestCase):
                 self.assertEqual(len(row['upstream_changes']), count)
                 self.assertIn(row['sha256'], catalog['bundle']['profiles']['512k']['native'].values())
             self.assertEqual(source['prior_native_source_kit'],
-                '90a385660eabe0ca6465e66e7715e12fbe52c847766a9955992fc5d9a613b5e1')
+                '6480df033e9beeaa58ae2bb26db8bcd70ac6bca089bdf6683f9ccd70d76908bd')
             for native in ('openvino_genai.dll', 'openvino_intel_gpu_plugin.dll'):
                 component = source['modules']['runtime-packs/seed/' + native]
                 self.assertTrue(component['upstream_changes'])
-                self.assertRegex(component['source_inputs_sha256'],r'^[0-9a-f]{64}$')
+                self.assertEqual(component['source_inputs_sha256'],
+                                 '4ed3b18287dfc0299330a2577ab8cd3c16d3c559dd4d3aaf6bc1a5b3ada88df9')
                 self.assertNotEqual(component['sha256'], component['private_base_module_sha256'])
             self.assertEqual(hashlib.sha256(files['licenses/NATIVE-SOURCES.json']).hexdigest(),
                              json.loads(files['runtime-packs/seed/manifest.json'])['native_provenance_sha256'])

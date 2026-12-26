@@ -185,20 +185,61 @@ window.Chat = (() => {
     const id=threadFolder(t),folderIds=orderedFolders().map(f=>f.id),threadIds=orderedThreads().map(item=>item.id);
     writeHistoryOrder(id?ahead(id,folderIds):folderIds,ahead(t.id,threadIds));
   }
-  function reorderHistory(kind,id,targetId,after){
+  function reorderHistory(kind,moving,targetId,after){
     const folderIds=orderedFolders().map(f=>f.id),threadIds=orderedThreads().map(t=>t.id);
-    const ids=kind==='folder'?folderIds:threadIds,from=ids.indexOf(id);
-    if(from<0||id===targetId||!ids.includes(targetId))return;
-    ids.splice(from,1);ids.splice(ids.indexOf(targetId)+(after?1:0),0,id);
-    writeHistoryOrder(folderIds,threadIds);renderThreads();
+    const ids=kind==='folder'?folderIds:threadIds,rest=ids.filter(id=>!moving.has(id));
+    if(ids.length-rest.length!==moving.size)return;
+    // A group dropped on the folder itself goes after its existing conversations.
+    const index=targetId?rest.indexOf(targetId):rest.length;
+    if(index<0)return;
+    const at=index+(targetId&&after?1:0);
+    const ordered=[...rest.slice(0,at),...moving,...rest.slice(at)];
+    if(kind==='folder')writeHistoryOrder(ordered,threadIds);
+    else writeHistoryOrder(folderIds,ordered);
   }
   async function revealFolder(id){const f=folders.get(id);if(f?.collapsed){const next={...f,collapsed:false};await updateStored(next,'folders');folders.set(id,next);}}
-  async function moveThread(id,folderId){
+  async function moveThreads(ids,folderId,targetId){
     if(folderId&&!folders.has(folderId))throw new Error('That folder no longer exists.');
-    const t=threads.get(id);if(!t)throw new Error('That conversation no longer exists.');
-    if(threadFolder(t)===folderId)return;
-    await updateStored({id:t.id,folderId},'memberships');t.folderId=folderId;if(t.id===current)selectThreadFolder(t);await save(t).catch(storageError);
-    await revealFolder(folderId);
+    const moved=[];
+    for(const id of ids){
+      const t=threads.get(id);
+      if(!t)throw new Error('That conversation no longer exists.');
+      if(threadFolder(t)!==folderId)moved.push(id);
+    }
+    if(!moved.length)return;
+    // Commit all membership changes and the folder reveal together. A stale
+    // source or destination must abort the move before the order changes.
+    const folder=await new Promise((resolve,reject)=>{
+      const tx=folderDb.transaction(['folders','memberships'],'readwrite');
+      const groups=tx.objectStore('folders'),members=tx.objectStore('memberships');
+      let destination,stale=false;
+      const changed=()=>{stale=true;tx.abort();};
+      if(folderId){
+        const read=groups.get(folderId);
+        read.onsuccess=()=>{
+          if(!read.result)return changed();
+          destination=read.result;
+          if(destination.collapsed){destination.collapsed=false;groups.put(destination);}
+        };
+      }
+      for(const id of targetId?[...ids,targetId]:ids){
+        const read=members.get(id);
+        read.onsuccess=()=>{
+          const t=threads.get(id);
+          if(!t||!read.result||read.result.folderId!==threadFolder(t))return changed();
+          if(id!==targetId&&read.result.folderId!==folderId)members.put({id,folderId});
+        };
+      }
+      tx.oncomplete=()=>resolve(destination);
+      tx.onabort=()=>reject(new Error(stale?'History changed. Reload before moving conversations.':'Could not move conversations.'));
+    });
+    if(folder&&folders.has(folderId))folders.set(folderId,folder);
+    for(const id of moved){
+      const t=threads.get(id);
+      if(t){t.folderId=folderId;if(id===current)selectThreadFolder(t);}
+    }
+    // Queue the legacy mirror without delaying the rank write on large attachments.
+    mirrorFolder(moved,folderId).catch(storageError);
   }
   function renderThreads(){
     const historyTop=$('#chat-threads').scrollTop;
@@ -252,7 +293,7 @@ window.Chat = (() => {
     updateNewChatDestination();
     syncHistoryRows();
   }
-  let historyDrag=null;
+  let historyDrag=null,movingHistory=false;
   const historyDragType='application/x-lazyrig-history';
   const historyList=$('#chat-threads');
   // An anchor is an ID in rendered order, never a row index or a viewport position.
@@ -301,7 +342,7 @@ window.Chat = (() => {
         if(b.parentElement.inert!==(pickMode==='folder'))b.parentElement.inert=pickMode==='folder';
         if(busy!==b.disabled){
           b.disabled=busy;
-          b.title=busy?'Stop or finish this conversation before deleting it.':b.textContent;
+          b.title=busy?'Stop or finish this conversation before selecting it.':b.textContent;
         }
       }
     }
@@ -379,7 +420,10 @@ window.Chat = (() => {
     for(const el of historyList.querySelectorAll('.is-drop-target,.is-drop-before,.is-drop-after'))
       el.classList.remove('is-drop-target','is-drop-before','is-drop-after');
   }
-  function clearHistoryDrag(){historyDrag=null;clearHistoryDrop();historyList.querySelector('.is-dragging')?.classList.remove('is-dragging');}
+  function clearHistoryDrag(){
+    historyDrag=null;clearHistoryDrop();
+    for(const row of historyList.querySelectorAll('.is-dragging'))row.classList.remove('is-dragging');
+  }
   function historyDrop(event){
     if(!historyDrag)return null;
     const source=historyDrag,thread=event.target.closest('.thread-row'),heading=event.target.closest('.history-folder-row');
@@ -387,21 +431,31 @@ window.Chat = (() => {
     if(source.kind==='folder'){
       if(!heading)return null;
       const id=heading.querySelector('[data-folder-toggle]').dataset.folderToggle;
-      return id===source.id?null:{el:heading,id};
+      return source.ids.has(id)?null:{el:heading,id};
     }
     const folderId=folderArea?.dataset.folderDrop||null;
     if(thread){
       const id=thread.querySelector('[data-thread]').dataset.thread;
+      if(source.picking&&source.ids.has(id))return null;
       return {el:thread,id,folderId};
     }
-    return folderArea&&threadFolder(threads.get(source.id))!==folderId?{el:folderArea,folderId}:null;
+    return folderArea&&(source.origins.size>1||!source.origins.has(folderId))?{el:folderArea,folderId}:null;
   }
   const dropAfter=(event,el)=>{const box=el.getBoundingClientRect();return event.clientY>=box.top+box.height/2;};
   historyList.addEventListener('dragstart',e=>{
-    const button=e.target.closest('[data-thread],[data-folder-toggle]');if(!button||!ready||pickMode||$('#chat-history-search').value.trim()){e.preventDefault();return;}
-    const kind=button.dataset.thread?'thread':'folder',id=button.dataset.thread||button.dataset.folderToggle;
-    historyDrag={kind,id};closeThreadMenu();e.dataTransfer.effectAllowed='move';e.dataTransfer.setData(historyDragType,id);
-    button.closest('.thread-row,.history-folder-row').classList.add('is-dragging');
+    const button=e.target.closest('[data-thread],[data-folder-toggle]');
+    if(!button||!ready||movingHistory||$('#chat-history-search').value.trim()){e.preventDefault();return;}
+    const kind=button.dataset.thread?'thread':'folder',id=rowId(button);
+    // Use the displayed order across folders, independent of the click order
+    // and of which selected row the user grabs.
+    if(pickMode&&(kind!==pickMode||!picks.has(id))){e.preventDefault();return;}
+    const rows=pickMode?visibleRows(kind).filter(b=>picks.has(rowId(b))):[button];
+    if(pickMode&&rows.length!==picks.size){e.preventDefault();return;}
+    const ids=new Set(rows.map(rowId));
+    const origins=new Set(rows.map(b=>b.closest('[data-folder-drop]')?.dataset.folderDrop||null));
+    historyDrag={kind,id,ids,origins,picking:pickMode};closeThreadMenu();
+    e.dataTransfer.effectAllowed='move';e.dataTransfer.setData(historyDragType,id);
+    for(const row of rows)row.closest('.thread-row,.history-folder-row').classList.add('is-dragging');
   });
   historyList.addEventListener('dragover',e=>{
     const drop=historyDrop(e);clearHistoryDrop();if(!drop)return;
@@ -412,14 +466,22 @@ window.Chat = (() => {
   historyList.addEventListener('dragleave',e=>{if(!historyList.contains(e.relatedTarget))clearHistoryDrop();});
   historyList.addEventListener('drop',async e=>{
     const source=historyDrag,drop=historyDrop(e);if(!source||!drop)return;
-    e.preventDefault();const valid=e.dataTransfer.getData(historyDragType)===source.id,after=dropAfter(e,drop.el);clearHistoryDrag();if(!valid)return;
+    e.preventDefault();
+    const after=dropAfter(e,drop.el);
+    clearHistoryDrag();
+    const {kind,id,ids,picking}=source;
+    if(!ready||picking!==pickMode||e.dataTransfer.getData(historyDragType)!==id||$('#chat-history-search').value.trim())return;
+    if(picking&&(ids.size!==picks.size||[...ids].some(key=>!picks.has(key)||(kind==='thread'&&busyThread(key)))))return;
+    // Keep the short-drag click behavior outside selection mode.
+    if(kind==='thread'&&drop.id===id){if(id!==current)select(id);return;}
+    movingHistory=true;
     try{
-      if(source.kind==='folder'){reorderHistory('folder',source.id,drop.id,after);return;}
-      // Short drag on the same row behaves like a click.
-      if(drop.id===source.id){if(source.id!==current)select(source.id);return;}
-      if(threadFolder(threads.get(source.id))!==drop.folderId){await moveThread(source.id,drop.folderId);renderThreads();}
-      if(drop.id)reorderHistory('thread',source.id,drop.id,after);
+      if(kind==='thread')await moveThreads(ids,drop.folderId,drop.id);
+      if(drop.id||ids.size>1)reorderHistory(kind,ids,drop.id,after);
+      renderThreads();
+      if(picking)exitPicking();
     }catch(error){toast(error.message);}
+    finally{movingHistory=false;}
   });
   document.addEventListener('dragend',clearHistoryDrag);
   window.addEventListener('blur',clearHistoryDrag);
@@ -503,7 +565,7 @@ window.Chat = (() => {
     if(removing||removal)return;
     try{
       if(historyDialogAction==='move'){
-        await moveThread(historyDialogId,form.elements.folder_id.value||null);
+        await moveThreads([historyDialogId],form.elements.folder_id.value||null);
       }else{
         const name=form.elements.folder_name.value.trim();if(!name)throw new Error('Enter a folder name.');
         const original=folders.get(historyDialogId),id=historyDialogAction==='edit'?historyDialogId:uuid();
@@ -560,14 +622,14 @@ window.Chat = (() => {
   }
   // The separate membership store is authoritative. Only mirror folderId on
   // the latest saved row, never overwrite a newer draft or job from another tab.
-  function clearStoredFolder({ids,members}){
+  function mirrorFolder(members,folderId,previous){
     return new Promise((resolve,reject)=>{
       const tx=db.transaction('threads','readwrite'),store=tx.objectStore('threads');
       for(const id of members){
         const read=store.get(id);
         read.onsuccess=()=>{
           const t=read.result;
-          if(t&&ids.has(t.folderId)){t.folderId=null;store.put(t);}
+          if(t&&t.folderId!==folderId&&(!previous||previous.has(t.folderId))){t.folderId=folderId;store.put(t);}
         };
       }
       tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error||new Error('Could not update saved folder information'));
@@ -639,7 +701,7 @@ window.Chat = (() => {
       await removeMemberships(plan,erase);
       for(const id of ids)removedFolders.add(id);
       forgetFolders(ids);
-      if(!erase&&members.length)await clearStoredFolder(plan).catch(storageError);
+      if(!erase&&members.length)await mirrorFolder(members,null,ids).catch(storageError);
     }catch(error){
       toast(removed.size?'Conversations deleted. Folder cleanup failed. Reload to check your folders.':error.message);
     }finally{

@@ -11,7 +11,7 @@
   },
   "bundle": {
     "adaptive_kv_placement": 1,
-    "adaptive_native_overlay_sha256": "a8cded0d0777873df301bb294a4539cf956ea7cb78226874237b7296e2399c32",
+    "adaptive_native_overlay_sha256": "b4beb823b0a163d0ba9002deb2f478c0f2adc596dfca5680e7294d8ae0dab75a",
     "model_files": {
       "chat_template.jinja": {
         "bytes": 11897,
@@ -143,7 +143,7 @@
         "candidate": "D11-Adaptive-Paired-Prefill",
         "native": {
           "openvino.dll": "66964de6b777e9197f18e85945010cd2956bfc988fcb585305ea4792b8e99fd8",
-          "openvino_genai.dll": "ea4c491c29837708fc8becd56ee5ceffb7dddb1bccc040df4661021e03253847",
+          "openvino_genai.dll": "4314871547e6524bfcbc6ca976a20af3c7b2dcb37ba400cf104a3a34f592aae5",
           "openvino_intel_cpu_plugin.dll": "eddc840b3574e93b9e2769aeaeee31be4a5cab00f5b848170bdced15294db1ed",
           "openvino_intel_gpu_plugin.dll": "0ebf758f4a326fb0ad1e95427871ed3a497c3083a3770736270e2d327eb6518a",
           "openvino_ir_frontend.dll": "51a4ebde5f4d3eb25aacb492f8c67d7b47e849410eeaf9551162c77e68c4534f",
@@ -532,11 +532,11 @@
   },
   "gpu_overlay_sha256": "bc910dc7f0ed99849f1116af7489f3e2c09c1f69acc283596043965df9b3469a",
   "name": "KV offload (Experimental)",
-  "native_provenance_sha256": "a8cded0d0777873df301bb294a4539cf956ea7cb78226874237b7296e2399c32",
+  "native_provenance_sha256": "b4beb823b0a163d0ba9002deb2f478c0f2adc596dfca5680e7294d8ae0dab75a",
   "platform": "win_amd64",
   "preview": true,
   "python": "cp313",
-  "revision": 8,
+  "revision": 9,
   "schema": 1,
   "wheel_set": {
     "openvino": {

@@ -1,6 +1,6 @@
 {
-  "app_build": "20261222.6-dev",
-  "base_provenance_sha256": "df014f61eeed71b2a5ab24cc22e25f5090e75e296a790ab774c6eb8a894353fd",
+  "app_build": "20261225.1",
+  "base_provenance_sha256": "a8cded0d0777873df301bb294a4539cf956ea7cb78226874237b7296e2399c32",
   "dependencies": {
     "dep_origins": {
       "nlohmann_json": {
@@ -162,12 +162,12 @@
     },
     "runtime-packs/seed/openvino_genai.dll": {
       "amd64": true,
-      "modifications": "Live K/V placement, bounded incremental cache allocation, recoverable staged GPU growth, prefix ownership, embeddings and activity. Image-bearing prompt checks bind ordered pixels, processed features and decoder rows at complete recurrent checkpoints. Main K/V storage also supports plain BF16. The optional worker retains upstream MoE execution.",
-      "private_base_module_sha256": "6253fadf0acdbad081939be8a79978de8c6bb4b4731866d46c696a7210f03ef6",
+      "modifications": "Live K/V placement, bounded incremental cache allocation, recoverable staged GPU growth, prefix ownership, embeddings and activity. Image-bearing prompt checks bind ordered pixels, processed features and decoder rows at complete recurrent checkpoints. Main K/V storage also supports plain BF16. The optional worker retains upstream MoE execution. The position shape is read from the scheduled sequence without copying the complete position history.",
+      "private_base_module_sha256": "ea4c491c29837708fc8becd56ee5ceffb7dddb1bccc040df4661021e03253847",
       "project": "OpenVINO GenAI",
       "runtime_link": "MultiThreadedDLL",
-      "sha256": "ea4c491c29837708fc8becd56ee5ceffb7dddb1bccc040df4661021e03253847",
-      "source_inputs_sha256": "c8ea52f680d197b7d81104f1a023e3f49a6c78d26ed689074a02088a33b1252e",
+      "sha256": "4314871547e6524bfcbc6ca976a20af3c7b2dcb37ba400cf104a3a34f592aae5",
+      "source_inputs_sha256": "4ed3b18287dfc0299330a2577ab8cd3c16d3c559dd4d3aaf6bc1a5b3ada88df9",
       "upstream": "https://github.com/openvinotoolkit/openvino.genai/tree/a45ebcc715c05e66580556b225ef62d3339ea673",
       "upstream_changes": {
         "cmake/templates/vs_version.rc.in": {
@@ -235,7 +235,7 @@
           "before": null
         },
         "src/cpp/src/continuous_batching/model_runner.hpp": {
-          "after": "a1a5f6bedf62c5f7260ca4c92f01b0783f1cec3d839b7255ee2553f992d7c483",
+          "after": "959e36d7f8515e639fc837dca387428dbd61e55ff0c028d5a42a0abc58c68fdf",
           "before": "f74acaf3a4e7a33a84268019fbed626466a22f239fc90947382dde6039c676f2"
         },
         "src/cpp/src/continuous_batching/pipeline_base.cpp": {
@@ -291,11 +291,13 @@
     "runtime-packs/seed/openvino_intel_gpu_plugin.dll": {
       "amd64": true,
       "modifications": "K/V placement and synchronized graph rebinding, indexed-attention staging, hierarchical selection and direct runtime activity. Main K/V storage also supports plain BF16. The optional worker retains upstream MoE execution.",
+      "original_source_inputs_sha256": "c8ea52f680d197b7d81104f1a023e3f49a6c78d26ed689074a02088a33b1252e",
       "private_base_module_sha256": "91d66cf435829c8b5d56943882428970878f0c077e5d07c82109889299319034",
       "project": "OpenVINO Intel GPU plugin",
+      "retained_from": "v0.44",
       "runtime_link": "MultiThreadedDLL",
       "sha256": "0ebf758f4a326fb0ad1e95427871ed3a497c3083a3770736270e2d327eb6518a",
-      "source_inputs_sha256": "c8ea52f680d197b7d81104f1a023e3f49a6c78d26ed689074a02088a33b1252e",
+      "source_inputs_sha256": "4ed3b18287dfc0299330a2577ab8cd3c16d3c559dd4d3aaf6bc1a5b3ada88df9",
       "upstream": "https://github.com/openvinotoolkit/openvino/tree/b7c6867b39113879702cf29f456469b88222e017",
       "upstream_changes": {
         "cmake/developer_package/vs_version/vs_version.rc.in": {
@@ -497,8 +499,8 @@
     "toolset": "MSVC v143 14.44.35207"
   },
   "preview": true,
-  "prior_native_source_kit": "90a385660eabe0ca6465e66e7715e12fbe52c847766a9955992fc5d9a613b5e1",
+  "prior_native_source_kit": "6480df033e9beeaa58ae2bb26db8bcd70ac6bca089bdf6683f9ccd70d76908bd",
   "schema": 1,
-  "source_kit_sha256": "6480df033e9beeaa58ae2bb26db8bcd70ac6bca089bdf6683f9ccd70d76908bd",
-  "source_scope": "K/V cache placement only. Upstream expert execution is unchanged. See the pinned source kit."
+  "source_kit_sha256": "199fb4590695106ef0af774baad58cf05c70c8e74f817466580c5232b1b79cd6",
+  "source_scope": "K/V cache placement and position shape lookup. The upstream expert execution path is unchanged."
 }

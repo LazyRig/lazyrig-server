@@ -97,7 +97,7 @@ records the base, replacement digests and compatible components.
 
 - `openvino_genai.dll` modifies OpenVINO GenAI (upstream `a45ebcc715c`)
   for cache allocation and recovery, embedding preparation, multi-token
-  prediction initialization and model activity.
+  prediction initialization, position shape lookup and model activity.
 - `openvino_intel_gpu_plugin.dll` modifies the OpenVINO Intel GPU plugin
   (upstream `b7c6867b391`) for sparse selection, cache staging and activity.
 - The Windows activity observer `diagnostics/lr_live_activity.dll` is a separate
@@ -108,7 +108,7 @@ The application source archive contains the two replacement binaries as
 prebuilt inputs. Rebuilding the application package does not compile these
 native libraries. Installed Python bindings, official runtime components and
 Tokenizers retain their wheel metadata and licenses. The separate
-`LazyRig_Native_Source_v0.44.zip` provides the modified native files as
+`LazyRig_Native_Source_v0.44.1.zip` provides the modified native files as
 source overlays, the input records, build instructions and accompanying notices.
 Read [Distribution and source notes](docs/DISTRIBUTION.md) before redistributing.
 

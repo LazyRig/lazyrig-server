@@ -18,7 +18,7 @@ earlier versions of the dashboard.
 
 ### Windows
 
-1. Use the supplied **`LazyRig_Server_v0.44.zip`** package. Published builds are
+1. Use the supplied **`LazyRig_Server_v0.44.1.zip`** package. Published builds are
    available in [release assets](https://github.com/lazyrig/lazyrig-server/releases).
    Choose this named application download.
 2. Use **Extract All**, then open the extracted **`lazyrig-server`** folder.
@@ -175,6 +175,12 @@ or **Select folders**, then click or tap individual rows. Conversation ranges
 skip hidden rows. Folder ranges select folders only. Check the count before
 confirming. Removing folders keeps the chats in Unfiled unless you explicitly
 choose to delete their contents, including chats in collapsed folders.
+
+To move a selection, clear the history search first. Drag any selected row
+above or below another row of the same type. The group keeps its order in the
+sidebar. Drop selected conversations on a folder name to move them into that
+folder, or drag them back to the main list below the folders. Folders move
+with their contents and stay at the top level.
 
 ### Chat persistence
 

@@ -37,7 +37,8 @@ class IllustratedCheckoutTests(unittest.TestCase):
                     notes = (root / pack.ARCHIVE_NOTES).read_bytes().rstrip()
                     text = (root / 'CHANGELOG.md').read_bytes()
                     prefix = text.split(b'## v0.43\n', 1)[0]
-                    self.assertTrue(prefix.startswith(b'# Changelog\n\n## v0.44\n'))
+                    self.assertTrue(prefix.startswith(b'# Changelog\n\n## v0.44.1\n'))
+                    self.assertIn(b'\n## v0.44\n', prefix)
                     history = text.split(b'## v0.42.1\n', 1)[1]
                     self.assertEqual(archive.read('lazyrig-server/CHANGELOG.md'),
                                      prefix + notes + b'\n\n## v0.42.1\n' + history)
