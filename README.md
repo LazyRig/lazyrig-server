@@ -92,11 +92,15 @@ or AMD GPU backend. See [device and memory settings](docs/MODEL-SETTINGS.md).
 
 In LazyRig Chat, attach a portrait first and a picture of the clothing second. Ask to change the outfit while keeping the face and background. For the optional multi-reference preview, choose a compatible distilled FLUX.2 [klein] export.
 
+![LazyRig Chat showing the hoodie edit request and both reference images](docs/images/tutorial/v042-04-klein-hoodie-edit-request.png)
+
 [See the full example in Getting started](docs/GETTING-STARTED.md#request-an-edit-in-chat).
 
 ### Furnish a room from four pictures
 
 Attach pictures of the room, sofa, coffee table and floor lamp in that order. Tell the model where to place each item. For a longer example, see [Furnish a room with Qwen](docs/GETTING-STARTED.md#furnish-a-room-with-qwen).
+
+![Completed four-image Qwen Image 2.1 Turbo room edit on Arc Pro B60](docs/images/tutorial/v042-qwen-b60-room-dashboard.png)
 
 For adapters, see [Create a named Klein LoRA preset](docs/IMAGE-SETTINGS.md#named-klein-lora-presets).
 
@@ -108,6 +112,8 @@ import a JSON configuration or `.mcpb` bundle. Click **Connect**, then select
 the connection for the conversation.
 Tool calls ask for approval by default. The [MCP guide](docs/MCP.md) covers
 connection setup, bundle imports and permissions.
+
+![Blender MCP returning a cottage viewport screenshot inside LazyRig Chat](docs/images/tutorial/v042-03-blender-view-check-result.png)
 
 [Try a Blender request](docs/MCP.md#blender-example-request-and-result).
 
