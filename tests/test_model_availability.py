@@ -131,7 +131,7 @@ class RestoredExports(unittest.TestCase):
         self.assertNotIn('unavailable_reason', corrected)
         reopened = restore_settings(load(data_dir=self.root))['models'][0]
         self.assertEqual(reopened['placement'], self.expert['placement'])
-        self.assertEqual(reopened['path'], str(healthy))
+        self.assertEqual(reopened['path'], str(healthy.resolve(strict=True)))
 
     def test_file_checks_do_not_mask_bad_server_or_placement_settings(self):
         for changes, message in [({'host': '0.0.0.0'}, 'API key'), ({'port': 0}, 'Port'),
