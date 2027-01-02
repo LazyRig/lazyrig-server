@@ -1,4 +1,4 @@
-LazyRig Server v0.44.1
+LazyRig Server v0.44.2
 Copyright 2026 LazyRig contributors
 
 Original LazyRig code and documentation use the Apache License, Version 2.0.
@@ -17,6 +17,9 @@ preparation, draft setup, request validation, activity reporting and
 live placement of complete K/V banks, including BF16 cache validation.
 In v0.44.1, LazyRig also changed model_runner.hpp to validate the scheduled
 sequence and read the position shape without copying position history.
+
+In v0.44.2 the experimental GenAI build enables its upstream GGUF reader.
+See licenses/native/gguflib for the gguf-tools and FP16 notices.
 
 runtime-packs/seed/openvino_intel_gpu_plugin.dll
 Derived from the OpenVINO Intel GPU plugin, Intel Corporation and contributors.

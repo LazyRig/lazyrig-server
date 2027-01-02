@@ -4,6 +4,7 @@ import os
 import re
 from functools import lru_cache
 from pathlib import Path
+from . import gguf
 
 def _openvino_weight_bits(path):
     """Read the OpenVINO language graph's weight precision, never the folder name."""
@@ -34,6 +35,8 @@ def export_problem(model, *, expert_supported=None):
     """Probe only known components. Never scan or hash a model on a state poll."""
     if not model.get("path"):
         return ""
+    if gguf.native(model):
+        return gguf.problem(model)
     root = Path(model["path"])
     repair = ("Reconnect the drive or restore the export in the saved directory."
               if model.get("experimental_long_context") else
@@ -97,13 +100,18 @@ def export_problem(model, *, expert_supported=None):
 def inspect_export(directory):
     if directory is None or (isinstance(directory, str) and not directory.strip()):
         raise ValueError("Choose a model folder first.")
-    path = Path(directory).expanduser().resolve()
+    path = gguf.local_path(directory.strip().strip('"') if isinstance(directory, str) else directory)
+    if gguf.is_gguf(path) and not path.is_dir():
+        return gguf.inspect_file(path)
     if not path.is_dir():
         raise ValueError("Model directory does not exist on the server")
     xmls = list(path.rglob("*.xml"))
     irs = [p for p in xmls if p.with_suffix(".bin").is_file()]
     if not irs:
-        raise ValueError("No OpenVINO .xml/.bin model pairs found. Choose an exported OpenVINO model.")
+        file = gguf.single_file(path)
+        if file is not None:
+            return gguf.inspect_file(file)
+        raise ValueError("No OpenVINO .xml/.bin model pairs found. Choose an OpenVINO export or a GGUF file.")
     missing = [str(p.relative_to(path)) for p in xmls if not p.with_suffix(".bin").is_file()]
     if missing:
         raise ValueError("Missing .bin weights for: " + ", ".join(missing[:5]))
@@ -236,10 +244,10 @@ def is_qwen4_export(model):
         return False
 
 
-def browse(directory=None, *, lora_files=False):
+def browse(directory=None, *, lora_files=False, gguf_files=False):
     try:
-        path = Path(directory or Path.home()).expanduser().resolve()
-        if lora_files and path.is_file():
+        path = gguf.local_path(directory or Path.home())
+        if (lora_files or gguf_files) and path.is_file():
             path = path.parent
         if not path.is_dir():
             raise ValueError("Directory not found on the server")
@@ -260,7 +268,7 @@ def browse(directory=None, *, lora_files=False):
         try:
             if p.is_dir() and not p.name.startswith("."):
                 folders.append({"name": p.name, "path": str(p)})
-            elif lora_files and p.suffix == '.safetensors' and p.is_file():
+            elif ((lora_files and p.suffix == '.safetensors') or (gguf_files and gguf.is_gguf(p))) and p.is_file():
                 files.append({"name": p.name, "path": str(p)})
         except OSError:
             pass
@@ -277,4 +285,4 @@ def browse(directory=None, *, lora_files=False):
                 continue
     else:
         roots.append("/")
-    return {"path": str(path), "parent": str(path.parent), "folders": folders[:500], **({"files": files} if lora_files else {}), "roots": list(dict.fromkeys(roots))}
+    return {"path": str(path), "parent": str(path.parent), "folders": folders[:500], **({"files": files[:500]} if lora_files or gguf_files else {}), "roots": list(dict.fromkeys(roots))}

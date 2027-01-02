@@ -1,5 +1,6 @@
 """Import a local model folder, Hugging Face repository or exported-model ZIP."""
 import copy
+import hashlib
 import heapq
 import json
 import logging
@@ -19,7 +20,7 @@ from .export_activity import ExportStalled
 from .local_model_source import LocalModelSource
 from .storage import new_id
 from .worker import Cancelled
-from . import conversion, __version__
+from . import conversion, gguf, __version__
 
 TERMINAL = {"completed", "failed", "cancelled", "interrupted"}
 HISTORY_PAGE_SIZE = 20
@@ -71,6 +72,9 @@ def _provenance(job, root, checkpoint, report, source_index, documents):
         sigmas = qwen_sample_sigmas(checkpoint)
         if sigmas:
             origin["source_sample_sigmas"] = sigmas
+    if report.get("format") == "gguf":
+        origin.update(format="gguf", gguf_file=job.get("gguf_file", Path(report["path"]).name),
+                      gguf_sha256=job.get("gguf_sha256", {}), converted=False, precision="original")
     if documents:
         origin["source_documents"] = documents
     return origin
@@ -104,6 +108,72 @@ def hf_documents(manifest, prefix):
         if name.startswith(prefix) or path.parent in ancestors or legal_parent in ancestors:
             documents.append(file)
     return documents
+
+def _hf_manifest(spec, opener):
+    repo = spec["repo"]
+    if not re.fullmatch(r"[\w][\w.-]*/[\w][\w.-]*", repo, re.ASCII):
+        raise ValueError("Use a Hugging Face organization/model repository URL.")
+    endpoint = f"https://huggingface.co/api/models/{repo}/revision/{quote(spec['revision'], safe='')}?blobs=true"
+    request = urllib.request.Request(endpoint, headers={"User-Agent": "LazyRig/" + __version__})
+    with opener(request) as response:
+        return json.load(response)
+
+
+def _gguf_index(manifest, subfolder):
+    prefix = subfolder.strip("/") + "/" if subfolder else ""
+    result = {}
+    for row in manifest["siblings"]:
+        path = row["rfilename"]
+        if not path.startswith(prefix) or not gguf.is_gguf(path):
+            continue
+        name = path[len(prefix):]
+        if name in result or safe_member(name).as_posix() != name or "\0" in name:
+            raise ValueError("Invalid or repeated GGUF filename in the repository.")
+        result[name] = row
+    return result
+
+
+def _gguf_parts(name):
+    match = gguf.SHARD.fullmatch(name)
+    return gguf.part_names(name, int(match[3])) if match else [name]
+
+
+def list_gguf(spec):
+    """Resolve on explicit request only. Bind the selection to the revision the user saw."""
+    if spec["kind"] != "huggingface":
+        raise ValueError("Use a Hugging Face model URL to list native GGUF files.")
+    def open_metadata(request):
+        try:
+            return urllib.request.urlopen(request, timeout=15)
+        except OSError as exc:
+            raise ValueError(f"Could not list Hugging Face GGUF files. Check access and revision. {exc}") from exc
+
+    manifest = _hf_manifest(spec, open_metadata)
+    files = _gguf_index(manifest, spec["subfolder"])
+    choices, seen = [], set()
+    for name in sorted(files, key=str.casefold):
+        if name in seen:
+            continue
+        names = _gguf_parts(name)
+        seen.update(names)
+        missing = next((n for n in names if n not in files), None)
+        size = sum(files[n].get("size") or files[n].get("lfs", {}).get("size", 0) for n in names if n in files)
+        choices.append({"file": names[0], "parts": len(names), "size_bytes": size, "missing": missing})
+    return {"revision": manifest["sha"], "files": choices}
+
+
+def _gguf_selection(manifest, spec):
+    files = _gguf_index(manifest, spec["subfolder"])
+    name = spec["gguf_file"]
+    if name not in files:
+        raise ValueError("Selected GGUF file not found at this revision. List files and choose again.")
+    names = _gguf_parts(name)
+    for part in names:
+        if part not in files:
+            raise ValueError(f"Missing GGUF shard {part} in this repository.")
+    first = files[names[0]]["rfilename"]
+    return [files[n] for n in names], first[:first.rfind("/") + 1], True
+
 
 def hf_files(manifest, subfolder):
     """Return a single export root, or source weights. Avoid duplicate formats."""
@@ -142,7 +212,9 @@ def hf_files(manifest, subfolder):
             continue
         files.append(f)
     if not exported and not any(f["rfilename"].endswith(".safetensors") for f in files):
-        raise ValueError("No supported source weights found. Choose a Safetensors HF model or an OpenVINO export (GGUF and pickle-only checkpoints are not converted).")
+        if any(gguf.is_gguf(name) for name in names):
+            raise ValueError("No Safetensors weights for conversion. Choose a GGUF file in Imports or register a local .gguf directly.")
+        raise ValueError("No supported source weights found. Choose a Safetensors HF model or an OpenVINO export (pickle-only checkpoints are not converted).")
     return files, prefix, exported
 
 def safe_member(name):
@@ -177,6 +249,10 @@ def source_spec(url, revision="main", subfolder=""):
         path = Path(url).expanduser()
         if not path.is_absolute():
             raise ValueError("Enter an HTTP(S) URL or an absolute model folder path on the server")
+        if gguf.is_gguf(path) and not path.is_dir():
+            if subfolder:
+                raise ValueError("A local GGUF file does not take a subfolder.")
+            return {"kind": "local", "path": gguf.local_path(path), "subfolder": ""}
         if not path.is_dir():
             raise ValueError("Source folder does not exist on the server. Choose the downloaded model folder.")
         subfolder = subfolder.replace("\\", "/")
@@ -190,6 +266,11 @@ def source_spec(url, revision="main", subfolder=""):
         parts = [unquote(s) for s in u.path.strip("/").split("/")]
         if len(parts) < 2:
             raise ValueError("Use a Hugging Face model repository URL")
+        if len(parts) >= 5 and parts[2] in {"blob", "resolve"} and gguf.is_gguf(parts[-1]):
+            name = "/".join(parts[4:])
+            safe_member(name)
+            return {"kind": "huggingface", "url": url, "repo": "/".join(parts[:2]),
+                    "revision": parts[3], "subfolder": "", "gguf_file": name}
         if len(parts) > 2:
             if parts[2] != "tree" or len(parts) < 4:
                 raise ValueError("Use a repository URL or /tree/revision/subfolder URL")
@@ -267,7 +348,7 @@ class DownloadManager:
                 registration = job.get("registration")
                 if registration:
                     alias = registration["id"]
-                    if any(m["id"] == alias and Path(m["path"]) == dest for m in self.service.config["models"]):
+                    if any(m["id"] == alias and Path(m["path"]) == Path(report["path"]) for m in self.service.config["models"]):
                         job["model_id"] = alias
                     else:
                         job["registration_error"] = "Model saved before restart. Use Register saved model to finish registration."
@@ -360,11 +441,24 @@ class DownloadManager:
 
     def start(self, body):
         spec = source_spec(body.get("url"), body.get("revision", "main"), body.get("subfolder", ""))
+        selected = body.get("gguf_file")
+        if selected:
+            if (spec["kind"] != "huggingface" or not isinstance(selected, str) or not gguf.is_gguf(selected)
+                    or selected != spec.get("gguf_file", selected) or safe_member(selected).as_posix() != selected):
+                raise ValueError("Choose one relative Hugging Face GGUF filename.")
+            spec["gguf_file"] = selected
+            if body.get("gguf_revision"):
+                revision = body["gguf_revision"]
+                if not isinstance(revision, str) or not re.fullmatch("[0-9a-f]{40}", revision):
+                    raise ValueError("Invalid GGUF revision. List files again.")
+                spec["revision"] = revision
         if not body.get("destination"):
             raise ValueError("Choose a destination directory on the server")
         dest = Path(body["destination"]).expanduser().resolve()
         if spec["kind"] == "local":
             folder = spec["path"]
+            if gguf.is_gguf(folder) and not folder.is_dir():
+                raise ValueError("Register this local GGUF in place using Add model. No import or conversion is needed.")
             if dest.is_relative_to(folder) or folder.is_relative_to(dest):
                 raise ValueError("Choose a separate output folder outside the source model folder.")
         precision = body.get("precision", "fp16").lower()
@@ -409,7 +503,10 @@ class DownloadManager:
                    "precision": precision, "conversion": body.get("conversion", "auto"),
                    "requested_profile": body.get("profile", "auto"), "requested_task": body.get("task", "auto"),
                    "registration": registration, "log": [], "converted": False}
-            if ratio is not None:
+            if spec.get("gguf_file"):
+                job.update(gguf_file=spec["gguf_file"], source_format="gguf", precision="original",
+                           conversion="never", task="text-generation", gguf_sha256={})
+            elif ratio is not None:
                 job["ratio"] = ratio
             cancel = threading.Event()
             thread = threading.Thread(target=self._run, args=(job, spec, cancel), daemon=True)
@@ -495,7 +592,7 @@ class DownloadManager:
                         raise
                     if cancel.wait(5 * (2 ** attempt)):
                         raise Cancelled()
-        def fetch(url, target, expected=None):
+        def fetch(url, target, expected=None, *, native=False, expected_sha=None):
             target.parent.mkdir(parents=True, exist_ok=True)
             job["file"] = target.name
             report_log("Downloading " + target.name)
@@ -503,6 +600,7 @@ class DownloadManager:
                 if cancel.is_set():
                     raise Cancelled()
                 received = 0
+                digest = hashlib.sha256() if native else None
                 request = urllib.request.Request(url, headers={"User-Agent": "LazyRig/" + __version__})
                 with open_url(request) as response, target.open("wb") as out:
                     advertised = response.headers.get("Content-Length")
@@ -515,9 +613,16 @@ class DownloadManager:
                         if job["bytes"] > maximum:
                             raise ValueError("Download exceeds configured size limit")
                         out.write(chunk)
+                        if digest:
+                            digest.update(chunk)
                         if time.monotonic() - last_save[0] > .3:
                             self.save(job); last_save[0] = time.monotonic()
                 if size is None or received == size:
+                    if digest:
+                        actual = digest.hexdigest()
+                        if expected_sha and actual != expected_sha:
+                            raise ValueError(f"GGUF SHA-256 mismatch for {target.name}. No model was registered.")
+                        job["gguf_sha256"][target.name] = actual
                     job.pop("retry", None)
                     return
                 job["bytes"] -= received
@@ -547,18 +652,21 @@ class DownloadManager:
                     if local.revision:
                         job["revision"] = local.revision
                 else:
-                    repo, revision = spec["repo"], spec["revision"]
-                    request = urllib.request.Request(f"https://huggingface.co/api/models/{repo}/revision/{quote(revision, safe='')}?blobs=true", headers={"User-Agent": "LazyRig/" + __version__})
-                    with open_url(request) as response:
-                        manifest = json.load(response)
+                    repo = spec["repo"]
+                    manifest = _hf_manifest(spec, open_url)
+                    if (spec.get("gguf_file") and re.fullmatch("[0-9a-f]{40}", spec["revision"])
+                            and spec["revision"] != manifest["sha"]):
+                        raise ValueError("The selected GGUF revision changed. List files again.")
                     job["revision"] = manifest["sha"]
                     base_url = f"https://huggingface.co/{repo}/resolve/{job['revision']}/"
-                files, prefix, exported = hf_files(manifest, spec["subfolder"])
+                native = bool(spec.get("gguf_file"))
+                files, prefix, exported = (_gguf_selection(manifest, spec) if native
+                                           else hf_files(manifest, spec["subfolder"]))
                 documents = hf_documents(manifest, prefix)
                 document_names = {f["rfilename"] for f in documents}
                 files = [f for f in files if f["rfilename"] not in document_names]
                 transfers = files + documents
-                job["source_format"] = "openvino" if exported else "huggingface"
+                job["source_format"] = "gguf" if native else "openvino" if exported else "huggingface"
                 if not exported and job["conversion"] == "never":
                     raise ValueError("This is a source model. Enable automatic conversion, or choose an OpenVINO export.")
                 if not local:
@@ -576,7 +684,8 @@ class DownloadManager:
                     else:
                         suffix = "" if metadata_file else "?download=true"
                         size = entry.get("size", entry.get("lfs", {}).get("size"))
-                        fetch(base_url + quote(name, safe="/") + suffix, target, size)
+                        fetch(base_url + quote(name, safe="/") + suffix, target, size,
+                              native=native and name not in document_names, expected_sha=entry.get("lfs", {}).get("sha256"))
                 # Download architecture metadata first so the correct environment is ready
                 # before transferring tens of gigabytes of source weights.
                 for filename in ("config.json", "model_index.json"):
@@ -584,7 +693,8 @@ class DownloadManager:
                     if entry:
                         receive(entry, content / filename, metadata_file=True)
                         metadata[filename] = json.loads((content / filename).read_text(encoding="utf-8"))
-                job["profile"] = conversion.select_profile(metadata.get("model_index.json", {}), job["requested_profile"])
+                job["profile"] = ("Native GGUF" if native else
+                                  conversion.select_profile(metadata.get("model_index.json", {}), job["requested_profile"]))
                 if not exported:
                     job["task"] = conversion.conversion_task(metadata.get("config.json", {}), metadata.get("model_index.json", {}), manifest.get("pipeline_tag"), job["requested_task"])
                 if not exported and not local:
@@ -625,6 +735,8 @@ class DownloadManager:
                     if candidates:
                         root = candidates[0]
             report = inspect_export(root)
+            if spec.get("gguf_file") and (report.get("format") != "gguf" or report["gguf_parts"] != len(files)):
+                raise ValueError("The downloaded content does not match the selected GGUF variant.")
             # ZIPs may have legal documents outside the enclosing export folder.
             # Preserve original paths so different notices never overwrite each other.
             if spec["kind"] == "zip":
@@ -651,11 +763,11 @@ class DownloadManager:
             if dest.exists():
                 dest.rmdir()  # succeeds only for an empty directory
             root.rename(dest)
-            report["path"] = str(dest)
+            report["path"] = str(dest / Path(report["path"]).relative_to(root))
             job.update(inspection=report, file="")
             if job["registration"]:
                 try:
-                    model = self.service.register({**job["registration"], "path": str(dest)}, from_download=True)
+                    model = self.service.register({**job["registration"], "path": report["path"]}, from_download=True)
                     job["model_id"] = model["id"]
                 except Exception as exc:
                     job["registration_error"] = str(exc) + ". Model saved; use Register to retry."

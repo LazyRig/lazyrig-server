@@ -1,0 +1,91 @@
+{
+  "application_abi": "lazyrig-d11-win-cp313-v1",
+  "build": {
+    "GGUF_frontend": "Linked from the exact OpenVINO wheel. Checked by digest, installed file identity and loaded module path.",
+    "GPU": "Unchanged pinned module from v0.44.1",
+    "GenAI": "ENABLE_GGUF=ON. Byte-identical builds in two clean build directories, same verified stage and toolchain."
+  },
+  "channel": "Private Windows release candidate. Bundled files only.",
+  "contract_sha256": "3a3eadde6d0f594df53380040702793c8d242aae3ac704db0c2d973b2c6144c5",
+  "controls": [
+    "Stock and experimental workers in separate processes, official imports, native file identity and hard links.",
+    "Dashboard load, stream, function call, cancel, recovery, unload and restart in an isolated installation.",
+    "Two native GGUFs, unchanged source digests. Moving host banks observed in both. Fixed placement verified from bound tensor receipts.",
+    "Stable package mismatch and changed file refused. Offline wheel mismatch refused. Revert and matching reinstall verified.",
+    "Independent MTP and vision tests, changed image cold and identical image reuse. MTP plus reuse refused.",
+    "Long completions matched context digests and changed closing answers. The last pair uses a 512-token request reserve."
+  ],
+  "date_utc": "2026-12-30",
+  "native_kit": "2b84c3bbd403fceac55971cdefedccceef6da1de7cc021cec7737d89c8c3679d",
+  "native_tests": {
+    "BF16": {
+      "matched_across_placement": true,
+      "prior_worker": {
+        "manual": {
+          "config_sha256": "eebb60961d40a291169eb0095c8e2169ccd1b5a62ca2eaa6876a55eb3366fa77",
+          "dense": true,
+          "indexed": true,
+          "stock_runtime": "da090ed59fd802d57b3e30cab85a5d7d95ce1445ba28bcb278bca679061ff7f5"
+        },
+        "zero": {
+          "config_sha256": "80bb0471c1dcb3c74eaf62be63f9c669f48b17646899ff8b8641afcc0b751e37",
+          "dense": true,
+          "indexed": true,
+          "stock_runtime": "da090ed59fd802d57b3e30cab85a5d7d95ce1445ba28bcb278bca679061ff7f5"
+        }
+      },
+      "stock_equal": {
+        "qa-id-plain-bf16 vs qa-id-zero-bf16": false,
+        "qa-p-small-bf16-stock vs qa-p-small-bf16-zero": false,
+        "qa-p-tiny-bf16-stock vs qa-p-tiny-bf16-zero": false
+      }
+    },
+    "LLM_stock_matches": {
+      "bonsai-u4": 9,
+      "small-f16": 9,
+      "small-u4": 9,
+      "small-u8": 9,
+      "tiny-u4": 9
+    },
+    "activity": {
+      "cleared_on_unload": true,
+      "jobs": 15,
+      "mode_count": 4,
+      "plain_after_image": true
+    },
+    "full_preset": [
+      "128 Ki input and 128 Ki reserve",
+      "384 Ki input and 128 Ki reserve"
+    ],
+    "indexed_stock_matches": {
+      "f16": 6,
+      "u4": 6,
+      "u8": 6
+    },
+    "matched_top5_steps": 945,
+    "peak_observed_host_banks": 9,
+    "peak_with_512_token_client_reserve": 523794,
+    "replay_new_answers": 3
+  },
+  "platform": {
+    "arch": "win_amd64",
+    "driver": "32.0.101.8976",
+    "gpu": "Intel(R) Arc(TM) Pro B60 Graphics",
+    "os": "Windows-11-10.0.26300-SP0",
+    "python": "3.13.9"
+  },
+  "prepared_from": "cfd310b29aa5a4608d5f3bdcc283aed237b84e2f7f01ff55a9a829c7b5c11c38",
+  "receipt_set_sha256": "935d3c076ae12c631dd06f4752b980d5408d4b35d5220c65bb87dd15d5423a70",
+  "records": 78,
+  "reviewed": true,
+  "schema": 1,
+  "scope": [
+    "Verified indicates exact file identity. Model and device checks still apply. Only the indicated Windows B60 driver was tested.",
+    "Stock and experimental LLM token IDs, scores and exposed top-five log probabilities compared on sampled prompts. No raw logits. VLM uses streamed IDs and sequence scores.",
+    "BF16 is separate. Stock indexed BF16 matched stock FP16. The paired worker preserves BF16 and matched the previous paired IR worker. Stock dense BF16 emitted repeated commas on the small GGUF direct test. Use automatic precision if uncertain. See the BF16 comparison for complete results.",
+    "The test edition used the same native modules, worker and wheel pins under the preview label. This receipt binds the new reviewed revision. No external catalog is enrolled.",
+    "Harness correction. Two post-revert checks assumed an empty cache. Existing GGUF records were retained. With a new registry the expected refusal left all previous records unmodified and the loaded native modules were verified stock.",
+    "No general guarantee for architectures, splits, projectors, different runtimes, custom builds or other devices."
+  ],
+  "source": "73268759c58e987301cb0b2d5b5f366212532df3"
+}

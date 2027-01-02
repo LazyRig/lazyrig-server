@@ -5,6 +5,7 @@ import re
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
+from . import gguf
 
 
 def _json(path):
@@ -24,8 +25,11 @@ def _choose(value, tools):
 
 def template_source(path, tokenizer, tools):
     root = Path(path)
-    metadata = _json(root / "tokenizer_config.json")
-    if tools and (root / "chat_templates" / "tool_use.jinja").is_file():
+    native = gguf.is_gguf(root) and not root.is_dir()
+    metadata = {} if native else _json(root / "tokenizer_config.json")
+    if native:
+        source = tokenizer.get_original_chat_template()
+    elif tools and (root / "chat_templates" / "tool_use.jinja").is_file():
         source = (root / "chat_templates" / "tool_use.jinja").read_text(encoding="utf-8")
     elif (root / "chat_template.jinja").is_file():
         source = (root / "chat_template.jinja").read_text(encoding="utf-8")
@@ -37,7 +41,7 @@ def template_source(path, tokenizer, tools):
             source = tokenizer.get_original_chat_template()
     if not source:
         raise ValueError("No chat template in this export. Add its original chat_template.jinja to the model folder.")
-    special = {**metadata, **_json(root / "special_tokens_map.json")}
+    special = {} if native else {**metadata, **_json(root / "special_tokens_map.json")}
     tokens = {}
     for key, value in special.items():
         if key.endswith("_token"):

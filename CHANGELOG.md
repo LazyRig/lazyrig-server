@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.44.2
+
+- Register a native text GGUF or choose one from a Hugging Face repository. Files retain their original bytes. Runtime, device and model compatibility are checked at load.
+- Eligible GGUFs can opt into experimental K/V placement with the matching Windows runtime. The new GenAI component loads the official GGUF frontend. The standard path remains the default.
+- Continue saved chats after a tool has been removed. History remains visible. A disconnected external MCP server still requires reconnection or deselection.
+- After startup and a quiet interval the server can check for a newer release. The badge arrow is informational. Checking manually, downloading and installing stay under your control.
+
 ## v0.44.1
 
 - Drag selected conversations together to reorder them or move them into a folder. Drag selected folders to reorder them with their contents. Items keep their order in the sidebar.

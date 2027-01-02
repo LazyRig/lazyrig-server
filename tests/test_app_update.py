@@ -237,3 +237,192 @@ class Stopped(unittest.TestCase):
                 update.start_helper(self.root, self.check_id, self.asset, '0' * 64)
             start.assert_not_called()
         self.check_original()
+
+
+class IdleReleaseTests(unittest.TestCase):
+    """One quiet metadata lookup per installation session and no background installation token."""
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.now = 100.0
+        clock = patch.object(update, 'time', SimpleNamespace(monotonic=lambda: self.now))
+        clock.start()
+        self.addCleanup(clock.stop)
+        self.service = s = SimpleNamespace(
+            lock=threading.RLock(), closed=False, draining=False, runtime_maintenance=False, runtime_requests=0,
+            _preparing=0, _reservations=0, running={}, _pending_terminal={}, _storage_error=None,
+            downloads=SimpleNamespace(running={}), mcp=SimpleNamespace(has_active_calls=lambda: False),
+            runtime_updater=SimpleNamespace(result={'status': 'idle'}),
+            scheduler=SimpleNamespace(condition=threading.Condition(), busy=set(), waiting=[], states={}))
+        self.updater = update.AppUpdater(s, Path(folder.name))
+        self.updater.shutdown = lambda: None
+        self.updater._enabled = lambda: True
+        self.new = a.Asset('999999.0', 42, 'a' * 64)
+        self.current = a.Asset(__version__, 42, 'b' * 64)
+        self.start = self.now + update.WARMUP_SECONDS
+        self.ready = self.start + update.QUIET_SECONDS
+
+    def tick(self, clock):
+        self.now = clock
+        self.updater.poll_idle()
+
+    def finished(self):
+        for _ in range(200):
+            with self.service.lock:
+                if not self.updater._probing and not self.service.runtime_requests:
+                    return
+            time.sleep(.01)
+        self.fail('The controlled lookup did not finish')
+
+    def test_startup_and_continuous_idle_are_both_required(self):
+        with patch.object(a, 'latest', return_value=self.new) as feed, patch.object(a, 'download') as get:
+            self.tick(self.start - 1)
+            self.tick(self.start)
+            self.tick(self.ready - .01)
+            self.updater.activity()  # Work shorter than a maintenance tick.
+            self.tick(self.ready)
+            self.tick(self.ready + update.QUIET_SECONDS - .01)
+            feed.assert_not_called()
+            self.tick(self.ready + update.QUIET_SECONDS)
+            self.finished()
+            self.assertEqual(self.updater.suggestion, self.new.version)
+            self.tick(self.ready + 10 * update.RETRY_SECONDS)
+            feed.assert_called_once_with(background=True)
+            get.assert_not_called()
+        self.assertEqual(self.updater.result, {'status': 'idle'})
+        self.assertIsNone(self.updater.asset)
+        self.assertEqual(self.updater.until, 0)
+        with self.assertRaises(ValueError):
+            self.updater.request('stage', {'check_id': '1' * 32})
+
+    def test_busy_work_and_maintenance_restart_idle_window(self):
+        s = self.service
+        controls = [(s, k, 1) for k in ('closed', 'draining', 'runtime_maintenance', 'runtime_requests', 'running',
+                                         '_preparing', '_reservations', '_pending_terminal', '_storage_error')]
+        controls += [(s.downloads, 'running', {'i': 1}), (s.scheduler, 'busy', {'j'}),
+                     (s.scheduler, 'waiting', [1]), (s.mcp, 'has_active_calls', lambda: True),
+                     (s.runtime_updater, 'result', {'status': 'checking'}),
+                     (s.scheduler, 'states', {'a': 'loading'}), (s.scheduler, 'states', {'a': 'unloading'})]
+        with patch.object(a, 'latest', return_value=self.current) as feed:
+            self.tick(self.start)
+            for obj, key, value in controls:
+                with self.subTest(key=key), patch.object(obj, key, value):
+                    self.tick(self.now + update.QUIET_SECONDS)
+                self.tick(self.now + 1)
+                self.tick(self.now + update.QUIET_SECONDS - .01)
+                feed.assert_not_called()
+            s.scheduler.states = {'resident': 'loaded'}
+            self.tick(self.now + 1)
+            self.finished()
+            feed.assert_called_once()
+            self.assertIsNone(self.updater.suggestion)
+
+    def test_no_update_is_quiet_and_schedules_nothing_more(self):
+        with patch.object(a, 'latest', return_value=self.current) as feed:
+            self.tick(self.start)
+            self.tick(self.ready)
+            self.finished()
+            self.tick(self.ready + 99999)
+            self.tick(self.now + 60)
+            feed.assert_called_once()
+            self.assertIsNone(self.updater.suggestion)
+            self.assertEqual(self.updater.result, {'status': 'idle'})
+
+    def test_offline_is_silent_with_one_later_idle_retry(self):
+        with patch.object(a, 'latest', side_effect=TimeoutError('private upstream error')) as feed:
+            self.tick(self.start)
+            self.tick(self.ready)
+            self.finished()
+            self.tick(self.ready + update.RETRY_SECONDS - .01)
+            feed.assert_called_once()
+            self.tick(self.ready + update.RETRY_SECONDS)
+            self.tick(self.now + update.QUIET_SECONDS)
+            self.finished()
+            self.tick(self.now + 99999)
+            self.tick(self.now + 60)
+            self.assertEqual(feed.call_count, 2)
+            self.assertIsNone(self.updater.suggestion)
+            self.assertEqual(self.updater.result, {'status': 'idle'})
+            self.assertFalse(self.service.runtime_requests)
+
+    def test_idle_probe_is_asynchronous_and_manual_check_joins_without_a_second_request(self):
+        entered, unblock = threading.Event(), threading.Event()
+
+        def hold(*, background):
+            self.assertTrue(background)
+            entered.set()
+            if not unblock.wait(5):
+                raise TimeoutError
+            return self.new
+
+        with patch.object(a, 'latest', side_effect=hold) as feed:
+            self.tick(self.start)
+            self.tick(self.ready)
+            try:
+                self.assertTrue(entered.wait(2))
+                self.assertEqual(self.updater.snapshot()['status'], 'idle')
+                self.assertEqual(self.service.runtime_requests, 0)
+                for _ in range(4):
+                    self.tick(self.now + 99999)
+                result = self.updater.request('check', {})
+                self.assertEqual(result['status'], 'checking')
+                self.assertEqual(self.service.runtime_requests, 1)
+            finally:
+                unblock.set()
+            self.finished()
+            feed.assert_called_once()
+            state = self.updater.snapshot()
+            self.assertEqual(state['status'], 'available')
+            self.assertEqual(state['check_id'], result['check_id'])
+            self.assertEqual(self.updater.asset, self.new)
+            self.assertEqual(self.updater.suggestion, self.new.version)
+
+    def test_owner_can_check_during_cooldown_and_suppresses_automatic_retry(self):
+        with patch.object(a, 'latest', side_effect=[OSError('offline'), self.new]) as feed:
+            self.tick(self.start)
+            self.tick(self.ready)
+            self.finished()
+            manual = self.updater.request('check', {})
+            self.finished()
+            self.assertEqual(self.updater.result['status'], 'available')
+            self.assertEqual(self.updater.result['check_id'], manual['check_id'])
+            self.tick(self.now + 10000)
+            self.tick(self.now + 60)
+            self.assertEqual(feed.call_count, 2)
+            self.assertEqual(feed.call_args.kwargs, {})
+
+    def test_unmanaged_or_pending_install_does_not_contact_feed(self):
+        for enabled in (False, True):
+            self._unsupported_case(enabled)
+
+    def _unsupported_case(self, enabled):
+        updater = update.AppUpdater(self.service, self.updater.root)
+        updater.shutdown = lambda: None
+        updater._enabled = lambda: enabled
+        with self.subTest(enabled=enabled), patch.object(a, 'latest') as feed, patch.object(
+                updater, '_pending', return_value=enabled):
+            self.now += update.WARMUP_SECONDS
+            updater.poll_idle()
+            self.now += update.QUIET_SECONDS
+            updater.poll_idle()
+            feed.assert_not_called()
+
+    def test_real_metadata_parser_enforces_background_socket_deadline_and_size(self):
+        import io
+        item = dict(name='LazyRig_Server_v999999.0.zip', browser_download_url=self.new.url,
+                    state='uploaded', size=self.new.size, digest='sha256:' + self.new.sha256)
+        valid = json.dumps(dict(tag_name='v999999.0', draft=False, prerelease=False, assets=[item])).encode()
+        for body, late in ((valid, False), (valid, True), (b'x' * (a.MAX_MANIFEST + 1), False)):
+            response = io.BytesIO(body)
+            response.status, response.headers = 200, {}
+            with patch.object(a, 'build_opener') as opener, patch.object(
+                    a, 'time', SimpleNamespace(monotonic=lambda: 0 if not late or not response.tell() else 11)):
+                opener.return_value.open.return_value = response
+                if late or body != valid:
+                    with self.assertRaises((ValueError, TimeoutError)):
+                        a.latest(background=True)
+                else:
+                    self.assertEqual(a.latest(background=True), self.new)
+                call = opener.return_value.open.call_args
+                self.assertEqual(call.args[0].full_url, a.LATEST)
+                self.assertEqual(call.kwargs['timeout'], 4)

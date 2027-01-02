@@ -29,6 +29,7 @@ USER_ASSETS = {
     'model-presets.js', 'model-activity.js', 'model-activity.css', 'imports.js', 'image-preview.js', 'mcp.js', 'client.js', 'chat.js',
 )}
 RUNTIME_MODULES = {
+    'gguf', 'gguf_kv',
     'app_archive', 'app_update', 'app_install',
     'adaptive_kv_layout', 'd11_experts', 'long_context_dev', 'live_kv', 'model_presets', 'model_activity', 'native_activity',
     'public_diagnostics', 'pair_catalog', 'pair_probe', 'pair_runtime', 'pair_update', 'runtime_overlay', 'stock_inventory',
@@ -46,12 +47,20 @@ RUNTIME_MODULES = {
 # Include only the reviewed native files and their matching notices. Never
 # collect arbitrary DLLs, caches or local pack revisions from a working tree.
 PINNED_ASSETS = {
+    'licenses/RUNTIME-QUALIFICATION.json':
+        '7d15ce96a66de47a22527fb56ad7731477e04aac99c9391a37ba082973b01b7a',
+    'licenses/native/gguflib/ATTRIBUTION.txt':
+        'b6c1a26146822c2f9f7c6d2913686f4b706a1108fbb30f3bd61c2770ba6cb404',
+    'licenses/native/gguflib/FP16-LICENSE':
+        '17e4f539024be2749ee729d1e2f01d24cef12ece8c9bf18e91a4349be29c80bf',
+    'licenses/native/gguflib/LICENSE':
+        '7cce16d2bf2e2ce6a7d70b5ecd5fb43c6409a97aa0750ff75c11823e6e8c9d05',
     'NOTICE':
-        '80086ba2a490d06827045161f8689f948079c3b21d59cc9de10e96d96fdbc96d',
+        'c96ca793ebdcacadddbc276924e78cc0f548c4c2201a575059fd4d759603e9a6',
     'licenses/COMPONENTS.json':
-        '2529a2587ef3371f977ce23a6c9aa0a81a8f8cc270f0ee81b09000059ed4f391',
+        '2cecdb281819dad0639e743b9f14997ef396fd26e7d96a860794b4fe6cfe0d11',
     'licenses/NATIVE-SOURCES.json':
-        'b4beb823b0a163d0ba9002deb2f478c0f2adc596dfca5680e7294d8ae0dab75a',
+        '68ae54a985016358347d322d64c6e33fe8973a2ee61cd5167b37aaf37c6c4b1c',
     'licenses/native/OpenCL/cl_headers/LICENSE':
         '3ddf9be5c28fe27dad143a5dc76eea25222ad1dd68934a047064e56ed2fa40c5',
     'licenses/native/OpenVINO/cm-sort-MIT.txt':
@@ -111,9 +120,9 @@ PINNED_ASSETS = {
     'licenses/vendors/openvino_tokenizers-2027.0.0.0.dev20261221.dist-info/third-party-programs.txt':
         '2ff6b0591db27bd4fe22dc00312309f1eaae7fc79a8c3a84fbc2c1522cf9f8a4',
     'runtime-packs/seed/manifest.json':
-        '7ce38300cf746a6743a6a011693f4c7a168ff93cf34aeec88e96978fdbb21652',
+        '26c0c73bb063f3b2006a727e18b33c8065b70349d9185e7743364463a2ec8b53',
     'runtime-packs/seed/openvino_genai.dll':
-        '4314871547e6524bfcbc6ca976a20af3c7b2dcb37ba400cf104a3a34f592aae5',
+        '0c1ffd12a360522e8ef76b8fa965a66740174323c0f08d03dbe657f66b1ab5e4',
     'runtime-packs/seed/openvino_intel_gpu_plugin.dll':
         '0ebf758f4a326fb0ad1e95427871ed3a497c3083a3770736270e2d327eb6518a',
 }
@@ -219,6 +228,25 @@ def _check_distribution(payload, creator):
     if seed['native_provenance_sha256'] != hashlib.sha256(native).hexdigest():
         raise ValueError('Mismatched native build provenance')
     provenance = json.loads(native)
+    if seed.get('features', {}).get('gguf_kv_layout'):
+        bundle = seed['bundle']
+        frontend = 'openvino_gguf_frontend.dll'
+        dep = provenance['dependencies']
+        if (type(bundle.get('gguf_kv_layout')) is not int or bundle['gguf_kv_layout'] != 1
+                or bundle['profiles']['512k']['native'].get(frontend) != dep['gguf_frontend']['sha256']
+                or 'GGUF' in dep['genai_modules_off'] or 'gguflib' not in dep['dep_origins']):
+            raise ValueError('Mismatch in GGUF frontend, build features or native source inputs')
+        if seed.get('preview') is not True:
+            receipt = payload.get('licenses/RUNTIME-QUALIFICATION.json', b'')
+            if not receipt or hashlib.sha256(receipt).hexdigest() != seed.get('qualification_sha256'):
+                raise ValueError('Missing or incorrect qualification digest')
+            contract = dict(seed)
+            contract.pop('qualification_sha256')
+            encoded = (json.dumps(contract, sort_keys=True, separators=(',', ':'), allow_nan=False) + '\n').encode()
+            review = json.loads(receipt)
+            if (review.get('reviewed') is not True or review.get('application_abi') != seed['abi']
+                    or review.get('contract_sha256') != hashlib.sha256(encoded).hexdigest()):
+                raise ValueError('Wrong qualification for this runtime contract')
     if provenance['app_build'] != inventory['native_build']:
         raise ValueError('Native inventory identifies another qualified build')
     records = provenance['modules']

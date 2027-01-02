@@ -484,7 +484,7 @@ async function refreshState(full){
     $('#connection').textContent='Server online';
     const versionLabel='v'+state.version.replace(/(alpha|beta)(-test)?$/, ' $1$2');
     $('#version').textContent=versionLabel;
-    window.AppUpdates?.status(true);
+    window.AppUpdates?.status(true,state.server_update_available);
     document.title='LazyRig · '+versionLabel;
     const {openvino_version, genai_version, note} = state.hardware;
     $('#backend-version').textContent = [openvino_version || note, genai_version && 'GenAI ' + genai_version].filter(Boolean).join('\n');
@@ -645,12 +645,12 @@ function renderModels(){
 async function inspectModel(id){
   const model=state.models.find(m=>m.id===id);if(!model)return;
   const dialog=$('#model-inspection-dialog');dialog.dataset.model=id;
-  dialog.innerHTML=`<div class="modal-heading"><div><h2 id="inspection-title">Model folder</h2><p class="fine">${esc(model.name||id)}</p></div>${UI.button('x','Close model inspection','data-modal-close')}</div><div class="settings-scroll"><p class="fine inspection-path">${esc(model.path)}</p><div id="model-inspection-content" role="status">Inspecting exported model…</div></div><div class="settings-footer"><button type="button" class="primary" data-modal-close>Done</button></div>`;
+  dialog.innerHTML=`<div class="modal-heading"><div><h2 id="inspection-title">Model files</h2><p class="fine">${esc(model.name||id)}</p></div>${UI.button('x','Close model inspection','data-modal-close')}</div><div class="settings-scroll"><p class="fine inspection-path">${esc(model.path)}</p><div id="model-inspection-content" role="status">Inspecting exported model…</div></div><div class="settings-footer"><button type="button" class="primary" data-modal-close>Done</button></div>`;
   UI.open(dialog);
   try{
     const result=await api('/api/models/inspect',{path:model.path});
     if(!dialog.open||dialog.dataset.model!==id)return;
-    $('#model-inspection-content').innerHTML=`<div class="grid two"><div><div class="eyebrow">ARCHITECTURE</div><p>${esc(result.architecture)}</p></div><div><div class="eyebrow">PIPELINE</div><p>${esc(result.pipeline)}</p></div><div><div class="eyebrow">IR COMPONENTS</div><p>${esc(result.ir_components)}</p></div><div><div class="eyebrow">SIZE ON DISK</div><p>${fmtMemory(Number(result.size_bytes||0)/1024**3)} GiB</p></div></div><p class="fine">${esc(result.validation)}</p>`;
+    $('#model-inspection-content').innerHTML=`<div class="grid two"><div><div class="eyebrow">ARCHITECTURE</div><p>${esc(result.architecture)}</p></div><div><div class="eyebrow">PIPELINE</div><p>${esc(result.pipeline)}</p></div><div><div class="eyebrow">${result.format==='gguf'?'GGUF FILES':'IR COMPONENTS'}</div><p>${esc(result.gguf_parts??result.ir_components)}</p></div><div><div class="eyebrow">SIZE ON DISK</div><p>${fmtMemory(Number(result.size_bytes||0)/1024**3)} GiB</p></div></div><p class="fine">${esc(result.validation)}</p>`;
   }catch(error){if(dialog.open&&dialog.dataset.model===id){$('#model-inspection-content').textContent=error.message;}}
 }
 function filterModels(){
@@ -1094,11 +1094,12 @@ function experimentalControls(lc,on,banks) {
   const trial=(d.status==='Incompatible'?'Retry with Load after fixing the dependency, or switch off for stock.':
                d.passed||d.status==='Verified'?'':'Try experimental on your next Load. A failed check leaves this model unloaded.');
   if(lc.blocked)return '<div class="r4b-control"><label class="checkbox"><input id="long-context-switch" role="switch" type="checkbox" '+(on?'checked':'')+'>K/V offload (Experimental)</label><p class="fine" role="alert">'+esc(lc.blocked)+'</p><p id="r4b-save-note" class="fine" role="status">Turn off experimental mode and save to restore stock settings.</p></div>';
+  const nativeNote=lc.native_gguf?'Native GGUF. Enabling K/V verifies the decoder graph and reads the whole file.':'';
   const bankCount=Number.isInteger(banks)?banks:0;
   const dense=lc.bank_kind==='dense';
   return '<div class="r4b-control">'+
     '<label class="checkbox"><input id="long-context-switch" role="switch" type="checkbox" aria-describedby="d11-compatibility" '+(on?'checked':'')+'>K/V offload (Experimental)</label>'+
-    '<p class="fine" id="d11-compatibility" role="status">'+esc([d.reference,d.status,d.message,trial].filter(Boolean).join(' · '))+'</p>'+
+    '<p class="fine" id="d11-compatibility" role="status">'+esc([d.reference,d.status,d.message,trial,nativeNote].filter(Boolean).join(' · '))+'</p>'+
     (on?'<label class="kv-placement-switch" for="kv-placement-auto"><span>Automatic K/V placement</span>'+
       '<input type="checkbox" role="switch" class="switch-track" id="kv-placement-auto" name="kv_adaptive" aria-describedby="kv-mode-help kv-mode-warning" '+(lc.adaptive!==false?'checked':'')+'></label>'+
       '<p class="fine" id="kv-mode-help"></p><p class="fine placement-warning" id="kv-mode-warning" role="status" hidden></p>'+
@@ -1424,13 +1425,14 @@ async function saveExperimental(form,model,registered,lc) {
   if(edit)payload.registration_edit=edit;
   const button=form.querySelector('[type="submit"]'),note=form.querySelector('#r4b-save-note');
   if(button.disabled)return;
-  const verifying=!lc.verified||!!edit, idleLabel=button.innerHTML;
+  const verifying=!lc.verified||!!edit||(lc.native_gguf&&!lc.enabled), idleLabel=button.innerHTML;
   button.disabled=true;
   button.textContent=verifying?'Verifying model files…':'Saving…';
   form.setAttribute('aria-busy','true');
   const locked=[...form.querySelectorAll('section :is(input,select,button,textarea):enabled')];
   locked.forEach(el=>{el.disabled=true;});
-  note.textContent=verifying?'Checking the model files. Large exports can take a few minutes. This does not load the model.':'Saving model settings.';
+  note.textContent=verifying?(lc.native_gguf?'Checking the GGUF graph and file integrity. This can take a few minutes. No inference will run.':
+    'Checking the model files. Large exports can take a few minutes. This does not load the model.'):'Saving model settings.';
   try{
     const result=await saveModelSettings(payload);
     if(form.isConnected)UI.close($('#model-editor'));
@@ -1490,7 +1492,7 @@ function editModel(id,initialTab='general',preview=null){
       <label>Adapter strength<input name="image_lora_strength" type="number" step="any" value="${esc(m.lora.strength)}" required></label>`
       :m.inspection?.architecture==='Flux2KleinPipeline'||m.image_editing?.kind==='flux2-klein'?'<div class="field-actions"><button type="button" class="secondary" id="create-lora-preset">Create LoRA preset</button></div>':''}
     ${m.image_editing?.kind==='flux2-klein'?`<label class="checkbox"><input type="checkbox" name="klein_multi_reference" ${m.klein_multi_reference?'checked':''}> Klein multi-reference (preview)</label><p class="fine">Up to four total inputs on compatible distilled Klein 4B and 9B exports. Attach the base image first. On a LoRA preset, set strength to 0 to turn the adapter off for multi-reference edits. Stock single-image edits are unchanged.</p>`:''}
-    <label>Exported model directory<div class="input-action"><input name="path" id="edit-path" value="${esc(m.path)}"><button type="button" data-browse="edit-path">Browse</button></div></label>
+    <label>Model folder or GGUF file<div class="input-action"><input name="path" id="edit-path" value="${esc(m.path)}"><button type="button" data-browse="edit-path">Browse</button></div></label>
     ${!isText?`<h2>Memory after image requests</h2><label>Image model retention<select name="keep_image_model_loaded"><option value="auto" ${(m.keep_image_model_loaded??'auto')==='auto'?'selected':''}>Automatic (default)</option><option value="false" ${m.keep_image_model_loaded===false?'selected':''}>Unload after each request</option><option value="true" ${m.keep_image_model_loaded===true?'selected':''}>Keep loaded between requests</option></select></label><label>Text model after images<select name="restore_text_after_image"><option value="false" ${!m.restore_text_after_image?'selected':''}>Load on next request (default)</option><option value="true" ${m.restore_text_after_image?'selected':''}>Restore previous text models</option></select></label>`:''}
     </section>${UI.section('devices')}<h3>Where your model runs</h3>${placementEditor(m)}${expertControls(lc,on)}
     <label>Memory reservation (GiB)<div class="input-action"><input name="memory_gib" type="number" min="0.1" max="9999" step="any" value="${esc(m.memory_gib)}"><button type="button" class="secondary" data-memory-default>Default</button></div></label>
@@ -2038,7 +2040,7 @@ function bindBrowse(){
     folderState = null;
     const fileMode = button.dataset.fileKind === 'lora';
     $('#folder-select').hidden = fileMode;
-    const titles = {'register-path':'Choose a model folder','edit-path':'Choose a model folder','download-url':'Choose a source model folder','download-destination':'Choose an output folder','models-dir':'Choose the default models folder'};
+    const titles = {'register-path':'Choose a model folder or GGUF file','edit-path':'Choose a model folder or GGUF file','download-url':'Choose a source folder or GGUF file','download-destination':'Choose an output folder','models-dir':'Choose the default models folder'};
     $('#folder-title').textContent = fileMode ? 'Choose a LoRA adapter' : titles[folderTarget] || 'Choose a folder';
     const current = $('#'+folderTarget).value.trim().replace(/^"(.*)"$/, '$1');
     const start = /^https?:\/\//i.test(current) ? '' : current;
@@ -2052,6 +2054,7 @@ async function listFolders(path, opener){
   const query = new URLSearchParams();
   if (path) query.set('path', path);
   if ($('#folder-select').hidden) query.set('kind', 'lora');
+  else if (['register-path','edit-path','download-url'].includes(folderTarget)) query.set('kind','model');
   const listing = () => api('/api/folders'+(query.size?'?'+query:''));
   $('#folder-select').disabled = true;
   try {
@@ -2083,7 +2086,12 @@ $('#folder-dialog').addEventListener('click', event => {
   const button = event.target.closest('[data-folder],[data-adapter-file]');
   if (!button) return;
   if (button.hasAttribute('data-adapter-file')) {
-    $('#'+folderTarget).value = button.dataset.adapterFile;
+    const field = $('#'+folderTarget);
+    field.value = button.dataset.adapterFile;
+    if (!$('#folder-select').hidden) {
+      field.dispatchEvent(new Event('input',{bubbles:true}));
+      field.dispatchEvent(new Event('change',{bubbles:true}));
+    }
     $('#folder-dialog').close();
   } else listFolders(button.dataset.folder);
 });
@@ -2120,7 +2128,7 @@ function inspectRegistration(force=false){
     if(epoch!==regEpoch||path!==regPath.value.trim())return null;
     const importing=r.action==='import';regFields.hidden=regFields.disabled=importing;
     regForm.querySelector('button[type=submit]').textContent=importing?'Continue in Imports':'Register model';
-    regNote.textContent=importing?'Import this source to prepare a local export.':r.architecture+' · '+r.ir_components+' IR components · '+fmtMemory(r.size_bytes/1024**3)+' GiB on disk. '+r.validation;
+    regNote.textContent=importing?'Import this source to prepare a local export.':r.architecture+' · '+(r.format==='gguf'?'GGUF v'+r.gguf_version+' · '+r.gguf_parts+' file(s)':r.ir_components+' IR components')+' · '+fmtMemory(r.size_bytes/1024**3)+' GiB on disk. '+r.validation;
     if(!importing){
       regForm.elements.pipeline.value=r.pipeline;
       if(!regContextEdited)regForm.elements.context_limit.value=r.default_context_limit??Math.min(32768,r.declared_context_limit||32768);
@@ -2131,7 +2139,7 @@ function inspectRegistration(force=false){
 }
 regPath.oninput=()=>{resetRegistrationSource();if(regPath.value.trim())regTimer=setTimeout(()=>inspectRegistration().catch(()=>{}),350);};
 regPath.onchange=()=>inspectRegistration().catch(()=>{});
-$('#inspect-folder').onclick=()=>{if(!regPath.value.trim()){regPath.focus();toast('Choose a model folder or URL first.');return;}inspectRegistration(true).catch(e=>toast(e.message));};
+$('#inspect-folder').onclick=()=>{if(!regPath.value.trim()){regPath.focus();toast('Choose a model folder, GGUF file or URL first.');return;}inspectRegistration(true).catch(e=>toast(e.message));};
 regForm.onsubmit=async e=>{e.preventDefault();try{
   if(!regPath.reportValidity())return;
   const r=await inspectRegistration();if(!r)return;
@@ -2141,9 +2149,72 @@ regForm.onsubmit=async e=>{e.preventDefault();try{
   await api('/api/models',body);$('#register-dialog').close();show('models');await refresh(true);toast('Model registered. Use Load to validate it with OpenVINO.');
 }catch(e){toast(e.message);}};
 const importForm = $('#download-form');
+const ggufList=$('#gguf-list'), ggufSelect=$('#gguf-file'), ggufNote=$('#gguf-note');
+let ggufQuery='', ggufRevision='', ggufEpoch=0;
+function importSourceState(){
+  const fields=importForm.elements;
+  const source=fields.url.value.trim().replace(/^"(.*)"$/, '$1');
+  const repository=/^https?:\/\/huggingface\.co\/[^/]+\/[^/]+/i.test(source);
+  const direct=repository && /\/(?:resolve|blob)\/[^/]+\/[^?#]+\.gguf(?:[?#]|$)/i.test(source);
+  const local=!/^https?:/i.test(source) && /\.gguf$/i.test(source);
+  const query=JSON.stringify([source, fields.revision.value, fields.subfolder.value]);
+  return {query, repository, direct, local};
+}
+function syncGGUF(){
+  const {query,repository,direct,local}=importSourceState();
+  if (ggufQuery!==query) {
+    ggufEpoch++;ggufQuery=query;ggufRevision='';ggufList.disabled=false;
+    ggufSelect.replaceChildren();ggufSelect.disabled=true;ggufSelect.closest('.field, label').hidden=true;
+    ggufNote.textContent='';
+  }
+  const native=!!ggufSelect.value || direct || local;
+  $('#gguf-options').hidden=!repository && !local;
+  ggufList.hidden=!repository || direct;
+  const fields=importForm.elements;
+  for (const name of ['conversion','precision','profile','task']) fields[name].disabled=native;
+  fields.conversion.closest('.grid').hidden=native;
+  for (const name of ['profile','task']) fields[name].closest('.field, label').hidden=native;
+  for (const name of ['destination','register','id','device','memory_gib']) fields[name].disabled=local;
+  const submit=importForm.querySelector('[type=submit]');
+  if (local && !submit.dataset.local) {
+    submit.dataset.local='true';submit.textContent='Continue to registration';
+  } else if (!local && submit.dataset.local) {
+    delete submit.dataset.local;submit.textContent='Import model';
+  }
+  if (local) ggufNote.textContent='Register this local GGUF in place. No output folder or import is needed.';
+  else if (native) ggufNote.textContent='Native GGUF · text only'+(ggufSelect.value?' · revision '+ggufRevision.slice(0,12):'')+'. Original file preserved. Load to verify GenAI compatibility.';
+  else if (ggufSelect.options.length) ggufNote.textContent='Choose one language model. Select original format to use the regular import.';
+  updateImportRatio();
+}
+ggufList.onclick=async()=>{
+  const {query}=importSourceState(), ticket=++ggufEpoch;
+  const [url,revision,subfolder]=JSON.parse(query);
+  ggufList.disabled=true;ggufNote.textContent='Checking files…';
+  try {
+    const result=await api('/api/models/inspect',{purpose:'gguf_files',url,revision,subfolder});
+    if (ticket!==ggufEpoch || query!==importSourceState().query) return;
+    ggufRevision=result.revision;
+    ggufSelect.replaceChildren(new Option('Original format · OpenVINO or Safetensors',''));
+    for (const item of result.files) {
+      const size=item.size_bytes?' · '+fmtMemory(item.size_bytes/1024**3)+' GiB':'';
+      const parts=item.parts>1?' · '+item.parts+' parts':'';
+      const option=new Option(item.file+size+parts+(item.missing?' · missing part':''),item.file);
+      option.disabled=!!item.missing;
+      ggufSelect.add(option);
+    }
+    ggufSelect.disabled=ggufSelect.closest('.field, label').hidden=!result.files.length;
+    if (result.files.length) {
+      syncGGUF();ggufSelect.focus();
+    } else ggufNote.textContent='No GGUF files found at this revision and subfolder.';
+  } catch(error) {
+    if(ticket===ggufEpoch)ggufNote.textContent=error.message;
+  } finally { if(ticket===ggufEpoch)ggufList.disabled=false; }
+};
+ggufSelect.addEventListener('change',updateImportSource);
+for(const name of ['revision','subfolder']) importForm.elements[name].addEventListener('input',updateImportSource);
 function updateImportRatio() {
   const {precision, conversion, ratio} = importForm.elements;
-  ratio.disabled = precision.value !== 'int4' || conversion.value !== 'auto';
+  ratio.disabled = precision.disabled || precision.value !== 'int4' || conversion.value !== 'auto';
   ratio.closest('.field, label').hidden = ratio.disabled;
   ratio.setCustomValidity(!ratio.disabled && ratio.value !== '' && ratio.valueAsNumber <= 0
     ? 'Enter a ratio greater than 0, or choose INT8 weights.' : '');
@@ -2155,7 +2226,11 @@ updateImportRatio();
 importForm.onsubmit = async event => {
   event.preventDefault();
   try {
+    syncGGUF();
+    if (importSourceState().local) {openRegister(importForm.elements.url.value.trim().replace(/^"(.*)"$/, '$1'));return;}
     const body = formObject(importForm);
+    if (body.gguf_file) body.gguf_revision=ggufRevision;
+    else delete body.gguf_file;
     if (!body.ratio) delete body.ratio;
     numbers(body, ['memory_gib', 'ratio']);
     body.register = $('#download-register').checked;
@@ -2191,6 +2266,7 @@ $('#refresh-devices').onclick=async()=>{try{await api('/api/devices/refresh',{})
 $('#download-register').onchange=()=>{$('#download-device').required=$('#download-form').elements.memory_gib.required=$('#download-register').checked;};
 function updateImportSource() {
   const form = $('#download-form'), fields = form.elements;
+  syncGGUF();
   const source = fields.url.value.trim().replace(/^"(.*)"$/, '$1');
   const local = /^(?:[a-z]:[\\/]|\/|\\\\|~[\\/])/i.test(source);
   let name = '', repository = false;
@@ -2209,6 +2285,10 @@ function updateImportSource() {
       if (repository) name = decodeURIComponent(parts[1] || '');
       else if (/\.zip$/i.test(url.pathname)) name = decodeURIComponent(parts.at(-1)).slice(0, -4);
     } catch { /* The source may still be incomplete while typing. */ }
+  }
+  if (ggufSelect.value || importSourceState().direct) {
+    const filename=ggufSelect.value || source.split(/[?#]/)[0];
+    name=filename.split('/').pop().replace(/(?:-00001-of-\d{5})?\.gguf$/i,'');
   }
   const alias = name.replace(/[^A-Za-z0-9_.-]/g, '-').replace(/^[^A-Za-z0-9]+/, '').slice(0, 80);
   const base = state?.server?.models_dir || 'models';

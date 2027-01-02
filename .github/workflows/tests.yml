@@ -43,6 +43,7 @@ jobs:
           python tests/browser_kv_settings.py
           python tests/browser_client_recovery.py
           python tests/browser_mcp.py
+          python tests/browser_app_idle.py
           python tests/browser_chat_scroll.py
           python tests/browser_chat_media_order.py --output test-results/chat-media
           python tests/browser_dialogs.py

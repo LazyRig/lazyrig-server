@@ -72,7 +72,31 @@ def run(page, origin, service):
     source = page.locator('#download-url')
     output = page.locator('#download-destination')
     alias = page.locator('#download-alias')
+    # Explicit metadata lookup only. Changing the repository must invalidate the previous selection.
+    listings = []
+    def variants(route):
+        listings.append(route.request.post_data_json)
+        route.fulfill(json={'revision': 'a' * 40,
+                            'files': [{'file': 'alternate.gguf', 'parts': 1, 'size_bytes': 4000},
+                                      {'file': 'partial.gguf', 'parts': 2, 'size_bytes': 100, 'missing': 'part2'}]})
+    page.route('**/api/models/inspect', variants)
+    source.fill('https://huggingface.co/example/variants')
+    files = page.locator('#gguf-file')
+    assert not listings
+    page.locator('#gguf-list').click()
+    files.select_option('alternate.gguf')
+    expect(files.locator('option[value="partial.gguf"]')).to_be_disabled()
+    expect(page.locator('#download-form [name=conversion]')).to_be_disabled()
+    expect(alias).to_have_value('alternate')
+    assert len(listings) == 1 and listings[0]['purpose'] == 'gguf_files'
+    source.fill('https://huggingface.co/example/a/resolve/main/chosen.gguf')
+    expect(files).to_be_hidden()
+    expect(alias).to_have_value('chosen')
+    expect(page.locator('#download-form [name=conversion]')).to_be_disabled()
+    page.unroute('**/api/models/inspect', variants)
     source.fill('https://huggingface.co/black-forest-labs/FLUX.2-klein-9B')
+    expect(page.locator('#download-form [name=conversion]')).to_be_enabled()
+    expect(files).to_have_value('')
     initial = output.input_value()
     assert initial.endswith('FLUX.2-klein-9B')
     source.fill('https://huggingface.co/black-forest-labs/FLUX.2-klein-4B')
@@ -91,7 +115,7 @@ def run(page, origin, service):
     expect(alias).to_have_value('my-model')
     expect(page.locator('[name="revision"]')).to_be_enabled()
     page.get_by_role('button', name='Browse source folders').click()
-    expect(page.locator('#folder-title')).to_have_text('Choose a source model folder')
+    expect(page.locator('#folder-title')).to_have_text('Choose a source folder or GGUF file')
     page.locator('#folder-path').fill(service.config['data_dir'])
     page.locator('#folder-go').click()
     expect(page.locator('#folder-path')).to_have_value(service.config['data_dir'])

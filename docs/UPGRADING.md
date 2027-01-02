@@ -1,7 +1,18 @@
-# Upgrading to LazyRig Server v0.44.1
+# Upgrading to LazyRig Server v0.44.2
 
-**From v0.44**, use the version badge to check for an app update. This fix
-ships with the app. Keep your current OpenVINO installation.
+**Private build 20270102.308** is supplied directly. Use a fresh directory
+and the verified Server ZIP. Do not overlay another private v0.44.2 build.
+The version badge only offers newer public releases. You can keep your
+existing OpenVINO setup for ordinary compatible models.
+
+**Earlier preview chats** retain their messages and tool results in the
+same browser profile and origin. On the next send, Chat deselects removed
+connections and drops their chat grants. A saved file reference alone
+cannot reopen the original file. An unfinished turn that needs a retired
+tool stops without replay. Check the external application before repeating
+any operation with an uncertain result. Saved connection records stay in
+place. Review old command paths before connecting. Ordinary disconnected
+MCP servers still need to be connected or deselected.
 
 **From v0.43.1, install the Server ZIP once.** Its dashboard can update
 OpenVINO only. [Back up first](#before-you-start), then use a
@@ -21,12 +32,25 @@ installation extracted from the Server ZIP. Keep a stopped backup before
 upgrading. Use the manual steps below for an earlier installation, a source
 checkout, local code changes or an incompatible package.
 
-1. Start LazyRig with the supplied launcher and click its version badge.
-   Choose **Check for updates**. This checks the latest stable release from
-   the official LazyRig GitHub repository. An amber arrow marks a newer
-   version. Opening the badge reads the local status. Only **Check for updates**
-   or **Check again** asks GitHub for the latest release. There is no scheduled
-   check. A runtime update uses separate controls.
+After startup a standard Server ZIP waits **60 seconds**, then looks for
+**30 continuous seconds of idle time** before checking the latest stable
+LazyRig Server release on GitHub. The server sends a metadata request
+even if no dashboard is open. It sends no project, prompt, model or machine
+inventory. GitHub sees the normal network request and updater user agent.
+Models may remain resident while idle. Jobs, model loads, imports, tool
+activity and maintenance defer the lookup.
+
+The automatic check runs once per server process. If the feed fails, one
+quiet retry can run after an hour and another idle window. There are no
+more automatic requests that session. A manual check supersedes the timer
+or joins an in-flight lookup. The updater ignores malformed, draft and
+prerelease announcements. A successful discovery shows the usual amber
+arrow across dashboard tabs without a notification. A source checkout
+does not run this check. OpenVINO runtime updates remain separate.
+
+1. Click the version badge and choose **Check for updates** or **Check again**
+   whenever you want. Opening the badge reads local status. Only an explicit
+   check starts a transaction that can download the verified Server ZIP.
 2. Select **Download update**. LazyRig checks the release digest and the
    contents of the Server ZIP before offering installation. A downloaded
    update does not replace the running app.
@@ -55,7 +79,7 @@ A saved temperature of 0 stays at 0 on upgrade. Earlier previews stored the same
 
 ## Switch safely
 
-1. Verify `LazyRig_Server_v0.44.1.zip` against the supplied SHA-256. Extract the full `lazyrig-server` folder to a separate short, writable path. Keep the old installation intact.
+1. Verify `LazyRig_Server_v0.44.2.zip` against the supplied SHA-256. Extract the full `lazyrig-server` folder to a separate short, writable path. Keep the old installation intact.
 2. Put a **copy** of the stopped data in the new installation. With external data or config, point the new launcher at a separate copy. Check any relative model paths. Model files can stay in place. Never run two versions against one live database.
 3. Start `start-server.bat` on Windows or `./start-server.sh` on Linux. The new folder needs its own environment. Initial setup may require the network. Leave the old `.venv`, `.runtime` and worker views in their original location. A new installation has its own runtime history.
 4. Confirm the dashboard version, aliases, devices, settings, output locations and model paths before using the server. Start with a short stock request. Registrations are preserved. Changing application versions does not opt existing models into [K/V offload (Experimental)](KV-OFFLOAD.md). Your existing device budgets remain as saved. Selecting a preset changes the form. The model changes only when you save the model settings. Back up server settings to keep your named model presets.
@@ -96,4 +120,4 @@ Install an older LazyRig version manually. The dashboard offers upgrades only.
 
 Stop the new server and keep any new outputs or exported conversations separately. Start the original installation at its original path with its **matching pre-upgrade data** and previous startup options. Restore both from the stopped backup if necessary. A newer settings file can contain experimental placement choices an older app cannot interpret. Do not point the old application at the upgraded data.
 
-To keep v0.44.1 and return a model to standard execution, turn off **K/V offload (Experimental)**, save and load it again. To keep the application and restore the previous official packages, use **Revert and restart**. This requires retained recovery files in the same installation. [Runtime recovery](RUNTIME-UPDATES.md#offline-recovery) leaves model settings alone.
+To keep v0.44.2 and return a model to standard execution, turn off **K/V offload (Experimental)**, save and load it again. To keep the application and restore the previous official packages, use **Revert and restart**. This requires retained recovery files in the same installation. [Runtime recovery](RUNTIME-UPDATES.md#offline-recovery) leaves model settings alone.

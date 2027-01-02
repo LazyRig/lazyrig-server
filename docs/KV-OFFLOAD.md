@@ -62,7 +62,26 @@ stops the worker before it can use the uncertain cache.
 
 The checkbox does not apply a preset. It keeps the current values and enforces one sequence. If a carried option is incompatible, review the warning and change the option explicitly. To save a whole configuration, use [Model presets](MODEL-SETTINGS.md#model-presets).
 
-The optional worker requires a managed Windows x64 installation, CPython 3.13, an NTFS volume supporting hard links, a supported model layout and an Intel GPU advertising remote USM. The standard path uses the official runtime. [Update runtime](RUNTIME-UPDATES.md) operates independently of this switch. The bundled experimental route remains labeled **Unverified** even with the matching Dec 21 base. A particular combination can fail at startup or model load.
+The optional worker requires a managed Windows x64 installation, CPython 3.13, an NTFS volume supporting hard links, a supported model layout and an Intel GPU advertising remote USM. The standard path uses the official runtime. [Update runtime](RUNTIME-UPDATES.md) operates independently of this switch. The **Verified** label applies to the exact official package files and reviewed pair in [the qualification record](../licenses/RUNTIME-QUALIFICATION.json). It describes file identity. Device and model checks still run on Load. A particular combination can fail at startup or model load.
+
+### Precision on the tested Windows base
+
+Use the default cache precision for a first run. Weight quantization and cache storage are separate settings. On the tested B60 and December 21 runtime, stock indexed attention used FP16 storage for an uncompressed BF16 request. The paired GPU plugin preserves BF16. The two paths can produce different tokens. In one small text GGUF test the stock BF16 path returned repeated punctuation. If this happens, explicitly select a working cache format such as FP16. LazyRig leaves precision under your control.
+
+### Native GGUF
+
+The bundled GenAI worker has GGUF enabled. Use the [matching Windows
+nightly](RUNTIME-UPDATES.md) and a supported Intel GPU. Install that base
+only if you want the experiment. The standard runtime stays selected for
+models with the switch off. The experimental path requires one complete
+text file. Keep the installed packages and the bundled DLLs together as
+shipped. Copying an individual DLL invalidates their checks.
+
+Open **Models → Model settings → General**. On an eligible managed runtime, choose **K/V offload (Experimental)** and review the device and context settings. Enabling it checks the official base, reads the decoder graph on CPU and hashes the source. Loading checks the file again. Allow time for large files. A failed check leaves the model unloaded. Disable the switch and save to return to standard mode. Review any reservation or other values you edited, since the form carries them across modes.
+
+This path uses the GGUF frontend with continuous batching. It does not convert the file to IR. Split files, projectors, sliding attention and layouts that cannot be verified are outside this experimental route. Standard GGUF compatibility is determined separately by the selected runtime. Model names and weight quantization labels do not determine eligibility.
+
+**Automatic** may keep every bank on the GPU. Check for a positive, allocated host bank count in the live readout during generation. A saved Manual count expresses a request. In the worker log, look for `[lr-kv-v1]` with a positive `host_packed_banks` value and `host_verified=1` after binding. Auxiliary index memory is separate. For native GGUF K/V a mismatched official base prevents enrollment. Standard mode remains available on compatible runtimes.
 
 ## Memory and feature limits
 

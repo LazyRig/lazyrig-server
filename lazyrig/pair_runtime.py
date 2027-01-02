@@ -19,7 +19,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 STORE = ROOT / '.runtime' / 'paired'
 SEED = ROOT / 'runtime-packs' / 'seed'
-SEED_ID = '7ce38300cf746a6743a6a011693f4c7a168ff93cf34aeec88e96978fdbb21652'
+SEED_ID = '26c0c73bb063f3b2006a727e18b33c8065b70349d9185e7743364463a2ec8b53'
 PROFILE = '512k'
 ABI = 'lazyrig-d11-win-cp313-v1'
 REPLACE = ('openvino_genai.dll', 'openvino_intel_gpu_plugin.dll')
@@ -148,7 +148,23 @@ def contract(bundle):
 def _seed():
     path = SEED / 'manifest.json'
     check(digest(path) == SEED_ID, 'The bundled experimental catalog changed. Extract a fresh copy of LazyRig.')
-    return read_object(path)
+    row = read_object(path)
+    if row.get('features', {}).get('gguf_kv_layout') and row.get('preview') is not True:
+        # A release cannot inherit Verified from its predecessor. The bundled
+        # contract and the matching review are both pinned; external packs
+        # still require a separate trusted catalog and detached signature.
+        receipt = ROOT / 'licenses' / 'RUNTIME-QUALIFICATION.json'
+        check(receipt.is_file() and receipt.resolve() == receipt
+              and digest(receipt) == parse_id(row.get('qualification_sha256')),
+              'The bundled qualification receipt changed. Extract the verified Server ZIP again.')
+        report = read_object(receipt)
+        contract = dict(row)
+        contract.pop('qualification_sha256')
+        data = (json.dumps(contract, sort_keys=True, separators=(',', ':'), allow_nan=False) + '\n').encode()
+        check(report.get('reviewed') is True and report.get('application_abi') == ABI
+              and report.get('contract_sha256') == hashlib.sha256(data).hexdigest(),
+              'The bundled qualification receipt describes a different runtime.')
+    return row
 
 
 def validate(row):
@@ -168,6 +184,11 @@ def validate(row):
           'The patch needs a different profile or worker layout.')
     check(set(bundle['profiles'][PROFILE]['native']) == set(seed['bundle']['profiles'][PROFILE]['native']),
           'Unexpected native wheel layout.')
+    if seed['features'].get('gguf_kv_layout'):
+        check(type(row['features']['gguf_kv_layout']) is int
+              and type(bundle['gguf_kv_layout']) is int and bundle['gguf_kv_layout'] == 1
+              and 'openvino_gguf_frontend.dll' in bundle['profiles'][PROFILE]['native'],
+              'The selected runtime lacks the GGUF layout or its required frontend.')
     check(set(row['base_native']) == set(MODULE_PATHS.values()), 'Missing original DLL digests.')
     check(set(row['wheel_set']) == set(PACKAGES) == set(row['base_versions']), 'Expected three official wheels.')
     parse_id(row['gpu_overlay_sha256'])
@@ -413,6 +434,9 @@ def loaded_modules(key):
     for name in ('openvino.dll', 'openvino_genai.dll', 'openvino_intel_gpu_plugin.dll',
                  'openvino_intel_cpu_plugin.dll', 'openvino_tokenizers.dll'):
         check(name in actual, f'Missing experimental module {name}.')
+    if row['bundle'].get('gguf_kv_layout') == 1:
+        check('openvino_gguf_frontend.dll' in actual,
+              'The experimental GenAI module did not load the selected GGUF frontend.')
     for prefix in ('_pyopenvino.', 'py_openvino_genai.'):
         check(any(n.startswith(prefix) and n.endswith('.pyd') for n in actual),
               f'Missing native binding {prefix}')

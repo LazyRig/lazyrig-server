@@ -1,4 +1,4 @@
-# LazyRig Server v0.44.1
+# LazyRig Server v0.44.2
 
 **Local chat, vision and image generation in one browser workspace.**
 
@@ -11,11 +11,19 @@ choose their devices from the same interface.
 
 [Download LazyRig Server](https://github.com/LazyRig/lazyrig-server/releases) · [Getting started](docs/GETTING-STARTED.md) · [Connect a client](docs/CONNECTING.md)
 
-**Using v0.44?** Click the version badge and choose **Check for updates** to get the long-context generation fix. It ships with the app, so you can keep your current OpenVINO installation.
-
-**Upgrading from v0.43.1?** [Back up your installation](docs/UPGRADING.md) and install `LazyRig_Server_v0.44.1.zip` once. The older dashboard updates OpenVINO only. From v0.44 you can use the dashboard for compatible LazyRig app updates.
+**Private v0.44.2 review · build 20270102.308**
+Verify the Server ZIP against its separate checksum. Extract into a new
+folder, including when trying another private v0.44.2 build. The public
+feed carries published versions only. [Keep your data and browser history
+safe when switching](docs/UPGRADING.md#before-you-start).
 
 ![LazyRig v0.44 Models dashboard with device controls and live model activity during generation](docs/images/tutorial/v044-models.png)
+
+## New in v0.44.2
+
+- [Native text GGUF](docs/MODEL-SETTINGS.md#native-gguf) registration and model selection without conversion.
+- Optional [GGUF K/V offload](docs/KV-OFFLOAD.md#native-gguf) with the matching Windows nightly.
+- [Quiet update discovery](docs/UPGRADING.md#updating-the-app-from-the-dashboard) with manual installation.
 
 ## New in v0.44.1
 
@@ -56,13 +64,16 @@ When an update is available, select **Download update** to verify the Server ZIP
 
 ## Start on Windows
 
-1. Use the **LazyRig_Server_v0.44.1.zip** application package. Compare its SHA-256 with the digest on the GitHub release.
+1. Use the **LazyRig_Server_v0.44.2.zip** application package. Compare its SHA-256 with the digest supplied separately.
 2. **Extract the whole ZIP** into a writable folder, then open `lazyrig-server`.
-3. Double-click **`start-server.bat`**. The first run prepares Python and installs
-   dependencies; leave the console open.
-4. The launcher opens the dashboard in your default browser when the server is ready. The console also prints the address.
-5. Choose **Models → Add local model**, select a compatible OpenVINO export folder,
-   inspect it and register it. Then open **Chat**, choose the model and send a message.
+3. For an isolated trial, open PowerShell in that directory and run
+   `.\start-server.bat --host 127.0.0.1 --port 8788 --data-dir review-data --no-browser`.
+   Choose a free port. The first run prepares Python and installs dependencies.
+4. Keep the console open and visit `http://127.0.0.1:8788` with your chosen
+   port. A different port has its own browser history.
+5. Choose **Models → Add local model**, select a compatible OpenVINO export
+   folder or text GGUF file, inspect it and register it. In **Chat**, choose
+   the model and send a message.
 
 In **Imports**, paste a model URL or browse to a downloaded checkpoint to convert it
 locally. INT4 exports have an optional weight ratio under **Revision and conversion options**. Follow the [step-by-step guide](docs/GETTING-STARTED.md)
@@ -165,7 +176,7 @@ Models are not bundled and retain their own licenses; see
 [distribution and source notes](docs/DISTRIBUTION.md) for the included
 Windows components and their exact license texts. Maintainers can reconstruct
 both modified native libraries from the pinned upstream inputs and the
-separate `LazyRig_Native_Source_v0.44.1.zip` kit.
+separate `LazyRig_Native_Source_v0.44.2.zip` kit.
 
 LazyRig is an independent project and is not affiliated with or endorsed by Intel.
 OpenVINO is a trademark of Intel Corporation or its subsidiaries.

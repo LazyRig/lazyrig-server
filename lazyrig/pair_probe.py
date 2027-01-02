@@ -86,6 +86,13 @@ def probe(key, stock=False):
         for name in ('openvino.dll', 'openvino_intel_cpu_plugin.dll'):
             pr.check(_loaded_path(name) == site / 'openvino/libs' / name, 'Unexpected stock module location.')
         loaded = {n: pr.digest(site / rel) for n, rel in pr.MODULE_PATHS.items()}
+        if verified and row['bundle'].get('gguf_kv_layout') == 1:
+            name = 'openvino_gguf_frontend.dll'
+            path = pr.checked_member(site, 'openvino/libs/' + name)
+            expected = row['bundle']['profiles'][pr.PROFILE]['native'][name]
+            pr.check(_loaded_path(name) == path and pr.digest(path) == expected,
+                     'Stock loaded a different GGUF frontend.')
+            loaded[name] = expected
     else:
         from .long_context_dev import verify_loaded_components
         pr.check(any(info[2] for info in devices.values()), 'No compatible Intel GPU with remote USM.')

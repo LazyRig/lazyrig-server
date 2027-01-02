@@ -226,6 +226,10 @@ window.InferenceClient = (() => {
     for (const item of attachments) {
       if (item.kind === 'document') {
         const name = JSON.stringify(item.name);
+        if (item.toolFile) {
+          content.push({type: 'text', text: '[Earlier attachment ' + name + ' · file contents unavailable]'});
+          continue;
+        }
         content.push({type: 'text', text: '[Document ' + name + ' · extracted text]\n' + item.text + '\n[End of document]'});
       } else if (item.kind === 'video') {
         content.push({type: 'video_frames', video_frames: item.video_frames});

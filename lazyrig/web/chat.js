@@ -1508,6 +1508,7 @@ window.Chat = (() => {
     return task!=='edit'?'Attach '+labels.join(', '):limit===1?'Choose one reference image':'Attach up to '+limit+' reference images';
   }
   function mediaLabel(item){
+    if(item.kind==='document' && item.toolFile)return 'Earlier attachment · File contents unavailable';
     if(isVideo(item))return item.seconds.toFixed(1)+' s · '+item.video_frames.frames.length+' frames · No audio';
     const missing=item.pages_without_text?.length||0;
     return (item.pages?'PDF · '+item.pages+(item.pages===1?' page':' pages'):'Text')+
@@ -1995,8 +1996,16 @@ window.Chat = (() => {
         if(!Array.isArray(catalog.tools)||!catalog.bindings)throw new Error('Invalid MCP tool catalog.');
         const tools=[...(body.tools||[]),...catalog.tools],names=tools.map(tool=>tool.function?.name);
         if(names.some(name=>typeof name!=='string')||new Set(names).size!==names.length)throw new Error('Connected tools have conflicting names. Refresh their connections.');
-        if(!catalog.tools.length)throw new Error('No connected MCP tools are available for this chat. Connect a selected server or deselect it.');
-        body.tools=tools;
+        const stale = new Set(catalog.stale_servers || []);
+        const selected = settings.mcp_servers.filter(id => !stale.has(id));
+        if(!catalog.tools.length && selected.length)throw new Error('No connected MCP tools are available for this chat. Connect a selected server or deselect it.');
+        if(catalog.tools.length)body.tools=tools;
+        if(selected.length !== settings.mcp_servers.length){
+          for(const id of settings.mcp_servers)if(stale.has(id))window.MCP.revokeForChat(t.id,id);
+          settings.mcp_servers=selected;
+          t.settings.mcp_servers=[...selected];
+          if(active()===t)toast('Unavailable tools were deselected. Earlier messages and results are still here.');
+        }
       }
       if(threads.get(t.id)!==t||deletingThreads.has(t.id))throw new Error('This conversation is being removed. No request was sent.');
       message.workflow=InferenceClient.create({task,body,settings,models,sources,user,mcp:catalog,toolLimits:policy?.chat_tool_limits});
@@ -2065,7 +2074,31 @@ window.Chat = (() => {
     if(watching.has(m.id)||done(m.status))return;
     const release=markHistoryBusy(t.id);
     watching.set(m.id,true);
-    try{await InferenceClient.run(t,m,{save,workersChanged,render:scheduleRender,imageRuntimeMessage,authenticationRequired:requireClientKey,controller:value=>watching.set(m.id,value),
+    try{
+      // A saved operation can outlive its provider. Never resume a retired
+      // ticket as a normal call or ask for approval for a removed server.
+      const {step,mcp}=m.workflow;
+      const retired=step?.binding?.ticket || step?.body?.ticket ||
+        Object.values(mcp?.bindings||{}).some(binding=>binding?.ticket);
+      let missing=false;
+      if(!retired && step?.kind==='mcp' && !step.result && !step.accepted){
+        const id=step.binding.server_id;
+        // On a transport error preserve the usual receipt and auth recovery.
+        // Only an authoritative catalog can declare a connection gone.
+        const catalog=await window.MCP.catalog([id]).catch(()=>null);
+        missing=catalog?.stale_servers?.includes(id);
+      }
+      if(retired || missing){
+        const call=m.toolCalls?.find(c=>c.id===step?.id);
+        if(call && !done(call.status)){
+          call.status='interrupted';call.execution_unknown=Boolean(step.attempted);
+        }
+        m.status='interrupted';
+        m.error='A tool used by this turn is no longer available. Check prior results before continuing. No action was retried.';
+        m.workflow={version:2,next:'done',interrupted:true,completed:m.workflow.completed};
+        await save(t);scheduleRender(t);return;
+      }
+      await InferenceClient.run(t,m,{save,workersChanged,render:scheduleRender,imageRuntimeMessage,authenticationRequired:requireClientKey,controller:value=>watching.set(m.id,value),
       isStopped:()=>localStorage.getItem('lazyrig.stop.'+m.id)==='true',
       approval:id=>localStorage.getItem('lazyrig.mcp-approval.'+id),
       autoApproveMCP:serverId=>window.MCP?.chatAllows(t.id,serverId),

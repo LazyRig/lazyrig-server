@@ -98,7 +98,7 @@ def main():
                     for blank in ('', '   '):
                         page.locator('#register-path').fill(blank)
                         page.locator('#inspect-folder').click()
-                        visible_alert(page, 'register-dialog', 'Choose a model folder or URL first.')
+                        visible_alert(page, 'register-dialog', 'Choose a model folder, GGUF file or URL first.')
                         expect(page.locator('#register-path')).to_be_focused()
                         assert inspect_requests == [], 'Blank paths must not start a server scan'
                     page.screenshot(path=str(args.output_dir / f'empty-path-alert-{width}.png'))
@@ -113,7 +113,7 @@ def main():
                     failures['browse'] = False
                     page.locator('[data-browse="register-path"]').click()
                     expect(page.locator('#folder-dialog')).to_be_visible()
-                    expect(page.locator('#folder-title')).to_have_text('Choose a model folder')
+                    expect(page.locator('#folder-title')).to_have_text('Choose a model folder or GGUF file')
                     page.locator('#folder-up').scroll_into_view_if_needed()
                     aligned_actions(page)
                     page.screenshot(path=str(args.output_dir / f'folder-controls-{width}.png'))
@@ -161,7 +161,7 @@ def main():
                     page.locator('#register-path').fill(str(root / 'blocked'))
                     page.locator('#inspect-folder').click()
                     visible_alert(page, 'register-dialog',
-                                  'No OpenVINO .xml/.bin model pairs found. Choose an exported OpenVINO model.')
+                                  'No OpenVINO .xml/.bin model pairs found. Choose an OpenVINO export or a GGUF file.')
                     page.screenshot(path=str(args.output_dir / f'invalid-model-alert-{width}.png'))
                     page.locator('#register-path').fill(str(root / 'export'))
                     page.locator('#inspect-folder').click()
@@ -175,7 +175,7 @@ def main():
                     # The shared picker uses the purpose of each caller.
                     page.locator(f'.model-name[data-edit="dialog-test-{width}"]').click()
                     page.locator('[data-browse="edit-path"]').click()
-                    expect(page.locator('#folder-title')).to_have_text('Choose a model folder')
+                    expect(page.locator('#folder-title')).to_have_text('Choose a model folder or GGUF file')
                     page.locator('#folder-dialog .close-dialog').click()
                     page.locator('#close-editor').click()
                     page.locator('nav [data-view="downloads"]').click()

@@ -1,5 +1,5 @@
 'use strict';
-// A version badge reads local state. Only an explicit Check contacts GitHub.
+// Read the server's shared release hint. Only a manual check enables downloading.
 // Resolving or installing an OpenVINO runtime is a separate transaction.
 window.AppUpdates=(()=>{
   const dialog=$('#app-release-dialog'),check=$('#app-check'),apply=$('#app-install');
@@ -7,19 +7,21 @@ window.AppUpdates=(()=>{
   // A polling tab can see another tab's check_id. Only the tab that actually
   // requested installation may follow the restart and perform a navigation.
   let result=null,started=false,timer,waiting=false,online=false;
-  let restart=null,notice='',confirmed=false;
+  let restart=null,notice='',confirmed=false,suggestion=null;
   function paint(){
     const r=result||{},status=r.status,version=r.installed||state?.version;
+    const suggested=(!status||status==='idle')&&suggestion;
     const available=['available','downloading','staged'].includes(status);
+    const latest=r.version||suggested;
     const busy=['checking','downloading','installing'].includes(status);
-    const hint=!online?'Server disconnected':available?'LazyRig Server v'+r.version+' available':
+    const hint=!online?'Server disconnected':(available||suggested)?'LazyRig Server v'+latest+' available':
       status==='current'?'LazyRig Server is up to date':'LazyRig Server updates';
     for(const button of buttons){
       const label=version?'v'+version:'LazyRig';
       const text=button.querySelector('span');
       if(text.textContent!==label)text.textContent=label;
       button.title=hint;button.setAttribute('aria-label',label+' · '+hint);
-      button.classList.toggle('available',available);
+      button.classList.toggle('available',!!(available||suggested));
     }
     for(const label of $$('[data-server-status]'))label.textContent=$('#connection').textContent;
     $('#connection').classList.toggle('online',online);
@@ -27,8 +29,8 @@ window.AppUpdates=(()=>{
     const last=r.last_update,active=online&&!waiting&&r.supported&&!busy&&!restart;
     $('#app-build').textContent=r.build?'Build '+r.build:'App updates';
     $('#app-installed').textContent=version?'v'+version:'—';
-    $('#app-latest').textContent=status==='checking'?'Checking…':r.version?'v'+r.version:'Not checked';
-    $('#app-latest').classList.toggle('available',available);
+    $('#app-latest').textContent=status==='checking'?'Checking…':latest?'v'+latest:'Not checked';
+    $('#app-latest').classList.toggle('available',!!(available||suggested));
     const messages={
       idle:'Check the official LazyRig release for a newer Server ZIP.',
       current:'LazyRig Server is up to date.',
@@ -40,6 +42,7 @@ window.AppUpdates=(()=>{
     };
     let message=r.message||messages[status]||'Reading the installed version…';
     if(last&&status==='idle'&&r.supported)message=last.message;
+    if(suggested&&r.supported)message='A newer Server release is available. Check for updates to verify it before downloading.';
     if(!online)message='Reconnect to the local server to check for updates.';
     if(restart)message=messages.installing;
     $('#app-result').textContent=notice||message;
@@ -112,8 +115,9 @@ window.AppUpdates=(()=>{
         timer=setTimeout(()=>request(),online?600:3000);
     }
   }
-  function status(up){
-    const changed=online!==up;
+  function status(up,release=null){
+    const changed=online!==up||(up&&suggestion!==release);
+    if(up)suggestion=release;
     online=up;
     if(changed||!started)paint();
     if(up&&!started){started=true;request();}

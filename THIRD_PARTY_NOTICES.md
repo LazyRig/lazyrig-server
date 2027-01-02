@@ -108,7 +108,7 @@ The application source archive contains the two replacement binaries as
 prebuilt inputs. Rebuilding the application package does not compile these
 native libraries. Installed Python bindings, official runtime components and
 Tokenizers retain their wheel metadata and licenses. The separate
-`LazyRig_Native_Source_v0.44.1.zip` provides the modified native files as
+`LazyRig_Native_Source_v0.44.2.zip` provides the modified native files as
 source overlays, the input records, build instructions and accompanying notices.
 Read [Distribution and source notes](docs/DISTRIBUTION.md) before redistributing.
 
@@ -137,3 +137,19 @@ notices for GPU kernels, runtime helpers and headers. The GenAI build uses
 and [safetensors.h](licenses/native/safetensors-h/LICENSE). Retain the
 complete licenses folder. The component inventory distinguishes separately
 installed dependencies from shipped code.
+
+## Native GGUF in the experimental Windows worker
+
+This build enables upstream GGUF support in the modified GenAI component.
+The unchanged OpenVINO GGUF frontend and import library come from the
+official Windows OpenVINO wheel. The worker reuses that installed frontend.
+The wheel license and notices are retained in the OpenVINO folder above.
+
+GenAI links the `gguflib.c` and `fp16.c` objects from
+[Lourdle/gguf-tools at bac796ada809ac293e685db59b075971181cb008](https://github.com/Lourdle/gguf-tools/tree/bac796ada809ac293e685db59b075971181cb008).
+The GGUF header credits Salvatore Sanfilippo and the GGML implementation.
+See [gguf-tools terms](licenses/native/gguflib/LICENSE),
+[FP16 terms](licenses/native/gguflib/FP16-LICENSE) and
+[additional attribution](licenses/native/gguflib/ATTRIBUTION.txt).
+The SDS source notices are included for completeness. The standalone
+gguf-tools executable and SDS object are outside the GenAI link.

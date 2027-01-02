@@ -13,7 +13,7 @@ from .mtp import configure_generation, devices as mtp_devices
 from .worker_memory import gpu_allocations
 from .image_options import NATIVE_OPTIONS
 from .image_edit import qwen_reference_tokens
-from . import image_lora, klein_profile
+from . import gguf, image_lora, klein_profile
 from .image_sizes import image_architecture
 from .diffusion_settings import configure_pipeline as configure_diffusion
 from .sampling import apply as apply_sampling, snapshot as sampling_snapshot
@@ -451,10 +451,14 @@ def _child(conn, mode, model, job_name=None, activity_words=None, kv_words=None)
             pipeline = KleinMultiEdit(model, loading_target, properties)
         elif 'lora' in model:
             pipeline = image_lora.load_pipeline(genai, cls, model, loading_target, properties)
+        elif gguf.native(model):
+            pipeline = gguf.load_pipeline(cls, genai, model["path"], loading_target, properties)
         else:
             pipeline = cls(model["path"], loading_target, **properties)
         if dev_profile:
             long_context_dev.verify_loaded_components(dev_profile)
+            if gguf.native(model):
+                long_context_dev.verify_export(model)
         active_profile = long_context_dev.handshake(model) if dev_profile else None
         if kv_detach:
             current = live_kv.snapshot(kv_words)

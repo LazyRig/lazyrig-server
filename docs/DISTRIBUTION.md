@@ -1,8 +1,10 @@
 # Distribution and source notes
 
-LazyRig v0.44.1 keeps the December 21 Windows wheel set. The bundled
-experimental runtime uses a corrected GenAI library and the unchanged
-v0.44 Intel GPU plugin. The native build ID identifies this matched pair.
+LazyRig v0.44.2 keeps the December 21 Windows wheel set. The bundled
+experimental worker enables the GenAI GGUF reader and keeps the Intel GPU
+plugin from v0.44.1. It links the matching official GGUF frontend from the
+managed installation. The Server ZIP contains one copy of each replacement
+library and no official wheels or model weights. The native build ID identifies this matched pair.
 The upstream revision and wheel versions are unchanged.
 
 Use the [component inventory](../licenses/COMPONENTS.json) to look up the
@@ -20,7 +22,13 @@ the Server ZIP. It does not contain a complete native development checkout,
 a build of the official runtime, or the local changes as C++ patch files.
 Repacking the application does not recompile the native libraries.
 
-The separate `LazyRig_Native_Source_v0.44.1.zip` provides the changes to the
+This private review includes the complete Source ZIP. Run
+`python tools/build_release.py --include-source` in its extracted
+`lazyrig-server` directory to rebuild both editions. Use the Server ZIP
+for installation. The external signed runtime catalog is a separate
+publishing workflow.
+
+The separate `LazyRig_Native_Source_v0.44.2.zip` provides the changes to the
 two replacement libraries, source and dependency checksums, build instructions,
 notices and hash checks. Initial source acquisition requires network access. Its README lists the exact upstream
 inputs to supply. It contains neither the complete upstream trees nor the
@@ -30,7 +38,7 @@ recorded inputs. A new binary still needs its own validation.
 The native input record is part of the runtime identity. The companion kit
 contains all 67 modified files, the full input digests and source verification
 tools. For this distribution its SHA-256 is
-`199fb4590695106ef0af774baad58cf05c70c8e74f817466580c5232b1b79cd6`.
+`2b84c3bbd403fceac55971cdefedccceef6da1de7cc021cec7737d89c8c3679d`.
 
 The [native input record](../licenses/NATIVE-SOURCES.json) identifies the
 upstream revisions, changed upstream paths, build inputs, compiler and

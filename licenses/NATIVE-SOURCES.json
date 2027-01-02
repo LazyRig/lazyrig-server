@@ -1,8 +1,12 @@
 {
-  "app_build": "20261225.1",
-  "base_provenance_sha256": "a8cded0d0777873df301bb294a4539cf956ea7cb78226874237b7296e2399c32",
+  "app_build": "20261230.1",
+  "base_provenance_sha256": "b4beb823b0a163d0ba9002deb2f478c0f2adc596dfca5680e7294d8ae0dab75a",
   "dependencies": {
     "dep_origins": {
+      "gguflib": {
+        "sha256": "4d6eab5055468d222833f3f83fe2f7909ccd06114278c2c0b468570ef002c22d",
+        "url": "https://github.com/Lourdle/gguf-tools/archive/bac796ada809ac293e685db59b075971181cb008.zip"
+      },
       "nlohmann_json": {
         "sha256": "0d8ef5af7f9794e3263480193c491549b2ba6cc74bb018906202ada498a79406",
         "url": "https://github.com/nlohmann/json/archive/refs/tags/v3.11.3.tar.gz"
@@ -17,8 +21,11 @@
         "verified_as": "extracted input hashes and pinned CMake digest"
       }
     },
+    "fp16_notice": {
+      "sha256": "17e4f539024be2749ee729d1e2f01d24cef12ece8c9bf18e91a4349be29c80bf",
+      "url": "https://raw.githubusercontent.com/Maratyszcza/FP16/782eea126dc5c755827be751a099eb01826175cf/LICENSE"
+    },
     "genai_modules_off": [
-      "GGUF",
       "XGrammar",
       "Misaki",
       "Python extension",
@@ -27,6 +34,18 @@
       "Tests",
       "Tools"
     ],
+    "gguf_attribution": {
+      "ATTRIBUTION.txt": "b6c1a26146822c2f9f7c6d2913686f4b706a1108fbb30f3bd61c2770ba6cb404",
+      "FP16-LICENSE": "17e4f539024be2749ee729d1e2f01d24cef12ece8c9bf18e91a4349be29c80bf",
+      "LICENSE": "7cce16d2bf2e2ce6a7d70b5ecd5fb43c6409a97aa0750ff75c11823e6e8c9d05"
+    },
+    "gguf_frontend": {
+      "distribution": "Official OpenVINO wheel. Verified hard link at load.",
+      "path": "openvino/libs/openvino_gguf_frontend.dll",
+      "sha256": "1cbabbd59d26a4dd52a67196f5e148b8efb2e32e35f370e3ed2a7d6bde463fd0",
+      "source": "openvino-2027.0.0.dev20261221-24466-cp313-cp313-win_amd64.whl",
+      "wheel_sha256": "1d09b69f323651feb217b09d74bfa854e60778f5d23c8051b41b6bd91e309aea"
+    },
     "minja": {
       "commit": "3e4c61c616eda133cfb1e440fc7a14bf1729bbee",
       "url": "https://github.com/google/minja.git"
@@ -162,12 +181,86 @@
     },
     "runtime-packs/seed/openvino_genai.dll": {
       "amd64": true,
-      "modifications": "Live K/V placement, bounded incremental cache allocation, recoverable staged GPU growth, prefix ownership, embeddings and activity. Image-bearing prompt checks bind ordered pixels, processed features and decoder rows at complete recurrent checkpoints. Main K/V storage also supports plain BF16. The optional worker retains upstream MoE execution. The position shape is read from the scheduled sequence without copying the complete position history.",
-      "private_base_module_sha256": "ea4c491c29837708fc8becd56ee5ceffb7dddb1bccc040df4661021e03253847",
+      "build_environment": {
+        "CL": "/Brepro",
+        "DOTNET_CLI_TELEMETRY_OPTOUT": "1",
+        "VSCMD_SKIP_SENDTELEMETRY": "1"
+      },
+      "build_pins_sha256": "3bcc46d36c7915ad41ae0b5e9881596ce58cdb76fab2f6c91cd142a949d97c3b",
+      "build_recipe_sha256": "cb28b3e79ce716d80cd6f2cb5547a87916a8f273e7c58218f7a97c6e910ba6d7",
+      "cmake_switches": [
+        "-DBUILD_TOKENIZERS=OFF",
+        "-DCMAKE_INSTALL_PREFIX={root}/noinstall",
+        "-DCMAKE_SYSTEM_VERSION=10.0.26100.0",
+        "-DENABLE_GGUF=ON",
+        "-DENABLE_GIL_PYTHON_API=ON",
+        "-DENABLE_JS=OFF",
+        "-DENABLE_LTO=OFF",
+        "-DENABLE_MISAKI_CPP=OFF",
+        "-DENABLE_PYTHON=OFF",
+        "-DENABLE_SAMPLES=OFF",
+        "-DENABLE_TESTS=OFF",
+        "-DENABLE_TOOLS=OFF",
+        "-DENABLE_XGRAMMAR=OFF",
+        "-DFETCHCONTENT_FULLY_DISCONNECTED=ON",
+        "-DFETCHCONTENT_SOURCE_DIR_MINJA={root}/dep-minja",
+        "-DFETCHCONTENT_SOURCE_DIR_NLOHMANN_JSON={root}/dep-nlohmann_json",
+        "-DFETCHCONTENT_SOURCE_DIR_SAFETENSORS.H={root}/dep-safetensors.h",
+        "-DFETCHCONTENT_UPDATES_DISCONNECTED=ON",
+        "-DOpenVINO_DIR={root}/sdk/openvino/cmake",
+        "-DFETCHCONTENT_SOURCE_DIR_GGUFLIB={root}/dep-gguflib",
+        "-DCMAKE_SHARED_LINKER_FLAGS_RELEASE=/INCREMENTAL:NO /OPT:REF /OPT:ICF /Brepro"
+      ],
+      "imports": [
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-environment-l1-1-0.dll",
+        "api-ms-win-crt-filesystem-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-locale-l1-1-0.dll",
+        "api-ms-win-crt-math-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-time-l1-1-0.dll",
+        "bcrypt.dll",
+        "dxgi.dll",
+        "gdi32.dll",
+        "kernel32.dll",
+        "msvcp140.dll",
+        "openvino.dll",
+        "openvino_gguf_frontend.dll",
+        "tbb12.dll",
+        "vcruntime140.dll",
+        "vcruntime140_1.dll"
+      ],
+      "link_inputs": [
+        "advapi32.lib",
+        "comdlg32.lib",
+        "gdi32.lib",
+        "gguflib.lib",
+        "kernel32.lib",
+        "ole32.lib",
+        "oleaut32.lib",
+        "openvino.lib",
+        "openvino_genai.lib",
+        "openvino_gguf_frontend.lib",
+        "shell32.lib",
+        "tbb12.lib",
+        "user32.lib",
+        "uuid.lib",
+        "winspool.lib"
+      ],
+      "linked_sources": [
+        "gguflib.c",
+        "fp16.c"
+      ],
+      "modifications": "Live K/V placement, bounded incremental cache allocation, recoverable staged GPU growth, prefix ownership, embeddings and activity. Image-bearing prompt checks bind ordered pixels, processed features and decoder rows at complete recurrent checkpoints. Main K/V storage also supports plain BF16. The optional worker retains upstream MoE execution. The position shape is read from the scheduled sequence without copying the complete position history. The native feature ENABLE_GGUF is on. C++ overlays and expert path unchanged since 0.44.1.",
+      "private_base_module_sha256": "4314871547e6524bfcbc6ca976a20af3c7b2dcb37ba400cf104a3a34f592aae5",
       "project": "OpenVINO GenAI",
       "runtime_link": "MultiThreadedDLL",
-      "sha256": "4314871547e6524bfcbc6ca976a20af3c7b2dcb37ba400cf104a3a34f592aae5",
-      "source_inputs_sha256": "4ed3b18287dfc0299330a2577ab8cd3c16d3c559dd4d3aaf6bc1a5b3ada88df9",
+      "sha256": "0c1ffd12a360522e8ef76b8fa965a66740174323c0f08d03dbe657f66b1ab5e4",
+      "source_inputs_sha256": "ee1e942b950c0b3b640266b578933460dbb964be6916e620e246dbeba300ad0a",
+      "source_tree_sha256": "a2d13d6aadf844213a2199aac3d47ce916c9bdd35f435ab6c011eea6e87e1524",
       "upstream": "https://github.com/openvinotoolkit/openvino.genai/tree/a45ebcc715c05e66580556b225ef62d3339ea673",
       "upstream_changes": {
         "cmake/templates/vs_version.rc.in": {
@@ -290,6 +383,7 @@
     },
     "runtime-packs/seed/openvino_intel_gpu_plugin.dll": {
       "amd64": true,
+      "carried_from": "Published LazyRig_Server_v0.44.1.zip with verified distribution and component digests. See prior_release.",
       "modifications": "K/V placement and synchronized graph rebinding, indexed-attention staging, hierarchical selection and direct runtime activity. Main K/V storage also supports plain BF16. The optional worker retains upstream MoE execution.",
       "original_source_inputs_sha256": "c8ea52f680d197b7d81104f1a023e3f49a6c78d26ed689074a02088a33b1252e",
       "private_base_module_sha256": "91d66cf435829c8b5d56943882428970878f0c077e5d07c82109889299319034",
@@ -462,6 +556,7 @@
     "compiler_input_mapping": "Both builds use the OpenVINO import library included in the listed Windows wheel.",
     "configuration": "Release",
     "generator": "Visual Studio 17 2022 x64",
+    "generator_toolset_genai": "v143,host=x64,version=14.44.35207",
     "language": "C++20",
     "packages": "Matching Windows CPython 3.13 wheels. See runtime-packs/seed/manifest.json.",
     "sdk": "10.0.26100.0",
@@ -498,9 +593,15 @@
     },
     "toolset": "MSVC v143 14.44.35207"
   },
-  "preview": true,
-  "prior_native_source_kit": "6480df033e9beeaa58ae2bb26db8bcd70ac6bca089bdf6683f9ccd70d76908bd",
+  "prior_native_source_kit": "199fb4590695106ef0af774baad58cf05c70c8e74f817466580c5232b1b79cd6",
+  "prior_release": {
+    "provenance_sha256": "b4beb823b0a163d0ba9002deb2f478c0f2adc596dfca5680e7294d8ae0dab75a",
+    "seed_sha256": "7ce38300cf746a6743a6a011693f4c7a168ff93cf34aeec88e96978fdbb21652",
+    "server_sha256": "6d7afac9efa7a4f4f4cf7c8cfb0b0d2ddc333efc65452f580216a9597860b899",
+    "tag": "v0.44.1"
+  },
+  "qualification": "Separate per-pack status in runtime-packs/seed/manifest.json",
   "schema": 1,
-  "source_kit_sha256": "199fb4590695106ef0af774baad58cf05c70c8e74f817466580c5232b1b79cd6",
-  "source_scope": "K/V cache placement and position shape lookup. The upstream expert execution path is unchanged."
+  "source_kit_sha256": "2b84c3bbd403fceac55971cdefedccceef6da1de7cc021cec7737d89c8c3679d",
+  "source_scope": "Per-bank K/V placement, prompt checks and position-shape fix retained. GenAI GGUF support enabled at compile time. GPU plugin and observer unchanged from the public v0.44.1."
 }

@@ -615,3 +615,22 @@ Display name, sampling defaults, template flags and context/output budgets apply
 Client requests can override output tokens. For example, LazyRig Bench Quality's default 4,096-token budget takes precedence over a saved 65,536-token model default. Raise the budget in the client when that is the intended evaluation protocol.
 
 [Automatic context compaction](CONTEXT-COMPACTION.md) protects the input context. It does not increase the requested output allowance or detect repetitive reasoning.
+
+## Native GGUF
+
+Use **Models** to register a trusted local text `.gguf` file. Browse to the
+file, inspect the result, choose the device and save. A local model stays in
+place. For a Hugging Face repository, list its GGUF files and choose the
+language model and quantization explicitly. Pick the first shard of a split
+set and keep all matching shards together. The selected runtime decides
+whether it can load that set. Projector files are outside the text route.
+
+Load the model and open **Chat**. Architecture, quantization, chat template,
+device support and tool calling vary with the model and GenAI release. A
+successful file inspection confirms the container only. Standard execution
+uses the selected official runtime. The app does not create an IR export or
+switch runtimes for you.
+
+See [the optional Windows offload route](KV-OFFLOAD.md#native-gguf) for
+additional checks on a single complete GGUF file. Use the standard mode
+when a model falls outside those cache constraints.

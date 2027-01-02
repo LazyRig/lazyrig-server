@@ -648,6 +648,9 @@ def stored_weights_gib(model):
     """Known language-weight file size only; never imply measured runtime use."""
     if not model.get('path') or model.get('pipeline') not in {'llm', 'vlm', 'vlm-text'}:
         return None
+    info = model.get('inspection') or {}
+    if info.get('format') == 'gguf' and info.get('size_bytes'):
+        return info['size_bytes'] / 1024**3
     name = 'openvino_model.bin' if model['pipeline'] == 'llm' else 'openvino_language_model.bin'
     try:
         return (Path(model['path']) / name).stat().st_size / 1024**3

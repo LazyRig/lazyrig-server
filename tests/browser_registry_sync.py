@@ -81,6 +81,21 @@ def run(browser, width):
             expect(page.locator('#register-id')).to_have_value('klein')
             expect(page.get_by_role('button', name='Register model', exact=True)).to_be_visible()
             page.keyboard.press('Escape')
+            # Selecting one local GGUF should inspect it immediately without importing its siblings.
+            from test_gguf import header
+            folder = Path(data) / "native"
+            folder.mkdir()
+            chosen = folder / "small-1.gguf"
+            chosen.write_bytes(header())
+            (folder / "other.gguf").write_bytes(header("other"))
+            page.locator('#empty-add-model').click()
+            page.locator('#register-path').fill(str(folder))
+            page.locator('[data-browse="register-path"]').click()
+            page.locator('#folder-list button').filter(has_text=chosen.name).click()
+            expect(page.locator('#register-path')).to_have_value(str(chosen.resolve()))
+            expect(page.locator('#inspection-result')).to_contain_text('future_arch · GGUF v3')
+            expect(page.locator('#register-form [name="context_limit"]')).to_have_value("16384")
+            page.keyboard.press('Escape')
             page.locator('#empty-import-model').click()
             expect(page.locator('#downloads-view')).to_be_visible()
             page.locator('nav [data-view="models"]').click()

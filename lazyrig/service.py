@@ -23,6 +23,7 @@ from .runtime_update import QwenRuntimeRequired, RuntimeUpdater
 from .app_update import AppUpdater
 from .worker_status import WorkerProcessError
 from .terminal import Reporter
+from . import gguf
 from .catalog import export_problem, inspect_export, is_qwen4_export, is_qwen38_export
 from .memory import detected_budget, device_reservation, MemoryPressureError
 from .downloads import DownloadManager
@@ -357,6 +358,8 @@ class Service:
                     **({"sessions": self.store.sessions()} if include_sessions else {}),
                     "jobs": jobs, "readiness": self.readiness(), "capabilities": {"text-generation": True, "text-to-image": True,
                     "image-input": True, "image-editing": True}}
+            if summary and self.app_updater.suggestion:
+                result["server_update_available"] = self.app_updater.suggestion
         if include_device_memory:
             result['device_memory'] = self.device_memory.snapshot(devices, workers, scheduler['busy'])
         return result
@@ -603,6 +606,7 @@ class Service:
                     placement.require_automatic_allocation(m)
                     if "path" in body and self.config["mode"] == "openvino":
                         m["inspection"] = inspect_export(m["path"])
+                        m["path"] = m["inspection"]["path"]
                         m["runtime_profile"] = m["inspection"].get("runtime_profile", "default")
                     if 'reset_qwen4_defaults' in body:
                         self._reset_qwen4_fields(m, body['reset_qwen4_defaults'])
@@ -627,7 +631,7 @@ class Service:
                 ensure_mtp_export(m)
             previous_config = self.config
             self._commit_config(candidate)
-            self.tokens.tokenizers.clear()
+            self.tokens.invalidate(candidate["models"])
             effects = self._apply_saved_settings(previous_config, manual=mid if dev.SWITCH in body else None)
             result = self.state()
             result['settings_effects'] = effects
@@ -664,6 +668,7 @@ class Service:
                     for model in reload_models:
                         self._check_image_runtime(model)
                         with self.scheduler.lease_models([model], cancel):
+                            self.tokens.prime_native(model)
                             self.scheduler.ensure(model, cancel, emit)
                 effects['reload_job_id'] = self._launch(job, reload)['id']
                 effects['reloading_models'] = reload_ids
@@ -712,7 +717,7 @@ class Service:
 
     def inspect_model_source(self, body):
         """Classify a local OpenVINO export or a source for the ordinary import flow."""
-        from .downloads import source_spec
+        from .downloads import list_gguf, source_spec
 
         if body.get("purpose") == "kv_registration":
             return self._inspect_kv_edit(body)
@@ -724,23 +729,28 @@ class Service:
             raw = source.strip().strip('"')
             if raw and not raw.lower().startswith(('http://', 'https://')):
                 path = Path(raw).expanduser()
-                if not path.is_absolute() and path.is_dir():
-                    source = str(path.resolve())
+                if not path.is_absolute() and (path.is_dir() or gguf.is_gguf(path)):
+                    source = str(gguf.local_path(path))
         spec = source_spec(source, body.get('revision', 'main'), body.get('subfolder', ''))
+        if body.get('purpose') == 'gguf_files':
+            return list_gguf(spec)
         if spec['kind'] != 'local':
             return {'kind': spec['kind'], 'action': 'import'}
         folder = spec['path'] / spec['subfolder']
         text_ir = any((folder / n).is_file() for n in ('openvino_model.xml', 'openvino_language_model.xml'))
         image_ir = (folder / 'model_index.json').is_file() and any(folder.glob('*/*.xml'))
-        if not text_ir and not image_ir and (importing or (folder / 'config.json').is_file() or
-                                             (folder / 'model_index.json').is_file()):
-            return {'path': str(folder), 'action': 'import'}
+        if not text_ir and not image_ir and folder.is_dir():
+            checkpoint = (folder / 'config.json').is_file() or (folder / 'model_index.json').is_file()
+            if checkpoint and any(folder.glob('*.safetensors')):
+                return {'path': str(folder), 'action': 'import'}
+            if (importing or checkpoint) and not gguf.single_file(folder):
+                return {'path': str(folder), 'action': 'import'}
         report = inspect_export(folder)
         device = self._registration_device(body, report)
         default_context, _ = self._registration_token_defaults(report, device)
         return {**report, 'default_context_limit': default_context,
                 'settings_defaults': self._model_editor_defaults(report, device),
-                'action': 'import' if importing else 'register'}
+                'action': 'import' if importing and report.get('format') != 'gguf' else 'register'}
 
     def _registration_device(self, body, report):
         devices = self.config['devices']
@@ -983,6 +993,7 @@ class Service:
                 candidate = {**self.config, 'models': [m for m in self.config['models'] if m['id'] != mid]}
                 model_presets.forget(candidate, mid)
                 self._commit_config(candidate)
+                self.tokens.invalidate(candidate["models"])
             elif self.scheduler.states.get(mid) != 'cleanup-failed' or mid not in self.scheduler.resident:
                 raise ValueError("Unknown model")
             self.scheduler.preferred.pop(mid, None)
@@ -997,6 +1008,7 @@ class Service:
     def _idle_loop(self):
         while not self.closed:
             time.sleep(1)
+            self.app_updater.poll_idle()
             with self.lock:
                 if not self.closed and (self._storage_error or (hasattr(self.store, 'health') and not self.store.health()['ok'])):
                     try:
@@ -1065,6 +1077,7 @@ class Service:
                         record = self.scheduler.resident.get(mid)
                         if record and model['pipeline'] == 'image':
                             requested = {**model, '_image_operation': record[0].get('_image_operation', 'generate')}
+                    self.tokens.prime_native(requested)
                     self.scheduler.ensure(requested, cancel, emit)
                 else:
                     self.scheduler.unload(mid, emit, reason='explicit unload request')
@@ -1560,6 +1573,7 @@ class Service:
                 # No storage or terminal-output failure may retain an admission slot.
                 self.running.pop(job['id'], None)
                 self.active_jobs.pop(job['id'], None)
+                self.app_updater.activity()
 
     def _run(self, job, llm, image, history, cancelled, initial_prepared=None):
         reporter = Reporter(self.config, job)

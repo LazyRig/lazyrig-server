@@ -1,5 +1,5 @@
 {
-  "build": "20261225.2",
+  "build": "20270102.308",
   "components": {
     "app": {
       "origin": "LazyRig contributors, v0.44.1 build 20261225.2",
@@ -44,6 +44,33 @@
       "review": "Keep the upstream license and attribution. Mark changed files and preserve relevant notices.",
       "role": "Modified Windows GenAI module. See its Details resource for the change notice.",
       "terms": "Apache-2.0"
+    },
+    "gguf-credits": {
+      "origin": "https://github.com/Lourdle/gguf-tools/tree/bac796ada809ac293e685db59b075971181cb008",
+      "retain": [
+        "licenses/native/gguflib/ATTRIBUTION.txt"
+      ],
+      "review": "Retain the full copyright, terms and notices with the native component.",
+      "role": "GGUF provenance and additional upstream source notices",
+      "terms": "Attributions and SDS BSD terms"
+    },
+    "gguf-fp16": {
+      "origin": "https://raw.githubusercontent.com/Maratyszcza/FP16/782eea126dc5c755827be751a099eb01826175cf/LICENSE",
+      "retain": [
+        "licenses/native/gguflib/FP16-LICENSE"
+      ],
+      "review": "Retain the full copyright, terms and notices with the native component.",
+      "role": "FP16 routines in gguf-tools/fp16.c",
+      "terms": "MIT"
+    },
+    "gguflib": {
+      "origin": "https://github.com/Lourdle/gguf-tools/tree/bac796ada809ac293e685db59b075971181cb008",
+      "retain": [
+        "licenses/native/gguflib/LICENSE"
+      ],
+      "review": "Retain the full copyright, terms and notices with the native component.",
+      "role": "Static gguflib.c and GGUF header code in GenAI",
+      "terms": "MIT"
     },
     "gpu": {
       "origin": "https://github.com/openvinotoolkit/openvino/tree/b7c6867b39113879702cf29f456469b88222e017",
@@ -247,7 +274,7 @@
     }
   },
   "coverage": "Server = shared. Source = shared + source_only. Every file is assigned by exact path, including the generated digest manifest. A native component list includes linked, incorporated and associated build inputs conservatively. It does not imply every optional upstream routine executes.",
-  "native_build": "20261225.1",
+  "native_build": "20261230.1",
   "review": "Source references for dependency snapshots follow the respective pinned CMake files. Retained source hashes are in NATIVE-SOURCES.json. No independent publisher signature is claimed. Separately installed packages require a new inventory if redistributed.",
   "schema": 1,
   "shared": {
@@ -401,6 +428,12 @@
       "app"
     ],
     "lazyrig/export_model.py": [
+      "app"
+    ],
+    "lazyrig/gguf.py": [
+      "app"
+    ],
+    "lazyrig/gguf_kv.py": [
       "app"
     ],
     "lazyrig/gpu_diagnostics.py": [
@@ -652,6 +685,9 @@
     "licenses/NATIVE-SOURCES.json": [
       "metadata"
     ],
+    "licenses/RUNTIME-QUALIFICATION.json": [
+      "metadata"
+    ],
     "licenses/native/OpenCL/cl_headers/LICENSE": [
       "ocl"
     ],
@@ -680,6 +716,15 @@
     ],
     "licenses/native/TernOCL/NOTICE": [
       "tern"
+    ],
+    "licenses/native/gguflib/ATTRIBUTION.txt": [
+      "gguf-credits"
+    ],
+    "licenses/native/gguflib/FP16-LICENSE": [
+      "gguf-fp16"
+    ],
+    "licenses/native/gguflib/LICENSE": [
+      "gguflib"
     ],
     "licenses/native/json/LICENSE.MIT": [
       "json"
@@ -765,7 +810,10 @@
       "json",
       "safe",
       "tbb",
-      "windows"
+      "windows",
+      "gguflib",
+      "gguf-fp16",
+      "gguf-credits"
     ],
     "runtime-packs/seed/openvino_intel_gpu_plugin.dll": [
       "gpu",
@@ -864,6 +912,9 @@
       "app"
     ],
     "tests/browser_activity_transitions.py": [
+      "app"
+    ],
+    "tests/browser_app_idle.py": [
       "app"
     ],
     "tests/browser_app_refresh.py": [
@@ -1206,6 +1257,12 @@
       "app"
     ],
     "tests/test_folder_browser.py": [
+      "app"
+    ],
+    "tests/test_gguf.py": [
+      "app"
+    ],
+    "tests/test_gguf_kv.py": [
       "app"
     ],
     "tests/test_gpu_diagnostics.py": [

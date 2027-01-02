@@ -4,7 +4,7 @@
 
 Complete steps **1–3** to start chatting. Then try vision, image editing or an external tool. The instructions below follow the v0.44 dashboard.
 
-Choose compatible OpenVINO exports that fit your device. Install the device
+Choose compatible OpenVINO exports or text GGUF files that fit your device. Install the device
 driver and obtain model weights separately. Some walkthrough pictures show
 earlier versions of the dashboard.
 
@@ -18,7 +18,7 @@ earlier versions of the dashboard.
 
 ### Windows
 
-1. Use the supplied **`LazyRig_Server_v0.44.1.zip`** package. Published builds are
+1. Use the supplied **`LazyRig_Server_v0.44.2.zip`** package. Published builds are
    available in [release assets](https://github.com/lazyrig/lazyrig-server/releases).
    Choose this named application download.
 2. Use **Extract All**, then open the extracted **`lazyrig-server`** folder.
@@ -63,6 +63,19 @@ headless server. Press **Ctrl+C** to stop it.
 Start with a compatible language model, or a **vision-language model (VLM)** if
 you also want to ask questions about images. A smaller compatible model can be
 a better first choice if your available memory is limited.
+
+### Use a native text GGUF
+
+1. Open **Models → Add model → Browse**. Choose the language model's `.gguf` file on the server computer. You can paste the path instead. If several variants share a folder, choose a file. Keep every numbered shard together.
+2. Inspect the architecture and file count, choose a device and alias, then click **Register model**. This leaves the source in place. Choose **Load** and send a short message to check the selected GenAI build, device, tokenizer and available memory.
+3. For a public Hugging Face repository, open **Imports**, paste the model URL, then choose **List GGUF files**. Pick one language file and a new or empty output folder. **Import model** downloads that variant at the displayed revision, including its numbered parts and source notices. A direct Hugging Face `/blob/` or `/resolve/` GGUF URL also works. Local files need no download.
+
+LazyRig passes the GGUF directly to OpenVINO GenAI. It writes no converted IR. Native readers can still repack or requantize weights internally, and embedded tokenization can differ between builds. Use a trusted source. The file check validates the container and accessible parts. It cannot predict support for every architecture, tensor type, tokenizer or device.
+
+- This route supports text. Choose a complete language model. Loose projectors, adapters and vision pairings are outside this route.
+- Chat uses the embedded template and native tokenizer. Tool calls require a compatible template, model and output syntax. For a base GGUF without a template, send a single user prompt over the API with tools disabled.
+- The tested Windows GenAI 2026.5.1 build uses the frontend reader. Early releases that provide the original `Tokenizer(file)` interface use their own native reader. Pick your runtime explicitly. LazyRig does not upgrade or switch it when opening a model.
+- Leave attention and scheduling at their defaults unless the model needs specific settings. Explicit SDPA uses a stateful pipeline. A compatible paged pipeline can use the continuous batching scheduler. For experimental placement on eligible text files, use the [bundled GGUF-capable K/V worker](KV-OFFLOAD.md#native-gguf) with the [matching official Windows nightly](RUNTIME-UPDATES.md#native-gguf-and-experimental-kv). The standard path stays selected until you enable the switch.
 
 ### Use an OpenVINO export already on your computer
 

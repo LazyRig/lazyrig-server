@@ -101,15 +101,20 @@ class _GitHubAssets(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def _fetch(url, limit, consume):
+def _fetch(url, limit, consume, *, background=False):
     request = Request(url, headers={'User-Agent': 'LazyRig-app-updater', 'Accept-Encoding': 'identity'})
-    deadline = time.monotonic() + 180
-    with build_opener(_GitHubAssets).open(request, timeout=20) as response:
+    deadline = time.monotonic() + (10 if background else 180)
+    with build_opener(_GitHubAssets).open(request, timeout=4 if background else 20) as response:
         if response.status != 200 or response.headers.get('Content-Encoding', 'identity') != 'identity':
             raise ValueError('The official download did not return an ordinary complete file.')
+        # read1 returns after a single buffered read, so a slow metadata stream
+        # cannot hold a large read open indefinitely between deadline checks.
+        read = response.read1 if background else response.read
         received = 0
         while True:
-            chunk = response.read(min(128 * 1024, limit + 1 - received))
+            chunk = read(min(128 * 1024, limit + 1 - received))
+            if background and time.monotonic() > deadline:
+                raise TimeoutError('App release check timed out.')
             if not chunk:
                 return received
             received += len(chunk)
@@ -118,9 +123,9 @@ def _fetch(url, limit, consume):
             consume(chunk)
 
 
-def latest():
+def latest(*, background=False):
     data = bytearray()
-    _fetch(LATEST, MAX_MANIFEST, data.extend)
+    _fetch(LATEST, MAX_MANIFEST, data.extend, background=background)
     return parse_release(data)
 
 

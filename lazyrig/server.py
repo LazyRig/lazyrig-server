@@ -388,7 +388,8 @@ def handler(service):
                         "device": m["device"], "pipeline": m["pipeline"], **model_capabilities(m)} for m in service.config["models"] if m.get("enabled", True)]})
                 elif path == "/api/folders":
                     query = parse_qs(url.query)
-                    self.reply(browse(query.get("path", [None])[0], lora_files=query.get("kind") == ["lora"]))
+                    self.reply(browse(query.get("path", [None])[0], lora_files=query.get("kind") == ["lora"],
+                                      gguf_files=query.get("kind") == ["model"]))
                 elif path == "/api/downloads":
                     self.reply({"downloads": service.downloads.snapshot()})
                 elif path == "/api/downloads/history":
@@ -686,6 +687,7 @@ def handler(service):
                 if runtime_request:
                     with service.lock:
                         service.runtime_requests -= 1
+                        service.app_updater.activity()
                 if self.post_body_pending and self.close_connection and self.response_started:
                     self.finish_rejected_post()
 

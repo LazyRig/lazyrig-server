@@ -589,6 +589,28 @@ Registration at `POST /api/models` also defaults omitted `memory_gib` to the sel
 
 Device settings accept `budget_gib` and `policy` (`exclusive` or `budget`). Model/device settings changes require an idle server. Compatible workers remain loaded; changes to load-time settings or residency constraints evict only affected workers. Independent device jobs may run concurrently; work sharing a device is FIFO serialized. The queue accepts at most eight jobs.
 
+### Native text GGUF
+
+Pass a local file path to `POST /api/models/inspect` and `POST /api/models` in the same `path` field as an export directory. `GET /api/folders?kind=model&path=...` also lists GGUF files. The inspection includes `format`, `architecture`, `gguf_version`, `gguf_parts`, `gguf_tensors`, `gguf_file_type`, `chat_template`, aggregate `size_bytes` and a declared context limit when available. An explicit file selects one variant. Registration canonicalizes a split model to its first part.
+
+For a public Hub URL, post `{"purpose":"gguf_files","url":"https://huggingface.co/owner/repository","revision":"main"}` to `/api/models/inspect`. The optional `subfolder` limits the selection. Use a returned `files[].file` with no missing parts and its resolved `revision` in the ordinary download request.
+
+```json
+{
+  "url": "https://huggingface.co/owner/repository",
+  "destination": "C:/models/one-variant",
+  "gguf_file": "variant.gguf",
+  "gguf_revision": "0123456789abcdef0123456789abcdef01234567",
+  "register": true,
+  "id": "one-variant",
+  "device": "CPU"
+}
+```
+
+Use the same URL and subfolder for both operations. The example values are placeholders. Native selection bypasses conversion, checks published LFS SHA-256 values where available and records file digests in `lazyrig-export.json`. Existing local GGUF files use registration directly. Serve them through `/v1/chat/completions`. See [the GGUF compatibility notes](GETTING-STARTED.md#use-a-native-text-gguf).
+
+For a capable experimental pack, `long_context.native_gguf` identifies an eligible GGUF layout. A `kv_layout_hint` alone does not permit offload. The server verifies the local file and runtime on explicit enrollment. A client cannot supply its own proof. Inspect `kv_live.allocated`, `host_banks`, `gpu_banks` and `actual_host_bytes` together when testing Automatic placement. See [native GGUF bank placement](KV-OFFLOAD.md#native-gguf).
+
 ## Downloads, folders and server settings
 
 | Method | Endpoint | Purpose |
@@ -959,9 +981,13 @@ See [Runtime updates](RUNTIME-UPDATES.md).
 
 These owner actions update the application in a standard Server installation.
 They are independent of OpenVINO runtime updates. The dashboard reads
-`GET /api/app/update` for local status. Only `POST /api/app/check` with
-`{}` asks the server to check the official stable release. The response
-contains a short-lived `check_id`. Pass just this field to
+`GET /api/app/update` for local status. A standard Server ZIP also performs
+one server-wide metadata lookup after startup and a continuous idle period.
+The dashboard summary may include `server_update_available`, a version
+string for the badge. This hint carries no download authorization.
+`POST /api/app/check` with `{}` requests a manual stable release check,
+sharing a pending lookup if necessary. Its response contains a short-lived
+`check_id`. Pass just this field to
 `POST /api/app/stage` for download and verification. Check the status again
 for `staged` and `target_build` before using `POST /api/app/update` with
 that same ID. The server rejects supplied URLs and paths, expired IDs,

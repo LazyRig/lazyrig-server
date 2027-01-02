@@ -1,7 +1,7 @@
 # Runtime updates and recovery
 
 The bundled K/V offload components target the December 21 Windows nightly.
-The experimental pairing remains labeled **Unverified** even on that base.
+Only the exact recorded packages qualify for the **Verified** file label. This candidate was exercised on an Intel Arc Pro B60. Other drivers, GPUs and model families require local checks.
 The startup check tests local compatibility before a model load.
 
 The official runtime is the installed OpenVINO, OpenVINO GenAI and Tokenizers package set. **Update runtime** and **update-runtime.bat** change that set for this installation. The updater does not require a matching experimental build. It preserves the model registry and the experimental preference. It neither loads a model nor builds native code.
@@ -19,7 +19,7 @@ The bundled [K/V offload (Experimental)](KV-OFFLOAD.md) components target the De
 
 The experimental worker reuses the installed OpenVINO core, CPU plugin, applicable runtime libraries, Python bindings and Tokenizers. It uses two private replacements for OpenVINO GenAI and the Intel GPU plugin. **Changes inside those two official DLLs do not carry into the private versions.** The replacements keep their recorded builds until a separately qualified patch supersedes them.
 
-On the Dec 21 build, 348 official files are shared through hard links in a private worker view. Each base and patch combination has a separate identity. Do not edit or replace files in that view. A configured experimental compiled cache is scoped to that identity. The stock cache stays separate.
+On the Dec 21 build, 349 official files, including the GGUF frontend, are shared through hard links in a private worker view. Each base and patch combination has a separate identity. Do not edit or replace files in that view. A configured experimental compiled cache is scoped to that identity. The stock cache stays separate.
 
 ## Status and troubleshooting
 
@@ -49,7 +49,18 @@ After initial setup, an offline first switch can use `.runtime/pair-wheelhouse`.
 | openvino_genai-2027.0.0.0.dev20261221-3067-cp313-cp313-win_amd64.whl | 48093411305cfac8374a75c2ecf8c40c40f54336c43afb838604147da39ea477 |
 | openvino_tokenizers-2027.0.0.0.dev20261221-py3-none-win_amd64.whl | 1b6a59c3b07001ce96955a380de3bdc2b1f6b0b3866eff2f5a1bf44d9ffe3366 |
 
-The SHA-256 of `runtime-packs/seed/manifest.json` is `7ce38300cf746a6743a6a011693f4c7a168ff93cf34aeec88e96978fdbb21652`. Check the ZIP digest on the GitHub release before first use. No test keys, online publisher or automatic background updates are enabled.
+The SHA-256 of `runtime-packs/seed/manifest.json` is `26c0c73bb063f3b2006a727e18b33c8065b70349d9185e7743364463a2ec8b53`. Verify the candidate ZIP against the separate private checksum before first use. The passive Server release check only updates the badge. It cannot change the runtime or install an app. No test keys or online runtime publisher are preconfigured.
+
+## Native GGUF and experimental K/V
+
+The Server includes one hash-pinned GenAI and Intel GPU replacement pair.
+The standard worker continues to use the official installation. To test
+experimental GGUF placement, select the exact Windows nightly in the table
+above with the server stopped using the second command below. Confirm the
+three package builds, then restart your test instance. A different nightly or
+stable release can run supported standard models but cannot enroll GGUFs
+for this K/V pack. The feature never selects another release automatically.
+See [GGUF verification](KV-OFFLOAD.md#native-gguf).
 
 ## Console equivalents
 

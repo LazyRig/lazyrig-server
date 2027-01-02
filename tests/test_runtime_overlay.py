@@ -101,6 +101,9 @@ class WorkerViewTests(unittest.TestCase):
         self.seed.mkdir()
         self.site.mkdir()
         row = pr.read_object(pr.SEED / 'manifest.json')
+        # Never carry the real qualification over to synthetic component bytes.
+        row.pop('qualification_sha256', None)
+        row['preview'] = True
         native = row['bundle']['profiles'][pr.PROFILE]['native']
         for name in pr.REPLACE:
             path = self.seed / name

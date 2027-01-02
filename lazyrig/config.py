@@ -6,6 +6,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from .compaction import DEFAULTS as COMPACTION_DEFAULTS, validate as validate_compaction
 from .runtime_settings import validate_runtime
+from . import gguf
 from .mtp import validate_settings as validate_mtp
 from .image_sizes import validate_settings as validate_image_settings
 from .image_lora import validate_preset
@@ -201,6 +202,11 @@ def validate(config, *, from_disk=False, check_exports=None):
             m["pipeline"] = "vlm"
         if m["pipeline"] not in {"llm", "vlm", "image"}:
             raise ValueError("Unknown pipeline")
+        if gguf.native(m):
+            if m["pipeline"] != "llm" or m.get("mtp", {}).get("enabled"):
+                raise ValueError("Native GGUF requires a text LLM without a separate MTP export.")
+            # Offload follows validate_registration below. Reading a blocked
+            # registration must still allow the user to restore stock settings.
         if m.get("runtime_profile", "default") not in {"default", "qwen-image-21"}:
             raise ValueError("Unknown model runtime profile")
         if m.get("runtime_profile") == "qwen-image-21" and m["pipeline"] != "image":
@@ -282,7 +288,7 @@ def load(path=None, data_dir=None):
         base = Path(path).resolve().parent
         for m in config["models"]:
             if m.get("path"):
-                m["path"] = str((base / m["path"]).resolve())
+                m["path"] = str(gguf.local_path(base / m["path"]))
             if isinstance(m.get("lora"), dict) and isinstance(m["lora"].get("path"), str):
                 m["lora"]["path"] = str((base / m["lora"]["path"]).resolve())
     config["data_dir"] = str(Path(data_dir or config.get("data_dir", "data")).resolve())

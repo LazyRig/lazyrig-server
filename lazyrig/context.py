@@ -2,6 +2,8 @@ import hashlib
 import re
 import json
 import threading
+from pathlib import Path
+from . import gguf
 from .templates import render_chat_details
 from .tool_calls import parse_tool_calls, ToolCallError
 from .response_format import format_messages, is_json
@@ -56,6 +58,29 @@ class TokenizerService:
         self.images = images
         self.tokenizers = {}
         self.lock = threading.RLock()
+        self._native_stamps = {}
+
+    def prime_native(self, model):
+        """Read metadata before a Windows CPU worker maps the GGUF and locks out gguf_open."""
+        if not gguf.native(model):
+            return
+        import openvino_genai as genai
+        path = model["path"]
+        with self.lock:
+            identity = gguf.stamp(Path(path))
+            if path not in self.tokenizers or self._native_stamps.get(path) != identity:
+                self.tokenizers[path] = gguf.tokenizer(genai, path)
+                self._native_stamps[path] = identity
+            return self.tokenizers[path]
+
+    def invalidate(self, models):
+        # Runtime and sampler settings don't affect the tokenizer embedded in an unchanged file.
+        with self.lock:
+            keep = {m["path"] for m in models if gguf.native(m)}
+            for path in list(self.tokenizers):
+                if path not in keep or path not in self._native_stamps:
+                    self.tokenizers.pop(path)
+                    self._native_stamps.pop(path, None)
 
     def prepare(self, model, history, budget, tools_enabled=True, tools=None, add_system=True):
         signal = current_deadline()
@@ -67,6 +92,9 @@ class TokenizerService:
                 raise Cancelled('Request cancelled during tokenization preparation')
 
         check_request()
+        if gguf.native(model) and (model.get("inspection") or {}).get("chat_template") is False:
+            # A base model can accept one plain prompt. Never drop user-provided history or tools.
+            add_system = False
         messages = ([{"role": "system", "content": SYSTEM}] if add_system else []) + model_messages(history)
         videos = []
         if self.images:
@@ -129,14 +157,26 @@ class TokenizerService:
     def encode(self, model, messages, tools):
         import openvino_genai as genai
         path = model["path"]
-        if path not in self.tokenizers:
-            self.tokenizers[path] = genai.Tokenizer(path)
-        tokenizer = self.tokenizers[path]
-        details = render_chat_details(path, tokenizer, messages, tools, model.get("template_context", {}))
+        native = gguf.native(model)
+        if native:
+            tokenizer = self.prime_native(model)
+        else:
+            if path not in self.tokenizers:
+                self.tokenizers[path] = genai.Tokenizer(path)
+            tokenizer = self.tokenizers[path]
+        raw = native and not tokenizer.get_original_chat_template()
+        if raw:
+            if (tools or len(messages) != 1 or messages[0].get("role") != "user"
+                    or not isinstance(messages[0].get("content"), str)):
+                raise ValueError("No embedded GGUF chat template. Send one plain user prompt with tools off.")
+            details = {"text": messages[0]["content"], "template_context": {},
+                       "template_notes": ["Plain prompt. This GGUF has no embedded chat template."]}
+        else:
+            details = render_chat_details(path, tokenizer, messages, tools, model.get("template_context", {}))
         text = details["text"]
         if is_json(model.get("response_format")) and text.rstrip().endswith("<think>"):
             text += "</think>\n\n"
-        encoded = tokenizer.encode(text, add_special_tokens=False)
+        encoded = tokenizer.encode(text, add_special_tokens=raw)
         ids = encoded.input_ids.data[0].tolist()
         count = len(ids)
         # LLM receives these exact IDs. VLM receives the rendered string;

@@ -1,5 +1,6 @@
 browser_activity_signals.py
 browser_activity_transitions.py
+browser_app_idle.py
 browser_app_refresh.py
 browser_artifact_models.py
 browser_attachments.py
@@ -114,6 +115,8 @@ test_experimental_profiles.py
 test_explicit_image_routing.py
 test_export_activity.py
 test_folder_browser.py
+test_gguf.py
+test_gguf_kv.py
 test_gpu_diagnostics.py
 test_gpu_recovery.py
 test_handoff.py

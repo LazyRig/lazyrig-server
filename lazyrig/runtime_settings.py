@@ -7,6 +7,7 @@ model support when compiling.
 import math
 import copy
 import re
+from . import gguf
 from .mtp import (enabled as mtp_enabled, ensure_export, device as mtp_device,
                   draft_properties as mtp_draft_properties, cpu_threads as mtp_cpu_threads,
                   supports_prefix_caching as mtp_supports_prefix_caching)
@@ -409,6 +410,9 @@ def _pin_vlm_embedding_device(properties, model):
 def pipeline_properties(genai, model):
     """Build typed scheduler options without modifying the stored dictionaries."""
     properties = copy.deepcopy(model.get("plugin_config", {}))
+    # The first GenAI GGUF releases used Tokenizer(file) and had no reader property.
+    if gguf.native(model) and hasattr(genai, "GGUFTokenizer"):
+        properties.setdefault("GGUF_READER", "FRONTEND")
     overrides = copy.deepcopy(model.get('_placement', {}).get('properties', {}))
     device_overrides = overrides.pop('DEVICE_PROPERTIES', {})
     role_overrides = overrides.pop('MODEL_PROPERTIES', {})

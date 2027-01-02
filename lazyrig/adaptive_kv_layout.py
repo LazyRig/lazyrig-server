@@ -29,6 +29,7 @@ class LayoutHint:
     index_host_bytes_per_page: int = 0
     index_summary_bytes_per_page: int = 0
     recurrent_bytes_per_row: int = 0
+    gguf_directory_sha256: str = ""
 
 _VAR = re.compile(r"cache_params\.past\.(key|value|conv|ssm)\.(\d+)cache_params\.present\.\1\.\2")
 _STD_VAR = re.compile(r"past_key_values\.(\d+)\.(key|value)(?:present\.\1\.\2)?")

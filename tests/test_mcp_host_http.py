@@ -78,6 +78,28 @@ class MCPHostHTTPTests(unittest.TestCase):
         self.assertEqual(error.exception.code, status)
         return json.loads(error.exception.read())
 
+    def test_stale_chat_selection_only_drops_missing_or_retired_servers(self):
+        # Never launch a command to check whether a historical preset still exists.
+        args = ["-I", "-B", "-u", r"C:\preview\lazyrig\project_3d.py", "--project", "old", "--app", "unused"]
+        def save(args):
+            return self.request('/api/mcp/servers', {
+                'transport': 'stdio', 'command': 'never-launch', 'name': 'Tool',
+                'approval': 'ask', 'args': args})[1]['id']
+        retired = save(args)
+        ordinary = save([*args[:3], '/opt/local/another.py', *args[4:]])
+        other = save([*args[:3], '/opt/local/' + args[3].split('\\')[-1], *args[4:]])
+        missing = '2' * 32
+        before = self.get('/api/mcp')
+        base = '/api/mcp/tools?servers='
+        empty = {'tools': [], 'bindings': {}}
+        self.assertEqual(self.get(base + ordinary + ',' + other), empty)
+        ids = ','.join([missing, ordinary, other, retired])
+        self.assertEqual(self.get(base + ids), {**empty, 'stale_servers': sorted([retired, missing])})
+        self.assertEqual(self.get('/api/mcp'), before)
+        self.assertTrue(all(row['status'] == 'disconnected' for row in before['servers']))
+        self.service.mcp.load_error = 'unreadable configuration'
+        self.assertEqual(self.get(base + ids), empty)
+
     def test_all_mcp_routes_require_owner_not_inference_credentials(self):
         server_id, call_id = 'a' * 32, 'b' * 32
         routes = [('/api/mcp', None), ('/api/mcp/tools', None),

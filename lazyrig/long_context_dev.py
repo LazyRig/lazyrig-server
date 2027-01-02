@@ -16,7 +16,7 @@ from .adaptive_kv_layout import inspect as inspect_kv_layout, check_generic_ngra
 from functools import lru_cache
 
 ROOT = Path(__file__).resolve().parents[1]
-from . import pair_runtime as pair, live_kv
+from . import pair_runtime as pair, live_kv, gguf, gguf_kv
 from . import d11_experts as experts, placement as device_placement
 
 
@@ -181,7 +181,28 @@ def _cached_layout(path, _stamps):
     return inspect_kv_layout(path)
 
 
+def _model_path(path):
+    if gguf.is_gguf(path) and Path(path).is_file():
+        return gguf.local_path(path)
+    return Path(path).resolve(strict=True)
+
+
+def _gguf(hint):
+    return getattr(hint, "gguf_directory_sha256", "")
+
+
+def _layout_identity(family, hint):
+    return [family, _gguf(hint) or hint.ir_sha256]
+
+
+def _text(hint):
+    return bool(_gguf(hint)) or hint.language_ir == "openvino_model.xml"
+
+
 def _observe_layout(path):
+    if gguf.is_gguf(path) and path.is_file():
+        return gguf_kv.inspect(path, gguf.stamp(path))
+
     def stamp(file):
         st = file.stat()
         return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
@@ -201,12 +222,16 @@ def _observe_layout(path):
 def _registered_layout(path, manifest):
     if type(manifest.get("adaptive_kv_placement")) is not int or manifest["adaptive_kv_placement"] != 1:
         raise ValueError("This runtime cannot place the requested K/V banks. Turn off experimental mode or restore a compatible runtime.")
-    path = Path(path).resolve(strict=True)
+    path = _model_path(path)
+    if gguf.is_gguf(path) and path.is_file():
+        gguf_kv.require_capability(manifest)
     hint = _observe_layout(path)
     if not 1 <= hint.bank_count <= 256 or not 1 <= hint.kv_heads <= 128 or not 32 <= hint.head_dim <= 256 or hint.head_dim % 32:
         raise ValueError("Observed K/V geometry is outside this runtime's supported limits.")
     if hint.family == "indexed" and hint.head_dim & (hint.head_dim - 1):
         raise ValueError("Indexed K/V needs a power-of-two head width.")
+    if _gguf(hint):
+        return hint.family, hint, None, path
     tiled = check_generic_ngram(path, hint.ngram_input)
     if tiled and (hint.family != "indexed" or hint.language_ir != "openvino_language_model.xml"):
         raise ValueError("The bounded N-gram callback needs an indexed VLM decoder. This layout cannot bind it.")
@@ -215,6 +240,8 @@ def _registered_layout(path, manifest):
 
 
 def _generic_snapshot(path, hint):
+    if _gguf(hint):
+        return gguf_kv.snapshot(path)
     p = Path(path)
     roots = {"config.json", "generation_config.json", "chat_template.jinja", "tokenizer.json",
              "tokenizer_config.json", "special_tokens_map.json", "added_tokens.json",
@@ -241,6 +268,9 @@ def _generic_snapshot(path, hint):
 
 
 def _check_generic_model(path, hint, *, verify_hashes=False):
+    if _gguf(hint):
+        return gguf_kv.verify(path, hint, _proof(path).with_suffix(".gguf.json"),
+                              _manifest(), enroll=verify_hashes)
     proof = _proof(path).with_suffix(".adaptive.json")
     before = _generic_snapshot(path,hint)
     identity = {"model_path": str(path), "model_contract": "adaptive-kv-layout-v1",
@@ -360,9 +390,9 @@ def prepare_enrollment(model, config, *, target=None):
         return verify_export(model)
     _selected_gpu(model, config, target)
     _, hint, _, path = _registered_layout(model["path"], _manifest())
-    expected = "llm" if hint.language_ir == "openvino_model.xml" else "vlm"
+    expected = "llm" if _text(hint) else "vlm"
     if model.get("pipeline","").removesuffix("-text") != expected:
-        raise ValueError("The registered pipeline does not match the observed decoder IR.")
+        raise ValueError("The registered pipeline does not match the observed decoder.")
     return _check_generic_model(path, hint, verify_hashes=True)
 
 
@@ -372,9 +402,9 @@ def verify_export(model, *, first=False):
     _check_platform()
     try:
         _, hint, _, path = _registered_layout(model["path"], _manifest())
-        expected = "llm" if hint.language_ir == "openvino_model.xml" else "vlm"
+        expected = "llm" if _text(hint) else "vlm"
         if model.get("pipeline").removesuffix("-text") != expected:
-            raise ValueError("The registered pipeline does not match the observed decoder IR.")
+            raise ValueError("The registered pipeline does not match the observed decoder.")
         return _check_generic_model(path, hint, verify_hashes=first)
     except OSError as exc:
         raise ValueError(f"Cannot verify the model files: {exc}") from exc
@@ -405,7 +435,7 @@ def _allowed_precisions(family):
 def _dense_page_reuse(family, hint):
     """Only stock text K/V pages, without a second state or an embedding callback."""
     return (family == "dense" and hint is not None and not hint.recurrent_count
-            and hint.language_ir == "openvino_model.xml" and not hint.ngram_input)
+            and _text(hint) and not hint.ngram_input)
 
 
 def _reuse_limitation(family, hint):
@@ -582,7 +612,7 @@ def _tuned(model, family=TILED_INDEXED, hint=None, *, target_device=None):
             defaults[field] = copy.deepcopy(source[field])
     saved = pref.get("experimental", {})
     declared = pref.get("layout_identity")
-    if hint is not None and (declared != [family, hint.ir_sha256]) and (declared is not None or family != TILED_INDEXED):
+    if hint is not None and (declared != _layout_identity(family, hint)) and (declared is not None or family != TILED_INDEXED):
         saved = {}
     # Experimental reservations are adapter-specific. After restoring stock
     # and switching GPUs, keep other user tuning, but start from the new stock
@@ -620,9 +650,9 @@ def _validate_tuning(value, native_context_limit, banks=None, family=TILED_INDEX
     gib = value.get("memory_gib")
     if type(gib) not in (int, float) or not math.isfinite(gib) or not 0 < gib < 10000:
         raise ValueError("Set a positive model memory reservation below 10,000 GiB.")
-    expected_pipeline = "llm" if hint and hint.language_ir == "openvino_model.xml" else "vlm"
+    expected_pipeline = "llm" if hint and _text(hint) else "vlm"
     if value.get("pipeline") != expected_pipeline:
-        raise ValueError("The registered pipeline does not match the observed decoder IR.")
+        raise ValueError("The registered pipeline does not match the observed decoder.")
     target = value.get("device")
     if not _gpu_target(target) or not isinstance(value.get("placement"), dict):
         raise ValueError("Experimental K/V requires one resolved GPU without split placement or fallback.")
@@ -679,7 +709,7 @@ def validate_registration(model, *, allow_blocked=False):
         return
     family, hint, _, _ = _registered_layout(model["path"], _manifest())
     stored = pref.get("layout_identity")
-    if (stored is not None or family != TILED_INDEXED) and stored != [family, hint.ir_sha256]:
+    if (stored is not None or family != TILED_INDEXED) and stored != _layout_identity(family, hint):
         raise ValueError("Experimental cache layout changed. Disable the switch and reverify the model.")
     _split(banks, hint.bank_count)
     _validate_tuning(model, hint.max_context, banks, family, hint)
@@ -702,9 +732,9 @@ def profile_ui(model, config):
         family, hint, _, path = _registered_layout(model["path"], manifest)
         if inactive_reason:
             raise ValueError(inactive_reason)
-        expect = "llm" if hint.language_ir == "openvino_model.xml" else "vlm"
+        expect = "llm" if _text(hint) else "vlm"
         if model["pipeline"].removesuffix("-text") != expect:
-            raise ValueError("Registered pipeline disagrees with the decoder IR.")
+            raise ValueError("Registered pipeline disagrees with the observed decoder.")
         _generic_snapshot(path, hint)
         try:
             _check_generic_model(path, hint)
@@ -718,7 +748,7 @@ def profile_ui(model, config):
             return {"long_context": {"enabled": True, "blocked": str(exc),
                     "stock": pref.get("stock", _settings(model)), "experimental": _settings(model)}}
         try:
-            observed = _observe_layout(Path(model["path"]).resolve(strict=True))
+            observed = _observe_layout(_model_path(model["path"]))
         except (ValueError, OSError, KeyError, TypeError):
             return {}
         return {"kv_layout_hint": {"bank_total": observed.bank_count, "family": observed.family,
@@ -728,11 +758,11 @@ def profile_ui(model, config):
     generic = family != TILED_INDEXED
     reuse_limitation = _reuse_limitation(family, hint)
     default_banks = 0 if generic else min(hint.bank_count, DEFAULT_PACKED_BANKS)
-    bank_value = pref.get("banks", default_banks) if pref.get("layout_identity") in (None, [family, hint.ir_sha256]) else default_banks
+    bank_value = pref.get("banks", default_banks) if pref.get("layout_identity") in (None, _layout_identity(family, hint)) else default_banks
     shown = _tuned(model, family, hint, target_device=device["id"])
     shown["pipeline"] = model["pipeline"].removesuffix("-text")
     eligible = bool(experts.eligible(model, device, config))
-    rate = experts.rate_for(model, pref, device["id"], [family, hint.ir_sha256]) if eligible else 0
+    rate = experts.rate_for(model, pref, device["id"], _layout_identity(family, hint)) if eligible else 0
     shown["placement"] = experts.route(device["id"], rate)
     defaults = _defaults(family)
     defaults.setdefault("memory_gib", shown["memory_gib"])
@@ -754,6 +784,7 @@ def profile_ui(model, config):
         except OSError:
             pass
     return {"long_context": {"enabled": on, "verified": verified, "kv_family": family,
+            **({"native_gguf": True} if _gguf(hint) else {}),
             "planning": planning, "targets": _gpu_choices(model, config),
             "d11": d11_status(), "expert_available": eligible, "expert_percent": rate,
             "bank_kind": hint.family, "cold_only": bool(reuse_limitation),
@@ -799,7 +830,7 @@ def save_dev_settings(model, body, config, *, preview=False):
         device = _selected_gpu(model, config, body.get(TARGET))
         target = device["id"]
         family, hint, _, _ = _registered_layout(model["path"], _manifest())
-        layout_identity = [family, hint.ir_sha256]
+        layout_identity = _layout_identity(family, hint)
         previous = pref.get("layout_identity")
         if active(model) and (previous is not None or family != TILED_INDEXED) and previous != layout_identity:
             raise ValueError("Experimental cache layout changed. Disable the switch first.")
@@ -934,7 +965,12 @@ def worker_bootstrap(model):
     manifest = _manifest()
     if manifest.get("adaptive_cpu_qa_only"):
         raise ValueError("CPU-only QA stage: no adaptive GPU inference is available.")
-    verify_export(model)
+    path = verify_export(model)
+    if gguf.native(model):
+        hint = _observe_layout(path)
+        if not _gguf(hint):
+            raise ValueError("K/V placement needs the registered GGUF source.")
+        gguf_kv.verify(path, hint, _proof(path).with_suffix(".gguf.json"), manifest, before_load=True)
     placement = model.get("_placement", {})
     target = identity["target_device"]
     if experts.enabled(model):
@@ -1017,6 +1053,10 @@ def pipeline_setup(profile, genai, ov, model):
     native = (active_bundle() / "profiles" / profile).resolve(strict=True)
     core = ov.Core()
     release = pair.current(required=True)
+    if gguf.native(model):
+        gguf_kv.require_capability(release["bundle"])
+        if _loaded_path(gguf_kv.FRONTEND) != native / gguf_kv.FRONTEND:
+            raise RuntimeError("The verified GGUF frontend is missing from this experimental worker.")
     if ov.get_version() != release["base_versions"]["openvino"] or genai.__version__ != release["custom_versions"]["genai"]:
         raise RuntimeError("The pinned OpenVINO core did not load.")
     target = expected["target_device"]
@@ -1078,6 +1118,8 @@ def pipeline_setup(profile, genai, ov, model):
     if cpu and indexed:
         roles["ngram_embeddings"] = cpu
     properties = {"CACHE_DIR": "", "KV_CACHE_PRECISION": expected["kv_precision"], "scheduler_config": s, "MODEL_PROPERTIES": roles}
+    if gguf.native(model):
+        properties["GGUF_READER"] = "FRONTEND"
     if expected["mtp_draft_tokens"]:
         draft = genai.SchedulerConfig()
         draft.cache_size = 0
@@ -1185,7 +1227,7 @@ def supports_images(model):
         hint = _observe_layout(path)
         declared = model[PREFS].get("layout_identity")
         family = TILED_INDEXED if hint.ngram_input else hint.family
-        if declared is not None and declared != [family, hint.ir_sha256]:
+        if declared is not None and declared != _layout_identity(family, hint):
             return False
         if model.get("plugin_config", {}).get("KV_CACHE_PRECISION", "u4") not in _allowed_precisions(family):
             return False

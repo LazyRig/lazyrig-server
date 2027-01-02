@@ -689,6 +689,15 @@ class MCPHost:
                     result["warning"] = "Connection removed, but its installed bundle files could not be deleted."
             return result
 
+    @staticmethod
+    def _retired_preset(config):
+        # A private preview saved an in-package launcher as an ordinary stdio
+        # connection. Recognize just that argv, without probing or executing it.
+        args = config.get("args", [])
+        return (config["transport"] == "stdio" and len(args) >= 8
+                and args[:3] == ["-I", "-B", "-u"] and args[4] == "--project"
+                and args[3].replace("\\", "/").endswith("/lazyrig/project_3d.py"))
+
     def tools(self, server_ids=None):
         with self._lock:
             selected = set(self._configs) if server_ids is None else {_id(v) for v in server_ids}
@@ -704,7 +713,17 @@ class MCPHost:
                                   "parameters": copy.deepcopy(row.get("inputSchema", {"type": "object", "properties": {}}))}})
                     bindings[name] = {"server_id": server_id, "tool_name": row["name"], "server_name": config["name"],
                                       "approval": config["approval"]}
-            return {"tools": tools, "bindings": bindings}
+            catalog = {"tools": tools, "bindings": bindings}
+            if server_ids is not None and not self.load_error:
+                # Only an absent ID or a retired, inactive preset is stale.
+                # An ordinary disconnected server still requires user action.
+                stale = selected.difference(self._configs)
+                stale.update(key for key in selected.intersection(self._configs)
+                             if self._states[key]["status"] in {"disconnected", "error"}
+                             and self._retired_preset(self._configs[key]))
+                if stale:
+                    catalog["stale_servers"] = sorted(stale)
+            return catalog
 
     def _public_call(self, row):
         result = {key: copy.deepcopy(value) for key, value in row.items() if key not in {"identity", "arguments"}}
